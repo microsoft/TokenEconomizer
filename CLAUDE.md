@@ -47,7 +47,7 @@ agent behavior, and `docs/ARCHITECTURE.md` for how the package fits together.
   made-up sessions and no numbers.
 - The plugin's own text (`plugin/`, its manifests, slash commands and skills, and what the
   hooks print) makes no claims of effect.
-- Tests: `python -m pytest tests experiments/tests`. A change to what the plugin learns or
+- Tests: `.venv/bin/python -m pytest tests experiments/tests` (the project's `.venv`, with the `test` extra). A change to what the plugin learns or
   decides should be checked against recorded sessions, not only the unit tests.
 - Every model-backed test goes through the agent's own CLI on a provider you control
   (OpenRouter in development); never hard-code a key.
