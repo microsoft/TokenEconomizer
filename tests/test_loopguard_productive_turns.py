@@ -62,6 +62,45 @@ def test_green_playwright_runs_are_not_failures_whatever_libuv_prints():
     assert runner_verdict("  1 failed\n    [chromium] a.spec.ts:3:1\n  6 passed (20.1s)") is True
 
 
+@pytest.mark.parametrize("summary, failed", [
+    ("Passed!  - Failed:     0, Passed:    12, Skipped:     1, Total:    13, Duration: 1 s", False),
+    ("Failed!  - Failed:     1, Passed:    11, Skipped:     1, Total:    13, Duration: 1 s", True),
+    ("Test run summary: Passed!\n  total: 4\n  failed: 0\n  succeeded: 3\n  skipped: 1", False),
+    ("Test run summary: Failed! - C:\\src\\Tests.dll (net10.0|x64)\r\n"
+     "  total: 4\r\n  failed: 1\r\n  succeeded: 3\r\n  skipped: 0", True),
+])
+@pytest.mark.parametrize("suffix, exit_code", [(" | tee test.log", 0), ("; git diff", 0), ("; git diff", 1)])
+def test_dotnet_summary_recovers_a_hidden_runner_verdict(summary, failed, suffix, exit_code):
+    g = TurnGuard()
+    assert runner_verdict(summary) is failed
+    g.fold("Bash", {"command": "dotnet test" + suffix}, summary, exit_code)
+    assert g.verifications == 1
+    assert g.last_verify_failed is failed
+    assert g.resolved_proxy() is not failed
+
+
+@pytest.mark.parametrize("summary", [
+    "Passed!  - Failed:     0, Passed:     0, Skipped:     1, Total:     1, Duration: 1 s",
+    "No test matches the given testcase filter `Name=None` in C:\\src\\Tests.dll",
+    "Warning: No test is available in C:\\src\\Tests.dll.",
+    "Test run summary: Zero tests ran - C:\\src\\Tests.dll (net10.0|x64)",
+    "Test run summary: Passed!\n  total: 0\n  failed: 0\n  succeeded: 0\n  skipped: 0",
+])
+def test_zero_dotnet_tests_do_not_overwrite_a_failed_verification(summary):
+    g = TurnGuard()
+    g.fold("Bash", {"command": "dotnet test"}, "error", 1)
+    assert runner_verdict(summary) is None
+    g.fold("Bash", {"command": "dotnet test --filter Name=None | tee test.log"}, summary, 0)
+    assert g.verifications == 1 and g.last_verify_failed and not g.resolved_proxy()
+
+
+def test_dotnet_summary_ignores_near_misses_and_prefers_any_failure():
+    assert runner_verdict("Example: Passed! - Failed: 0, Passed: 2, Skipped: 0, Total: 2") is None
+    assert runner_verdict("Test run summary: Passed!\n  total: 2\n  failed: 0") is None
+    assert runner_verdict("Passed! - Failed: 0, Passed: 2, Skipped: 0, Total: 2\n"
+                          "Failed! - Failed: 1, Passed: 1, Skipped: 0, Total: 2") is True
+
+
 def test_source_read_through_the_shell_is_not_an_error_output_and_a_piped_crash_still_is():
     g = TurnGuard()
     src = '      if (!service) throw new BookingRequestError("unavailable", "Service not found");'
