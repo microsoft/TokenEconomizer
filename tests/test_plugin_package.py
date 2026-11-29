@@ -133,8 +133,11 @@ def _run_hook(launcher, payload, env):
 
 
 # What every Windows process inherits, whatever runs it: the launchers know Windows by `OS`, and
-# Python and Git need the rest to start.
-WINDOWS_ENV = ("OS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+# Python and Git need the rest to start. The Python install manager's aliases keep their runtimes
+# under LOCALAPPDATA (its settings under APPDATA); without it they install a new runtime into
+# `Python\` under the working directory.
+WINDOWS_ENV = ("OS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+               "LOCALAPPDATA", "APPDATA")
 
 
 # Where Windows PowerShell 5.1 finds its module analysis cache, where one is set: GitHub's Windows
