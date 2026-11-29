@@ -262,6 +262,10 @@ _RUN_FAILED_RE = re.compile("|".join((
     r"^(?:--- FAIL: |FAIL\t|FAIL$)",                                # go
     r"^test result: FAILED",                                        # cargo
     r"\b\d+ examples?, [1-9]\d* failures?\b",                       # rspec
+    # PHPUnit (`FAILURES!` or `ERRORS!` above its counts), CTest (`67% tests passed, 1 tests failed
+    # out of 3`)
+    r"^(?:FAILURES|ERRORS)!\s*$",
+    r"^\d+% tests passed, [1-9]\d* tests failed out of \d+",
     # minitest (`8 runs, 9 assertions, 1 failures, 0 errors, 0 skips`), test-unit (`tests`)
     r"^\d+ (?:runs|tests), \d+ assertions, (?:[1-9]\d* failures, \d+ errors|\d+ failures, "
     r"[1-9]\d* errors)\b",
@@ -278,6 +282,11 @@ _RUN_PASSED_RE = re.compile("|".join((
     r"^\s*\d+ passed \(\d+(?:\.\d+)?(?:ms|s|m|h)\)",              # Playwright
     r"^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))",
     r"^test result: ok\.",
+    # PHPUnit's pass with skipped tests or issues (its plain pass is the `OK (...)` above), and
+    # CTest's `100% tests passed, 0 tests failed out of 3` (CMake's master branch drops the
+    # `, 0 tests failed`)
+    r"^OK, but (?:there were issues|some tests were skipped|incomplete, skipped, or risky tests)!",
+    r"^100% tests passed(?:, 0 tests failed)? out of [1-9]\d*",
     r"\b\d+ examples?, 0 failures\b",
     r"^\d+ (?:runs|tests), \d+ assertions, 0 failures, 0 errors\b",   # minitest, test-unit
     r"BUILD SUCCESS")), re.MULTILINE)
