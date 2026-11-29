@@ -50,6 +50,22 @@ def test_explanation_is_opt_in_and_json_remains_machine_readable(status):
     assert extended == plain
 
 
+def test_status_says_when_part_of_the_total_is_priced_on_the_fallback_curve(status):
+    ctx, run = status
+    ctx.store.append("ledger.jsonl", {"kind": "session", "effective_tokens": 100.0,
+                                      "priced_by": "model"})
+    assert "  pricing " not in run()
+    ctx.store.append("ledger.jsonl", {"kind": "session", "effective_tokens": 200.0,
+                                      "priced_by": "fallback"})
+    # a session with no usage is in no total, so it is not in the count of sessions it is out of
+    ctx.store.append("ledger.jsonl", {"kind": "session", "effective_tokens": None,
+                                      "priced_by": "no_usage"})
+    out = run()
+    assert ("  pricing      1 of 2 priced sessions use the fallback curve (model not in the "
+            "price table), so the total is approximate") in out
+    assert json.loads(run("--json"))["ledger"]["fallback_sessions"] == 1
+
+
 def test_cold_start_does_not_blame_a_firing_gate_without_any_facts(status):
     ctx, run = status
     out = run("--explain")

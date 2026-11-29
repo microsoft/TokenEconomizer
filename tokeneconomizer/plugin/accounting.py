@@ -52,6 +52,8 @@ def summarize(records):
         "sessions": len(sessions),
         "imported_sessions": len(imported),
         "priced_sessions": len(priced),
+        # Sessions priced on `FALLBACK_WEIGHTS` because their model is in no price table.
+        "fallback_sessions": sum(1 for r in sessions if r.get("priced_by") == "fallback"),
         "effective_tokens": exec_total,
         "overhead_tokens": oh_total,
         "overhead_frac": (oh_total / (exec_total + oh_total)) if (exec_total + oh_total) else 0.0,
