@@ -727,6 +727,10 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("perl -i -pe's/foo/bar/' src/a.rs", ["a.rs"]),
     ("perl -i.orig -pe 's/foo/bar/' src/a.rs", ["a.rs"]),
     ("perl -Mre=eval -i -pe 's/foo/bar/' src/a.rs", ["a.rs"]),
+    # `-0` and `-0777` (read the whole file) before `pi` in one cluster, for multi-line edits
+    ("perl -0pi -e 's/a\\nb/c/' src/a.rs", ["a.rs"]),
+    ("perl -0777pi -e 's/a/b/s' src/a.rs", ["a.rs"]),
+    ("perl -l0pi -e 's/a/b/' src/a.rs", ["a.rs"]),
     ("cat > repro.py <<'EOF'\nprint(1 > 0)\nEOF\npython repro.py", ["repro.py"]),
     ("echo 'x' | tee -a setup.cfg", ["setup.cfg"]),
     # how Sonnet 5.5 edits: an inline script that reads the file and writes it back
@@ -768,6 +772,10 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("python -c \"print(1>2)\"", []),
     ("git stash -q; python bin/test x; git stash pop -q", []),
     ("sed -n '1,20p' pkg/mod.py", []),
+    # the `i` is in an option's value (`-Ilib`, `-Mwarnings`), not an in-place flag
+    ("perl -Ilib -ne 'print if /x/' pkg/mod.py", []),
+    ("perl -Mwarnings -ne 'print' pkg/mod.py", []),
+    ("perl -MList::Util=sum -lane 'print sum @F' data.py", []),
     ("git -C repo diff -- pkg/mod.py", []),
     ("git -C repo log -- pkg/mod.py", []),
     # a quoted `|` in a sed script must not split the command (seen live: sympy-13091)
@@ -879,6 +887,18 @@ def test_a_sed_script_given_inside_its_option_word_still_counts_the_edit():
     g.fold("Bash", {"command": "perl -i -pe's/b/c/' pkg/mod.py"}, "", 0)
     assert g.edits == 2 and g.whole.edit_counts == {"mod.py": 2}
     assert "[edits mod.py]" in g.st.recent_digest()
+
+
+def test_a_perl_in_place_edit_is_told_from_an_option_value_with_an_i_in_it():
+    """`perl -0777pi` reads the whole file and edits it in place; the digits are `-0`'s value.
+    `perl -Ilib -ne` and `perl -Mwarnings -ne` only read the file: the `i` belongs to the
+    option's value. The guard counts the first as an edit and not the other two."""
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Bash", {"command": "perl -Ilib -ne 'print if /x/' pkg/mod.py"}, "", 0)
+    g.fold("Bash", {"command": "perl -Mwarnings -ne 'print' pkg/mod.py"}, "", 0)
+    assert g.edits == 0
+    g.fold("Bash", {"command": "perl -0777pi -e 's/a\\nb/c/' pkg/mod.py"}, "", 0)
+    assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
 
 
 def test_an_edit_named_by_a_windows_path_counts_by_its_basename():
