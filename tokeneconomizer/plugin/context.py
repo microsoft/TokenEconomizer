@@ -87,13 +87,18 @@ class LiveContext:
         cmd = [sys.executable, "-m", "tokeneconomizer.plugin.cli", *argv,
                "--host", self.host.name, "--cwd", self.repo.root]
         self.store.ensure()
+        # A short-lived checkout (a review copy, a temporary worktree) can be gone by the time
+        # a hook spawns: Windows then refuses the start (WinError 267), and POSIX raises
+        # FileNotFoundError. The job takes the repository from `--cwd`, so run it from the
+        # store instead.
+        run_dir = self.repo.root if os.path.isdir(self.repo.root) else self.store.base
         if os.name == "nt":
             from . import winspawn
-            return winspawn.spawn(cmd, self.repo.root, env, self.store.path(log_name))
+            return winspawn.spawn(cmd, run_dir, env, self.store.path(log_name))
         log = open(self.store.path(log_name), "a", encoding="utf-8")
         try:
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                             cwd=self.repo.root, env=env, start_new_session=True)
+                             cwd=run_dir, env=env, start_new_session=True)
         finally:
             log.close()
         return True
