@@ -776,6 +776,7 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("perl -Ilib -ne 'print if /x/' pkg/mod.py", []),
     ("perl -Mwarnings -ne 'print' pkg/mod.py", []),
     ("perl -MList::Util=sum -lane 'print sum @F' data.py", []),
+    ("perl -F'/\\bin\\b/' -lane 'print $F[0]' data.py", []),     # `-F`'s split pattern
     ("git -C repo diff -- pkg/mod.py", []),
     ("git -C repo log -- pkg/mod.py", []),
     # a quoted `|` in a sed script must not split the command (seen live: sympy-13091)

@@ -152,8 +152,8 @@ def _sed_script_flag(t):
     return _short_script_flag(t, "ef", "i")
 
 
-# perl options whose value is the rest of the word: `-Ilib`, `-Mwarnings`, `-CSD` ...
-_PERL_VALUE_LETTERS = "IMmxdDC"
+# perl options whose value is the rest of the word: `-Ilib`, `-Mwarnings`, `-CSD`, `-F/,/` ...
+_PERL_VALUE_LETTERS = "IMmxdDCF"
 
 
 def _perl_script_flag(t):
