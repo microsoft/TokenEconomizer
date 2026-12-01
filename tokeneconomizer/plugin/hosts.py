@@ -1342,6 +1342,10 @@ class Dsh(Host):
     section is registered again; the same text rebuilds it as it was (`keeps_start_context`).
     """
     name = "dsh"
+    # 0.2.2-rc.5, verified live: the web UI's stop button ("Stop generating", in place of Send)
+    # ends the turn and aborts its running command; Ctrl+C ends a headless run (exit 130).
+    interrupt = "Click the stop button in the message box to stop it."
+    end_run = "Press Ctrl+C to end the run."
     prompt_context = True              # the plugin adds it to the agent's section
     relays_notices = True
     keeps_start_context = False

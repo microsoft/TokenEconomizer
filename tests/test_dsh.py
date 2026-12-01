@@ -164,6 +164,9 @@ def test_host_maps_dsh_tools_for_the_guard():
     assert (name, args["paths"]) == ("edit", ["src/b.py"])
     assert host.turn_key({"prompt_id": "s:2"}) == "s:2"
     assert host.headless({"TE_DSH_MODE": "headless"}) and not host.headless({})
+    # The stuck notice says how to stop: the web UI's stop button, Ctrl+C in a headless run.
+    assert host.stop_hint(False) == "Click the stop button in the message box to stop it."
+    assert host.stop_hint(True) == "Press Ctrl+C to end the run."
 
 
 def test_host_reads_the_finished_session(tmp_path):

@@ -787,9 +787,18 @@ was not.)
   command the fact names; each turn was recorded with its tool calls; both sessions were folded
   when the server exited and priced on the fallback. A session reopened after a restart is a
   resume: its turn keys continue from its saved prompts, and one that started without facts gets
-  none (dsh replays the system message it saved). **Not verified:** the loop guard redirecting a
-  live turn, and the side call. The third-party `dsh-tui` 0.2.19 speaks the pre-0.1.5 `/api`
-  protocol and cannot connect to 0.2.x.
+  none (dsh replays the system message it saved). The third-party `dsh-tui` 0.2.19 speaks the
+  pre-0.1.5 `/api` protocol and cannot connect to 0.2.x.
+* **Verified live on 2026-12-01,** on Windows, headless and in the web UI, with DeepSeek V4.1
+  Flash and low guard thresholds: a turn told to rerun one failing `pwsh` command was judged
+  stuck through the side call, the redirect was appended to the tool result the model read
+  next, and the still-stuck notice was printed on stderr (headless) and appended to a later
+  result for the model to relay. The model read that request as text injected into a tool
+  result and did not relay it in either surface; the web UI shows no plugin message. The web
+  UI's stop button ended the turn within a second and aborted the running command; Ctrl+C
+  ended a headless run with exit code 130, and the session was still folded (`exit`). A side
+  call with the overlay and `--permission-mode read-only` answered, and the model reported no
+  write tool and a read-only file policy.
 * **Side call.** `dsh --profile headless --patch <overlay> --permission-mode read-only --json -`,
   the prompt on stdin, the overlay turning off every tool row (shell, files, search, skills,
   subagents, web, MCP resources and the rest) and the first-prompt session title, which makes a

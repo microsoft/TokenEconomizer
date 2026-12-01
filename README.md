@@ -499,8 +499,9 @@ redirects, you see one line that ends with how to stop it:
 > TokenEconomizer: this turn still looks stuck after a redirect (judge-stuck@0.82, 46 tool
 > calls). Press Esc to interrupt it.
 
-Where that line appears, and how to stop the turn, in the terminal UI and in a headless run
-(`claude -p`, `codex exec`, `copilot -p`, `pi -p`, `opencode run`, `hermes -z`):
+Where that line appears, and how to stop the turn, in the terminal UI (dsh: its web UI) and in a
+headless run (`claude -p`, `codex exec`, `copilot -p`, `pi -p`, `opencode run`, `hermes -z`,
+`dsh --profile headless`):
 
 | Agent | Interactive: where it shows | How to stop | Headless: where it shows | How to stop |
 |---|---|---|---|---|
@@ -511,6 +512,7 @@ Where that line appears, and how to stop the turn, in the terminal UI and in a h
 | opencode | as a notification | Esc | on stderr | Ctrl+C |
 | Hermes Agent | in the model's reply | Ctrl+C | in the final reply | Ctrl+C |
 | Factory Droid | in the model's reply | Interrupt the agent | in the final reply | Ctrl+C |
+| DeepSeek Harness | in the model's reply | the stop button | on stderr | Ctrl+C |
 
 - **Claude Code** shows a plugin's own lines only in its detailed transcript (Ctrl+O), so the
   plugin asks Claude to repeat this one in its reply; the model may word it differently or leave
@@ -521,6 +523,11 @@ Where that line appears, and how to stop the turn, in the terminal UI and in a h
 - **opencode** 2.x prints the line to the opencode server's error output, not in its terminal UI.
 - **Hermes Agent**: the plugin asks the model to repeat the line, since no hook was found to reach
   the person's view; a model may word it differently or leave it out.
+- **DeepSeek Harness** shows a plugin's messages nowhere in its web UI, so the plugin asks the model
+  to repeat the line; in live runs DeepSeek V4.1 Flash read the request as text injected into a
+  tool result and left it out. The stop button (in place of Send while a turn runs) ends the turn
+  and aborts the command it is running. `dsh --profile headless` prints the line on stderr, and
+  Ctrl+C ends the run with exit code 130.
 
 In a headless run nobody may be watching, so a flagged turn runs until it ends or reaches the
 agent's own limits; afterwards, `te status` counts the redirects and "still stuck" notices.
