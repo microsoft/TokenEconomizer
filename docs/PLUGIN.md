@@ -751,9 +751,14 @@ was not.)
   before `agent/pre-step`, so prompt-time context is added to that step as a user message with
   `source.kind` `tokeneconomizer`. A redirect is appended to the accepted tool result as a text
   block; a result another plugin blocked is left as it is.
-* **Transcript.** dsh's session store is not a file the plugin can read, so at `Stop` the plugin
-  writes `{header, events}` to `<state>/dsh-sessions/<session id>.json`, and
-  `tokeneconomizer/trace/dsh.py` reads it, mapping tool names to Claude Code's (`bash` to `Bash`,
+* **Transcript.** dsh's session log is Zstandard-compressed, which the standard library cannot
+  read, so the plugin records each event as dsh commits it (`session/event`, as dsh's own
+  headless `--json` stream does) and appends what the fold reads of it to
+  `<state>/dsh-sessions/<session id>.jsonl`: a person's prompts, the replies' text and tool calls
+  with each step's usage (no timed stream, no reasoning), the tool results, and the model.
+  Compaction's replacement copies are skipped. A resumed session continues its file, and its
+  prompts are counted from it, since dsh does not publish the restored events again.
+  `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash` to `Bash`,
   `apply_patch` to `Edit`, `subagent` to `Task`, ...). A prompt is a user message whose source is
   `user`. Usage is the sum of each step's `TokenUsage`, whose counts are disjoint;
   `reasoningTokens` is not added to output. No DeepSeek price is in the table, so cost is the
@@ -832,11 +837,12 @@ tell which are the repository's, and those in full.
 The state directory, like the agents' own session logs it is derived from, is private to you:
 the plugin creates it `0700` and its files `0600`, and tightens a looser one it finds.
 
-The plugin reads most agents' session logs where they are. Hermes's and opencode's have to be
-exported beside the state: opencode's export is the conversation as it stands; Hermes's holds the
-columns the fold reads, tool calls and results among them, with each prompt a placeholder and the
-model's replies left out, so a prompt's words stay in Hermes's own database. A tool's arguments and
-results are kept, and can repeat what a person wrote.
+The plugin reads most agents' session logs where they are. Hermes's, opencode's and dsh's have to
+be exported beside the state: opencode's export is the conversation as it stands; Hermes's holds
+the columns the fold reads, tool calls and results among them, with each prompt a placeholder and
+the model's replies left out, so a prompt's words stay in Hermes's own database; dsh's keeps the
+prompts, the replies' text, every tool call and every tool result, but not the model's reasoning.
+A tool's arguments and results are kept, and can repeat what a person wrote.
 
 Nothing leaves the machine but the model calls of the loop guard (its judge and nudge writer, on
 by default with the guard), of micro-skills (its proposer, when it is on), and, only when you run

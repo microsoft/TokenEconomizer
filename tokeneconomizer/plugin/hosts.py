@@ -1327,8 +1327,9 @@ class Dsh(Host):
     What it sends:
 
       * `prompt_id`, which it numbers itself, for the turn identity dsh does not stamp;
-      * `transcript_path`, the session's events as JSON (`trace.dsh_session_to_claude`),
-        written at the end of every turn, since dsh's own log is Zstandard-compressed;
+      * `transcript_path`, the session's JSONL export (`trace.dsh_session_to_claude`), which
+        the plugin appends to as dsh commits each event, since dsh's own log is
+        Zstandard-compressed;
       * dsh's tool names (`bash`, `read`, `edit`, ...) with their own arguments, and
         `tool_response = {content, isError, exit_code}`, `exit_code` from the bash result;
       * dsh's mode in `TE_DSH_MODE`: `headless` (`dsh --profile headless`) or `interactive`.

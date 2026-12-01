@@ -14,8 +14,9 @@
  *                                                that step as a plugin-sourced user message
  *   tools/post-execute     -> PostToolUse        the guard; a redirect is appended to the tool
  *                                                result the model reads next
- *   agent/status idle      -> Stop               closes the turn; the session's events are
- *                                                written as JSON and the path sent along
+ *   agent/status idle      -> Stop               closes the turn, with the path of the export
+ *   session/event          (no hook)             appends the parts of each committed event the
+ *                                                fold reads to the session's JSONL export
  *   agent/disposed, a headless run's end, or the process exiting
  *                          -> SessionEnd         hands the session to a detached fold
  *
@@ -29,7 +30,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -133,23 +134,85 @@ const textOf = (content) =>
     ? content.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n')
     : typeof content === 'string' ? content : ''
 
-/** The session so far, as the JSON the fold reads (`trace/dsh.py`): dsh's own log is
- * Zstandard-compressed, so the plugin writes the same events uncompressed. Synchronous, so a
- * process that is exiting still writes it whole. */
-export function exportSession(agent) {
+/** Where a session's export lives; '' for an id that is not a plain file name. */
+export function exportPath(id) {
+  return /^[\w.-]+$/.test(String(id ?? '')) ? join(stateRoot(), 'dsh-sessions', `${id}.jsonl`)
+    : ''
+}
+
+const textBlocks = (content) => (Array.isArray(content) ? content : [])
+  .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+  .map((b) => ({ type: 'text', text: b.text }))
+
+const modelOf = (event) => event.type === 'request/context' ? event.data?.model
+  : event.data?.header?.config?.model
+
+/** The part of a committed session event the fold reads (`trace/dsh.py`), or null for one it
+ * does not: a person's prompt; a reply's text and tool calls with the step's usage (no timed
+ * `stream`, no reasoning); a tool result; the model a request names. Only append-origin
+ * messages count: a replacement (compaction) is a model-only copy of earlier ones. */
+export function slimEvent(event) {
+  const d = event?.data
+  if (!d || typeof d !== 'object') return null
+  const surface = event.surfaceOp === undefined || event.surfaceOp === 'append'
+  switch (event.type) {
+    case 'user/message':
+      if (!surface || d.source?.kind !== 'user' || !textOf(d.content).trim()) return null
+      return { type: event.type, data: { content: textBlocks(d.content),
+                                         source: { kind: 'user' } } }
+    case 'assistant/message': {
+      const msg = d.message
+      if (!surface || !msg) return null
+      const content = (msg.content ?? []).flatMap((b) =>
+        b?.type === 'text' && b.text ? [{ type: 'text', text: b.text }]
+          : b?.type === 'tool-call' ? [{ type: 'tool-call', id: b.id, name: b.name,
+                                         arguments: b.arguments }] : [])
+      return { type: event.type, data: { usage: d.usage, message: { id: msg.id, content } } }
+    }
+    case 'tool/result': {
+      const msg = d.message
+      if (!surface || !msg) return null
+      return { type: event.type, data: { message: { toolCallId: msg.toolCallId,
+        content: textBlocks(msg.content), isError: !!msg.isError } } }
+    }
+    case 'request/context':
+    case 'request/header': {
+      const model = modelOf(event)
+      return model ? { type: 'request/context', data: { model: String(model) } } : null
+    }
+    default:
+      return null
+  }
+}
+
+/** Appends a session's records to its export, creating it with its header line. Synchronous,
+ * so records committed while the process exits are still written. '' on failure. */
+function appendExport(header, records) {
   try {
-    const header = agent.session.header ?? {}
-    const id = String(header.id ?? agent.session.id ?? '')
-    if (!/^[\w.-]+$/.test(id)) return ''
-    const events = agent.session.snapshotEvents?.() ?? []
-    const file = join(stateRoot(), 'dsh-sessions', `${id}.json`)
-    const json = JSON.stringify({ header, events }, (_k, v) =>
-      typeof v === 'bigint' ? Number(v) : v)
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    writeFileSync(file, json, { mode: 0o600 })
+    const file = exportPath(header.id)
+    if (!file) return ''
+    const lines = records.map((r) => JSON.stringify(r, (_k, v) =>
+      typeof v === 'bigint' ? Number(v) : v) + '\n')
+    if (!existsSync(file)) {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+      lines.unshift(JSON.stringify({ header: { id: header.id, cwd: header.cwd ?? '' } }) + '\n')
+    }
+    if (lines.length) appendFileSync(file, lines.join(''), { mode: 0o600 })
     return file
   } catch {
     return ''
+  }
+}
+
+/** How many prompts the plugin already wrote for a session (a resumed one keeps counting). */
+export function exportedPrompts(id) {
+  try {
+    const file = exportPath(id)
+    if (!file || !existsSync(file)) return 0
+    return readFileSync(file, 'utf8').split('\n')
+      .filter((ln) => ln.startsWith('{"type":"user/message"')).length
+  } catch {
+    return 0
   }
 }
 
@@ -184,13 +247,39 @@ export function apply(ctx) {
     }
   }
 
+  // Each event is recorded as dsh commits it, as its headless `--json` stream reads them.
+  // Events restored with a resumed session are not published again; its export already holds
+  // them. The last model written per session, so a model line is added only when it changes.
+  const models = new Map()
+  ctx.on('session/event', (session, event) => {
+    try {
+      const header = session?.header
+      if (!header || isSubagent({ session })) return
+      const rec = slimEvent(event)
+      if (!rec) return
+      const id = String(header.id ?? session.id ?? '')
+      if (rec.type === 'request/context') {
+        if (models.get(id) === rec.data.model) return
+        models.set(id, rec.data.model)
+      }
+      appendExport({ ...header, id }, [rec])
+    } catch {
+      /* fail open */
+    }
+  })
+
+  /** The session's export, '' before anything was written to it. */
+  const transcript = (sid) => {
+    const file = exportPath(sid)
+    return file && existsSync(file) ? file : ''
+  }
+
   const start = async (agent, source) => {
     const sid = base(agent).session_id
     if (!sid || sessions.has(sid)) return
-    // A resumed conversation keeps counting from its saved prompts, so turn keys stay unique.
-    const prompts = (agent.session.snapshotEvents?.() ?? []).filter((e) =>
-      e?.type === 'user/message' && e.data?.source?.kind === 'user' && textOf(e.data.content).trim(),
-    ).length
+    // A resumed conversation keeps counting from the prompts already exported for it, so turn
+    // keys stay unique.
+    const prompts = exportedPrompts(sid)
     const st = { agent, manual: '', prompts, turn: '' }
     sessions.set(sid, st)
     const out = await hook({ ...base(agent), hook_event_name: 'SessionStart', source })
@@ -217,8 +306,7 @@ export function apply(ctx) {
     const st = sessions.get(sid)
     if (!st || st.ending) return
     st.ending = true
-    const file = exportSession(st.agent)
-    await hook({ ...base(st.agent, file), hook_event_name: 'SessionEnd', reason })
+    await hook({ ...base(st.agent, transcript(sid)), hook_event_name: 'SessionEnd', reason })
     // Dropped only once handed over: a process that exits first sends it from `exit`.
     sessions.delete(sid)
   }
@@ -226,9 +314,9 @@ export function apply(ctx) {
   // Where the process ends without `agent/disposed` (a killed TUI, a headless run torn down),
   // the sessions still open are handed over, once, synchronously.
   process.once('exit', () => {
-    for (const st of sessions.values()) {
+    for (const [sid, st] of sessions) {
       hookSync({
-        ...base(st.agent, exportSession(st.agent)),
+        ...base(st.agent, transcript(sid)),
         hook_event_name: 'SessionEnd',
         reason: 'exit',
       })
@@ -240,9 +328,10 @@ export function apply(ctx) {
     try {
       const agent = payload?.agent
       if (!agent?.session || isSubagent(agent)) return
-      // A conversation that already holds messages is a resumption, whatever started it.
-      const source = payload.source === 'startup' && (agent.session.snapshotEvents?.() ?? [])
-        .some((e) => e?.type === 'user/message') ? 'resume' : payload.source || 'startup'
+      // A conversation the plugin already exported prompts for is a resumption, whatever
+      // started it.
+      const source = payload.source === 'startup' && exportedPrompts(base(agent).session_id) > 0
+        ? 'resume' : payload.source || 'startup'
       await start(agent, source)
     } catch {
       /* fail open */
@@ -319,11 +408,10 @@ export function apply(ctx) {
       const sid = base(agent).session_id
       const st = sessions.get(sid)
       if (!st?.turn) return
-      // The session is written at the end of every turn and its path sent with `Stop`, so a
-      // session whose process is killed is still folded later.
-      const file = exportSession(agent)
+      // The export is current at every turn's end and its path sent with `Stop`, so a session
+      // whose process is killed is still folded later.
       await hook({
-        ...base(agent, file),
+        ...base(agent, transcript(sid)),
         hook_event_name: 'Stop',
         prompt_id: st.turn,
         stop_hook_active: false,

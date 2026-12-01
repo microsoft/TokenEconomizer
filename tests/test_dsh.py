@@ -58,9 +58,10 @@ def _events(prompt, calls, model="deepseek-flash", usage=None):
 
 
 def _export(tmp_path, sid="session-1", cwd="/work/repo", **kw):
-    path = tmp_path / f"{sid}.json"
-    path.write_text(json.dumps({"header": {"id": sid, "cwd": cwd, "delegationDepth": 0},
-                                "events": _events("run the tests", TEST_CALLS, **kw)}))
+    """An export as the plugin writes it: the header line, then one event per line."""
+    path = tmp_path / f"{sid}.jsonl"
+    lines = [{"header": {"id": sid, "cwd": cwd}}, *_events("run the tests", TEST_CALLS, **kw)]
+    path.write_text("".join(json.dumps(ln) + "\n" for ln in lines))
     return str(path)
 
 
@@ -202,8 +203,9 @@ def test_a_side_call_disables_every_tool_row_and_reads_the_reply(monkeypatch):
 
 # ---- the plugin under Node --------------------------------------------------------------------
 # dsh's plugin context, as far as the plugin reads it: `ctx.on` for its events, and per agent a
-# session (header, snapshotEvents) and an agent-scoped `ctx.inject(['systemPrompt'], fn)`. One
-# session per run: created, one prompt, the spec's tool calls, idle, disposed.
+# session (header) and an agent-scoped `ctx.inject(['systemPrompt'], fn)`. One session per run:
+# created, the spec's events committed (`session/event`), one prompt per turn, the turn's tool
+# calls, idle, disposed.
 HARNESS = r'''
 import * as plugin from %s
 const spec = JSON.parse(process.env.TE_HARNESS_SPEC)
@@ -211,12 +213,10 @@ const handlers = {}
 const ctx = { on: (ev, fn) => { (handlers[ev] ??= []).push(fn) }, logger: { info() {} } }
 plugin.apply(ctx)
 const result = { sections: [] }
-const events = [...(spec.history ?? [])]
 const agent = {
   session: {
     id: spec.sid,
     header: { id: spec.sid, cwd: spec.cwd, delegationDepth: spec.depth ?? 0 },
-    snapshotEvents: () => events,
   },
   ctx: { inject: (deps, fn) => fn({ systemPrompt: { section: (s) => result.sections.push(s) } }) },
 }
@@ -230,7 +230,7 @@ await emit('agent/created', { agent, source: 'startup' })
 result.sectionText = result.sections.map((s) => s.text()).join('\n')
 const prompt = { id: 'u1', role: 'user', content: [{ type: 'text', text: spec.prompt }],
                  source: { kind: 'user' } }
-events.push(...spec.events)
+for (const e of spec.events) await emit('session/event', agent.session, e)
 result.preStep = []
 result.tools = []
 for (const turn of spec.turns) {
@@ -253,12 +253,11 @@ console.log(JSON.stringify(result))
 
 
 def _drive(tmp_path, state, repo, sid, extra_env=None, depth=0, turns=(TEST_CALLS,),
-           history=()):
+           events=None):
     """One session through the plugin: a prompt-turn per entry of `turns`, each its calls.
-    `history` is what the session already holds when it is created (a resumed one)."""
+    `events` are the session events dsh commits (by default one prompt and `TEST_CALLS`)."""
     spec = {"sid": sid, "cwd": str(repo), "prompt": "run the tests", "depth": depth,
-            "history": list(history),
-            "events": _events("run the tests", TEST_CALLS),
+            "events": _events("run the tests", TEST_CALLS) if events is None else events,
             "turns": [[{"id": f"c{i}", "name": n, "args": a, "result": r, "isError": e,
                         "exitCode": x} for i, (n, a, r, e, x) in enumerate(t)] for t in turns]}
     harness = tmp_path / "harness.mjs"
@@ -286,13 +285,43 @@ def test_the_plugin_folds_sessions_and_puts_the_learned_fact_in_its_section(tmp_
     for i in range(5):
         r = _drive(tmp_path, state, repo, f"session-{i}")
         assert r["tools"] == [None, None]          # no redirect for a loop that recovered
-    exported = state / "dsh-sessions" / "session-0.json"
-    assert json.loads(exported.read_text())["header"]["id"] == "session-0"
+    exported = state / "dsh-sessions" / "session-0.jsonl"
+    assert json.loads(exported.read_text().splitlines()[0])["header"]["id"] == "session-0"
     r = _drive(tmp_path, state, repo, "session-5")
     assert len(r["sections"]) == 1
     section = r["sections"][0]
     assert section["name"] == "tokeneconomizer" and section["interpolate"] is False
     assert "`python runtests.py" in r["sectionText"]
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_export_keeps_only_what_the_reader_uses(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    evs = _events("run the tests", TEST_CALLS)
+    for e in evs:
+        if e["type"] == "assistant/message":
+            e["data"]["stream"] = [{"t": 1, "delta": "x" * 50}]
+            e["data"]["message"]["content"].insert(0, {"type": "reasoning", "text": "hmm"})
+        if e["type"] in ("user/message", "assistant/message", "tool/result"):
+            e["surfaceOp"] = "append"
+    header = {"type": "request/header", "data": {"header": {
+        "config": {"model": "deepseek-pro"}, "tools": [{"name": "bash", "schema": {}}]}}}
+    replaced = dict(evs[4], surfaceOp={"op": "replace", "startSeq": 4, "endSeq": 5})
+    _drive(tmp_path, state, repo, "session-x", events=[header, *evs, evs[0], replaced])
+    lines = (state / "dsh-sessions" / "session-x.jsonl").read_text().splitlines()
+    recs = [json.loads(ln) for ln in lines]
+    assert recs[0] == {"header": {"id": "session-x", "cwd": str(repo)}}
+    kinds = [r["type"] for r in recs[1:]]
+    # The injected AGENTS.md, the repeated model and the compaction copy are not written.
+    assert kinds == ["request/context", "request/context", "user/message"] + [
+        "assistant/message", "tool/result"] * 2 + ["assistant/message"]
+    assert [r["data"]["model"] for r in recs[1:3]] == ["deepseek-pro", "deepseek-flash"]
+    for r in recs[1:]:
+        if r["type"] == "assistant/message":
+            assert "stream" not in r["data"]
+            assert {b["type"] for b in r["data"]["message"]["content"]} <= {"text", "tool-call"}
+    assert trace.dsh_prompt_count(str(state / "dsh-sessions" / "session-x.jsonl")) == 1
 
 
 @pytest.mark.skipif(not NODE, reason="needs node")
@@ -329,7 +358,8 @@ def test_a_resumed_session_keeps_counting_its_prompts(tmp_path):
     state, repo = tmp_path / "state", tmp_path / "repo"
     repo.mkdir()
     _drive(tmp_path, state, repo, "session-r")
-    _drive(tmp_path, state, repo, "session-r", history=_events("run the tests", TEST_CALLS))
+    # Reopened: dsh does not publish the restored events again, so only the export counts.
+    _drive(tmp_path, state, repo, "session-r", events=[])
     s = json.loads(next(state.glob("repos/*/dsh/sessions/session-r.json")).read_text())
     assert s["source"] == "resume"
     assert [t["turn_key"] for t in s["turns"]] == ["session-r:1", "session-r:2"]

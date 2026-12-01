@@ -2,20 +2,19 @@
 
 dsh writes its own log Zstandard-compressed by default (`~/.dsh/sessions/--<cwd>--/<id>/
 session.v4.jsonl.zstd`), which the standard library cannot read. The plugin in `plugin/dsh/`
-therefore writes `agent.session.snapshotEvents()` -- the same records, uncompressed -- to
-`<state root>/dsh-sessions/<id>.json` at the end of every turn, as `{header, events}`, and this
-module reads that file.
+therefore appends what this module reads of each event, as dsh commits it (`session/event`), to
+`<state root>/dsh-sessions/<id>.jsonl`: a first line `{"header": {id, cwd}}`, then one event per
+line, `{type, data}`, shaped as dsh-session's `SessionEvent` (verified on 0.2.2-rc.5) with only
+the fields below kept:
 
-`header` is the session header (`{id, cwd, createdAt, origin?, delegationDepth, ...}`); each
-event is `{type, seq, time, data}` (dsh-session `SessionEvent`, verified on 0.2.2-rc.5):
-
-  * `user/message`: `data` is the message `{content, source}`; only `source.kind == "user"` is a
-    person's prompt -- injected context carries the injecting package's kind;
+  * `user/message`: `data` is the message `{content, source}`, written only for a person's
+    prompt (`source.kind == "user"`), not for context a package injected;
   * `assistant/message`: `data.message.content` holds `text` blocks and `tool-call` blocks
     `{id, name, arguments}`, `arguments` being the JSON text the model wrote; `data.usage` is
-    the step's `TokenUsage`;
+    the step's `TokenUsage`. dsh's timed `stream` and reasoning blocks are left out;
   * `tool/result`: `data.message` is `{toolCallId, content, isError}`;
-  * `request/context` and `request/header` name the provider's model id for the next request.
+  * `request/context`: `data.model`, the provider's model id for the requests after it (the
+    plugin also writes dsh's `request/header` model this way).
 
 Usage: dsh's counts are disjoint (`inputTokens` is uncached input only; `cacheReadTokens` and
 `cacheWriteTokens` are separate, dsh-llm `TokenUsage`), and `outputTokens` is the provider's
@@ -41,17 +40,25 @@ def claude_tool_name(name):
 
 
 def _load(path):
-    """(header, events) of an export file; ({}, []) when it cannot be read."""
+    """(header, events) of an export file; ({}, []) when it cannot be read. A line that does
+    not parse (one cut short by a process killed mid-write) is skipped."""
+    header, events = {}, []
     try:
         with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError, TypeError):
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                if isinstance(rec.get("header"), dict):
+                    header = header or rec["header"]
+                elif rec.get("type"):
+                    events.append(rec)
+    except (OSError, TypeError, UnicodeDecodeError):
         return {}, []
-    if not isinstance(data, dict):
-        return {}, []
-    header = data.get("header") if isinstance(data.get("header"), dict) else {}
-    events = data.get("events") if isinstance(data.get("events"), list) else []
-    return header, [e for e in events if isinstance(e, dict)]
+    return header, events
 
 
 def _data(ev):
