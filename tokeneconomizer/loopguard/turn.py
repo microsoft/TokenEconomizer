@@ -332,6 +332,9 @@ _RUN_FAILED_RE = re.compile("|".join((
     r"^\s*[1-9]\d* failing\b",                                      # mocha
     r"^\s*[1-9]\d* failed\s*$",                                      # Playwright
     r"^(?:--- FAIL: |FAIL\t|FAIL$)",                                # go
+    # Bazel: `Executed 2 out of 2 tests: 1 test passes and 1 fails locally.`, or a target that
+    # failed to build, which runs none of its tests
+    r"^Executed \d+ out of \d+ tests?: (?:.*\b)?[1-9]\d* fails? (?:locally|remotely|to build)\b",
     r"^test result: FAILED",                                        # cargo
     r"^[ \t]*Failed![ \t]+-[ \t]+Failed:[ \t]*[1-9]\d*,[ \t]+Passed:[ \t]*\d+" + _VSTEST_TOTAL,
     r"^[ \t]*Test run summary: Failed!" + _MTP_COUNTS
@@ -356,6 +359,9 @@ _RUN_PASSED_RE = re.compile("|".join((
     r"^\s*\d+ passing\b",
     r"^\s*\d+ passed \(\d+(?:\.\d+)?(?:ms|s|m|h)\)",              # Playwright
     r"^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))",
+    # Bazel, when every test target passed, cached ones included: `Executed 0 out of 3 tests: 3
+    # tests pass.`
+    r"^Executed \d+ out of (?P<bazel_targets>\d+) tests?: (?P=bazel_targets) tests? pass(?:es)?\.",
     r"^test result: ok\.",
     r"^[ \t]*Passed![ \t]+-[ \t]+Failed:[ \t]*0,[ \t]+Passed:[ \t]*[1-9]\d*" + _VSTEST_TOTAL,
     r"^[ \t]*Test run summary: Passed!" + _MTP_COUNTS
