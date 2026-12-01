@@ -374,17 +374,18 @@ def test_on_windows_the_launcher_prefers_python_outside_windowsapps(tmp_path):
     pybin = tmp_path / "Python" / "bin"
     for name in ("python3", "python3.exe"):
         _script(winapps / name, f': > "{tmp_path / "alias_called"}"\nexit 9009')
-    _script(pybin / "python3", f'exec "{sys.executable}" "$@"')
+    _script(pybin / "python3", f': > "{tmp_path / "python_ran"}"\nexec "{sys.executable}" "$@"')
     work = tmp_path / "work"
     work.mkdir()
     code, out, _ = _run_hook(os.path.join(PLUGIN, "scripts", "te-hook"),
                              {"hook_event_name": "SessionStart", "session_id": "s",
                               "cwd": str(work), "source": "startup"},
-                             _hook_env(tmp_path, OS="Windows_NT",
-                                       PATH=f"{winapps}:{pybin}:{os.environ.get('PATH', '')}"))
+                             _hook_env(tmp_path, OS="Windows_NT", PATH=os.pathsep.join(
+                                 (str(winapps), str(pybin), os.environ.get("PATH", "")))))
     assert code == 0 and json.loads(out) == {}
     assert os.path.isdir(tmp_path / "home" / "repos")
     assert not (tmp_path / "alias_called").exists()
+    assert (tmp_path / "python_ran").exists()
 
 
 def test_on_windows_the_launcher_probes_and_skips_a_broken_alias_when_it_is_the_only_python(tmp_path):
