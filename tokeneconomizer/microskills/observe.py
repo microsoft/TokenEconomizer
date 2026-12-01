@@ -652,9 +652,13 @@ _LOADED_RE = re.compile(r"\bRan [1-9]\d* tests?\b|\b[1-9]\d* (?:passed|failed|pa
 # `test result:`, RSpec's `3 examples, 0 failures`, .NET's `Passed!`, Maven's `Tests run: 3`. Go
 # prints `(cached)` in place of the time for a package whose result it replays from its test
 # cache; minitest sums up as `3 runs, 3 assertions, ...` and test-unit as `3 tests, 3 assertions,
-# ...` (the loop guard reads the same summaries, `loopguard.turn._RUN_PASSED_RE`).
+# ...`. PHPUnit counts `Tests: 3, Assertions: 5, ...` below `FAILURES!` or `OK, but ...!`, or sums
+# up a clean pass as `OK (3 tests, 5 assertions)`; CTest as `67% tests passed, 1 tests failed out
+# of 3` (the loop guard reads the same summaries, `loopguard.turn._RUN_PASSED_RE`).
 _LOADED_GENERIC_RE = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s\b|\(cached\))|^--- (?:PASS|FAIL)\b|"
                                 r"\btest result: (?:ok|FAILED)\b|"
+                                r"^OK \([1-9]\d* tests?, |^Tests: [1-9]\d*, Assertions: |"
+                                r"^\d+% tests passed(?:, \d+ tests failed)? out of [1-9]\d*|"
                                 r"\b[1-9]\d* examples?, \d+ failures?\b|"
                                 r"^[1-9]\d* (?:runs|tests), \d+ assertions\b|"
                                 r"\b(?:Passed|Failed)!\s+-|\bTests run: [1-9]\d*", re.M)
