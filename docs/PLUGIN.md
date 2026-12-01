@@ -781,10 +781,14 @@ was not.)
   none (dsh replays the system message it saved). **Not verified:** the loop guard redirecting a
   live turn, and the side call. The third-party `dsh-tui` 0.2.19 speaks the pre-0.1.5 `/api`
   protocol and cannot connect to 0.2.x.
-* **Side call.** `dsh --profile headless --patch <overlay> --json -`, the prompt on stdin, the
-  overlay turning off every tool row (shell, files, search, skills, subagents, web, MCP resources
-  and the rest); all 18 ids match the rows `--dump-config` lists on 0.2.2-rc.5. It stays off
-  unless `TE_DSH_SIDECALL=1`.
+* **Side call.** `dsh --profile headless --patch <overlay> --permission-mode read-only --json -`,
+  the prompt on stdin, the overlay turning off every tool row (shell, files, search, skills,
+  subagents, web, MCP resources and the rest) and the first-prompt session title, which makes a
+  model request of its own; all 19 ids match the rows `--dump-config` lists on 0.2.2-rc.5. The
+  base profile's `read-only` preset keeps a tool that is still mounted (an MCP server row the
+  person added) from writing. A `provider/model` setting is split at the first slash, since a
+  model id can hold its own (`magpie/opencode-go/deepseek-v4.1-flash`). It stays off unless
+  `TE_DSH_SIDECALL=1`.
 * **Tool pruning** is not available yet.
 
 ## 4. State and privacy

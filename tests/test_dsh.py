@@ -193,8 +193,13 @@ def test_a_side_call_disables_every_tool_row_and_reads_the_reply(monkeypatch):
     for row in ("tool-bash", "tool-fs", "tool-web", "tool-subagent", "mcp-resources"):
         assert f"- id: {row}\n  disabled: true\n" in overlay
     assert "tool-executor-native" not in overlay and "agent-default-model" not in overlay
+    assert "- id: session-title-llm\n  disabled: true\n" in overlay
     assert ('- id: agent-default-model\n  config:\n    provider: "openrouter"\n'
             '    model: "deepseek-v4"\n') in sidecall.dsh_overlay("openrouter/deepseek-v4")
+    # A model id with slashes of its own keeps them: the provider is the first segment.
+    assert ('    provider: "magpie"\n    model: "opencode-go/deepseek-v4.1-flash"\n'
+            in sidecall.dsh_overlay("magpie/opencode-go/deepseek-v4.1-flash"))
+    assert sidecall.dsh_model("deepseek-pro") == ("deepseek-official", "deepseek-pro")
 
     seen = {}
 
@@ -212,8 +217,13 @@ def test_a_side_call_disables_every_tool_row_and_reads_the_reply(monkeypatch):
     monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
     text, eff = sidecall.dsh_call("the prompt")
     assert text == "ok" and eff
-    assert seen["cmd"][:3] == ["dsh", "--profile", "headless"] and seen["cmd"][-2:] == [
-        "--json", "-"]
+    seen_usage = {}
+    monkeypatch.setattr(sidecall.accounting, "effective",
+                        lambda u: (seen_usage.update(u), (1.0, "fallback"))[1])
+    sidecall.dsh_call("the prompt", model="magpie/opencode-go/deepseek-v4.1-flash")
+    assert seen_usage["model"] == "opencode-go/deepseek-v4.1-flash"
+    assert seen["cmd"][:3] == ["dsh", "--profile", "headless"] and seen["cmd"][-4:] == [
+        "--permission-mode", "read-only", "--json", "-"]
     assert seen["kw"]["input"] == "the prompt" and seen["kw"]["env"]["TE_SIDECALL"] == "1"
     assert "- id: tool-bash\n  disabled: true" in seen["overlay"]
 

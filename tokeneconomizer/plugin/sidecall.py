@@ -1001,12 +1001,14 @@ def dsh_enabled(env=None):
 
 # The base profile's rows that register model-facing tools (dsh 0.2.2-rc.5,
 # `@deepseek-ai/dsh-base/cordis.patch.yml`), each disabled for a side call, which only answers.
-# `tool-executor-native` stays: it runs tools rather than registering any.
+# `tool-executor-native` stays: it runs tools rather than registering any. `session-title-llm`
+# goes too: it titles a new session from its first prompt with a model request of its own,
+# which the call's usage would not count.
 DSH_TOOL_ROWS = ("tool-plugin-manager", "tool-working-directory", "tool-bash", "tool-pwsh",
                  "tool-jobs", "tool-fs", "tool-fs-search", "tool-skill", "plan-mode",
                  "tool-agent-team", "tool-subagent-control", "tool-subagent",
                  "tool-subagent-fork", "tool-workflow", "tool-todo", "tool-goal", "tool-web",
-                 "mcp-resources")
+                 "mcp-resources", "session-title-llm")
 
 
 def dsh_overlay(model=""):
@@ -1014,23 +1016,33 @@ def dsh_overlay(model=""):
     names one (`provider/model`, or a DeepSeek model id), the default model row replaced."""
     rows = [f"- id: {row}\n  disabled: true\n" for row in DSH_TOOL_ROWS]
     if model:
-        provider, _, mid = model.rpartition("/")
+        provider, mid = dsh_model(model)
         rows.append("- id: agent-default-model\n  config:\n"
-                    f"    provider: {json.dumps(provider or 'deepseek-official')}\n"
+                    f"    provider: {json.dumps(provider)}\n"
                     f"    model: {json.dumps(mid)}\n")
     return "".join(rows)
 
 
+def dsh_model(model):
+    """(provider, model id) of a `provider/model` setting, split at the first slash: a model id
+    can hold slashes of its own (`magpie/opencode-go/deepseek-v4.1-flash`). A bare id is
+    DeepSeek's own."""
+    provider, sep, mid = str(model).partition("/")
+    return (provider, mid) if sep else ("deepseek-official", provider)
+
+
 def dsh_call(prompt, model="", cli="dsh", timeout=TIMEOUT_S):
     """A text-only completion through `dsh --profile headless --json`, in a throwaway directory,
-    with every tool row disabled (`dsh_overlay`). The prompt goes on stdin (`-`). `TE_SIDECALL=1`
-    makes this plugin a no-op inside the nested run, so a side call cannot recurse."""
+    with every tool row disabled (`dsh_overlay`) and the base profile's `read-only` permission
+    preset, so a tool that slips through cannot write. The prompt goes on stdin (`-`).
+    `TE_SIDECALL=1` makes this plugin a no-op inside the nested run, so a side call cannot
+    recurse."""
     with tempfile.TemporaryDirectory(prefix="te-side-", ignore_cleanup_errors=True) as cwd:
         overlay = os.path.join(cwd, ".te-overlay.yml")
         with open(overlay, "w", encoding="utf-8") as fh:
             fh.write(dsh_overlay(model))
         out = subprocess.run([*program(cli), "--profile", "headless", "--patch", overlay,
-                              "--json", "-"],
+                              "--permission-mode", "read-only", "--json", "-"],
                              input=prompt, capture_output=True, encoding="utf-8",
                              errors="replace", timeout=timeout, env=_env(), cwd=cwd)
     text, usage, _sid, _reason = trace.dsh_headless_reply(out.stdout)
@@ -1038,7 +1050,7 @@ def dsh_call(prompt, model="", cli="dsh", timeout=TIMEOUT_S):
         _no_reply("dsh", out)
     eff = None
     if usage:
-        usage["model"] = model.rpartition("/")[2] if model else "deepseek-flash"
+        usage["model"] = dsh_model(model)[1] if model else "deepseek-flash"
         eff, _ = accounting.effective(usage)
     return text, eff
 
