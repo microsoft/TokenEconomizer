@@ -318,6 +318,8 @@ def test_the_plugin_folds_sessions_and_puts_the_learned_fact_in_its_section(tmp_
     assert len(r["sections"]) == 1
     section = r["sections"][0]
     assert section["name"] == "tokeneconomizer" and section["interpolate"] is False
+    # dsh-system-prompt 0.2.2-rc.5: WEB_SURFACE is 10100, DEPLOYMENT_PERSONA_SUFFIX 10200.
+    assert 10100 < section["order"] < 10200
     assert "`python runtests.py" in r["sectionText"]
 
 

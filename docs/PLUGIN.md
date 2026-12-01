@@ -738,8 +738,12 @@ was not.)
 
 **DeepSeek Harness (dsh) 0.2.2-rc.5 -- adapter built 2026-11-24, partially verified:**
 
-* dsh has no hook protocol: plugins are Cordis modules on its event bus, loaded from a profile's
-  bundles. `plugin/dsh/index.js` is a plain ES module that imports no dsh package (their peer
+* dsh's plugins are Cordis modules on its event bus, loaded from a profile's bundles. dsh also
+  publishes a Claude Code hook bridge, `@deepseek-ai/dsh-hooks-claude-code` (0.0.1-rc.5, not
+  installed with dsh), which cannot carry this plugin: by its README it sends no `SessionEnd`
+  and no `prompt_id`, its `transcript_path` is dsh's Zstandard-compressed log or empty, and a
+  hook's `systemMessage` is logged but not shown. `plugin/dsh/index.js` is a plain ES module
+  that imports no dsh package (their peer
   ranges pin one exact version), mounted by one `insert` row in its bundle patch. It turns
   `agent/created` into `SessionStart`, the first `agent/pre-step` of a person's prompt into
   `UserPromptSubmit`, `tools/post-execute` into `PostToolUse`, `agent/status` idle into `Stop`,
@@ -747,7 +751,8 @@ was not.)
   `scripts/te-hook --host dsh`. Subagents (`header.origin` `subagent`, or a delegation depth)
   are left alone.
 * **Context.** The session-start manual is registered as a system-prompt section (`order`
-  10100, after dsh's own), which dsh evaluates on every assemble. The system prompt is assembled
+  10150, after dsh's last own section, `WEB_SURFACE` at 10100, and before the persona suffix
+  at 10200), which dsh evaluates on every assemble. The system prompt is assembled
   before `agent/pre-step`, so prompt-time context is added to that step as a user message with
   `source.kind` `tokeneconomizer`. A redirect is appended to the accepted tool result as a text
   block; a result another plugin blocked is left as it is.

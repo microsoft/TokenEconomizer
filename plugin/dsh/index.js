@@ -1,8 +1,11 @@
 /**
  * TokenEconomizer for DeepSeek Harness (deepseek-ai/dsh).
  *
- * dsh has no hook protocol -- plugins are Cordis modules on its event bus -- so this plugin
- * speaks the one the Claude Code, Codex and Pi integrations use, on dsh's behalf: every event
+ * dsh's plugins are Cordis modules on its event bus. Its Claude Code hook bridge
+ * (`@deepseek-ai/dsh-hooks-claude-code`, 0.0.1-rc.5) cannot serve here: it sends no
+ * `SessionEnd`, no `prompt_id`, and as `transcript_path` at most dsh's Zstandard-compressed log
+ * (often ''), and it logs a hook's `systemMessage` without showing it. So this plugin speaks
+ * the protocol the Claude Code, Codex and Pi integrations use, on dsh's behalf: every event
  * below becomes one call of the shared dispatcher (`../scripts/te-hook --host dsh`, JSON in,
  * JSON out), and the answer is applied with dsh's own levers. All of the mechanism logic lives
  * in the dispatcher; this file only translates.
@@ -42,8 +45,9 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const SCRIPTS = join(HERE, '..', 'scripts')
 const HOOK_TIMEOUT_MS = 60_000
 const SECTION = 'tokeneconomizer'
-// After dsh's own sections and before the persona suffix (order 10200).
-const SECTION_ORDER = 10_100
+// After dsh's own sections (the last, WEB_SURFACE, is 10100 in dsh-system-prompt's
+// SECTION_ORDERS) and before the persona suffix (10200).
+const SECTION_ORDER = 10_150
 
 const truthy = (v) => ['1', 'true', 'yes', 'on'].includes(String(v ?? '').trim().toLowerCase())
 const disabled = () => truthy(process.env.TE_SIDECALL) || truthy(process.env.TE_DISABLE)

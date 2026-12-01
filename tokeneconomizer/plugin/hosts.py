@@ -1320,8 +1320,10 @@ class Droid(Host):
 class Dsh(Host):
     """DeepSeek Harness (deepseek-ai/dsh), through the plugin in `plugin/dsh/`.
 
-    dsh has no hook protocol of its own -- plugins are Cordis modules on its event bus -- so
-    the plugin speaks THIS one on dsh's behalf, as the Pi extension does: it calls the same
+    dsh's plugins are Cordis modules on its event bus. Its Claude Code hook bridge
+    (`@deepseek-ai/dsh-hooks-claude-code`) sends no `SessionEnd` and no `prompt_id`, passes at
+    most dsh's compressed log as `transcript_path`, and does not show a hook's `systemMessage`,
+    so the plugin speaks THIS protocol on dsh's behalf, as the Pi extension does: it calls the same
     dispatcher with a Claude-shaped payload per event and applies the answer with dsh's own
     levers (a per-agent system-prompt section, the model-facing content of a tool result).
     What it sends:
