@@ -641,6 +641,7 @@ def _config_view(cfg):
             "state": "off" if cfg.loopguard == "off" else "on",
             "loopguard": d.pop("loopguard"), "loopguard_aggr": d.pop("loopguard_aggr"),
             "loopguard_nudges": d.pop("loopguard_nudges"),
+            "loopguard_single_pass": d.pop("loopguard_single_pass"),
             "thresholds": loopguard.base_thresholds(cfg.loopguard_aggr, pinned),
             "pinned": sorted(pinned)},
         "history": {"state": "on" if cfg.history_import else "off",
