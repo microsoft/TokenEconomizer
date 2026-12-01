@@ -28,11 +28,13 @@ import json
 import os
 
 # dsh's built-in tools by the Claude Code names the readers key on. Their arguments already
-# use Claude's names (bash `command`; read/write/edit `file_path`, edit `old_string` and
-# `new_string`); `apply_patch` takes `input`, the patch text.
-TOOL_NAMES = {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit",
-              "apply_patch": "Edit", "glob": "Glob", "grep": "Grep", "web_fetch": "WebFetch",
-              "web_search": "WebSearch", "subagent": "Task", "todo_write": "TodoWrite"}
+# use Claude's names (bash and pwsh `command`; read/write/edit `file_path`, edit `old_string`
+# and `new_string`); `apply_patch` takes `input`, the patch text. On Windows the base profile
+# registers `pwsh` instead of `bash` (rows `tool-pwsh` and `tool-bash`).
+TOOL_NAMES = {"bash": "Bash", "pwsh": "PowerShell", "read": "Read", "write": "Write",
+              "edit": "Edit", "apply_patch": "Edit", "glob": "Glob", "grep": "Grep",
+              "web_fetch": "WebFetch", "web_search": "WebSearch", "subagent": "Task",
+              "todo_write": "TodoWrite"}
 
 
 def claude_tool_name(name):

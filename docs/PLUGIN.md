@@ -758,8 +758,9 @@ was not.)
   with each step's usage (no timed stream, no reasoning), the tool results, and the model.
   Compaction's replacement copies are skipped. A resumed session continues its file, and its
   prompts are counted from it, since dsh does not publish the restored events again.
-  `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash` to `Bash`,
-  `apply_patch` to `Edit`, `subagent` to `Task`, ...). A prompt is a user message whose source is
+  `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash`
+  to `Bash`, `pwsh`, the shell tool on Windows, to `PowerShell`, `apply_patch` to `Edit`,
+  `subagent` to `Task`, ...). A prompt is a user message whose source is
   `user`. Usage is the sum of each step's `TokenUsage`, whose counts are disjoint;
   `reasoningTokens` is not added to output. No DeepSeek price is in the table, so cost is the
   labelled fallback. Nothing imports sessions from before the plugin.

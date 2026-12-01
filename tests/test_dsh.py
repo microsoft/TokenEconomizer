@@ -89,9 +89,21 @@ def test_the_export_becomes_a_claude_transcript_with_claude_tool_names(tmp_path)
 
 def test_every_builtin_tool_has_a_claude_name():
     assert trace.DSH_TOOL_NAMES == {
-        "bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
+        "bash": "Bash", "pwsh": "PowerShell", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
         "glob": "Glob", "grep": "Grep", "web_fetch": "WebFetch", "web_search": "WebSearch",
         "subagent": "Task", "todo_write": "TodoWrite"}
+
+
+def test_a_pwsh_call_reads_as_a_shell_command(tmp_path):
+    path = tmp_path / "s.jsonl"
+    calls = [("pwsh", {"command": "python -m pytest -q"}, "1 failed", True, 1)]
+    lines = [{"header": {"id": "s", "cwd": "C:/work/repo"}}, *_events("test", calls)]
+    path.write_text("".join(json.dumps(ln) + "\n" for ln in lines))
+    out = tmp_path / "trace.jsonl"
+    assert trace.dsh_session_to_claude(str(path), str(out)) == 1
+    calls = trace.load_trajectory(str(out))
+    assert [(c[0], c[1].get("command"), c[3]) for c in calls] == [
+        ("PowerShell", "python -m pytest -q", False)]
 
 
 def test_prompt_count_and_usage(tmp_path):
@@ -135,6 +147,11 @@ def test_host_maps_dsh_tools_for_the_guard():
     assert hosts.detect({}, hint="dsh").name == "dsh"
     assert host.prompt_context and host.relays_notices and not host.keeps_start_context
     name, args, text, code = host.tool_call({"tool_name": "bash", "tool_input": {
+        "command": "pytest -q"}, "tool_response": {"content": "1 failed", "isError": True,
+                                                   "exit_code": 1}})
+    assert (name, args["command"], text, code) == ("bash", "pytest -q", "1 failed", 1)
+    # Windows: the base profile registers `pwsh` in place of `bash`.
+    name, args, text, code = host.tool_call({"tool_name": "pwsh", "tool_input": {
         "command": "pytest -q"}, "tool_response": {"content": "1 failed", "isError": True,
                                                    "exit_code": 1}})
     assert (name, args["command"], text, code) == ("bash", "pytest -q", "1 failed", 1)

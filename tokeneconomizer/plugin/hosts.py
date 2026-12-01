@@ -1330,8 +1330,9 @@ class Dsh(Host):
       * `transcript_path`, the session's JSONL export (`trace.dsh_session_to_claude`), which
         the plugin appends to as dsh commits each event, since dsh's own log is
         Zstandard-compressed;
-      * dsh's tool names (`bash`, `read`, `edit`, ...) with their own arguments, and
-        `tool_response = {content, isError, exit_code}`, `exit_code` from the bash result;
+      * dsh's tool names (`bash`, or `pwsh` on Windows, `read`, `edit`, ...) with their own
+        arguments, and `tool_response = {content, isError, exit_code}`, `exit_code` from the
+        shell result;
       * dsh's mode in `TE_DSH_MODE`: `headless` (`dsh --profile headless`) or `interactive`.
 
     The person works in dsh's web or terminal UI, which does not show a plugin's messages, so
@@ -1348,6 +1349,8 @@ class Dsh(Host):
 
     def tool_call(self, p):
         name, args, text, code = super().tool_call(p)
+        if name == "pwsh":                 # the shell tool on Windows, `command` as bash's
+            return "bash", args, text, code
         if name in ("write", "edit", "read"):
             path = args.get("file_path") or args.get("path") or ""
             return ("create" if name == "write" else name), dict(args, path=path), text, code
