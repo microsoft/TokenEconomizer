@@ -344,6 +344,31 @@ settings would be):
 * Not yet exercised: `pi install git:github.com/…` against GitHub itself, which needs the
   root manifest pushed.
 
+**oh-my-pi (`omp`) — side calls verified live, 2026-12-01** (the person's own omp 19.4.0 and a
+temp install of the npm package `@oh-my-pi/pi-coding-agent` 19.1.1, both against an isolated
+copy of the person's agent dir in `PI_CODING_AGENT_DIR`, whose `mcp.json` holds their MCP
+servers: firecrawl, grep, ctx7, graphify, rea, cloudflare, github, …):
+
+* omp 19.1.1 rejects `--no-mcp` and `--no-prompt-templates` in one line, `Error: unknown flags:
+  --no-prompt-templates, --no-mcp`, so `pi_call`'s retry runs without both. That run still
+  started the person's MCP servers (stderr: `Warning: MCP server "gitlab" failed to connect:
+  HTTP 403 …`, `Warning: MCP server "coderabbit" failed to connect: HTTP 401 …`) and offered
+  the model 96 of their tools (`mcp__cloudflare_docs`, `mcp__github_search_repositories`,
+  `mcp__firecrawl_search`, `mcp__playwright_browser_navigate`, `mcp__rea_open_binary`, …;
+  171,429 input tokens). omp's own internal model calls turn MCP off with an SDK option
+  (`enableMCP: false`, `src/commit/agentic/agent.ts` in the package), which the CLI cannot
+  pass -- so omp before 19.2.0 cannot host a side call, and `pi_cli` does not choose it.
+* From 19.2.0 `--no-tools` is omp's own MCP off ("allow only the built-in tools named in
+  `--tools`; load no MCP, LSP, extensions, custom tools or memory"; in source it sets
+  `restrictToolNames`, which makes `enableMCP` false), and `PI_FLAGS` already passes it.
+* On 19.4.0, `pi_call`'s exact command after the retry — `omp --print --mode json
+  --no-session --no-tools --no-extensions --no-skills --no-context-files --offline --
+  <prompt>` in a throwaway directory — started none of the person's MCP servers (stderr
+  empty, where 19.1.1 had warned) and offered the model no tool (it could name none; 516
+  input tokens, where 19.1.1's 96 tools had made 171,429). The plugin's own `pi_call` through
+  `omp` returned its text and usage (`trace.pi_json_reply`), 528 effective tokens.
+* Not yet exercised: installing the plugin into omp and a session in it.
+
 **opencode 1.19.5 and 2.2.0 — verified live, 2026-10-29** (scripted local model endpoint; on
 1.19.5 also the free `opencode/big-pickle`; the 2.x entry also runs against 2.2.5 in CI):
 
