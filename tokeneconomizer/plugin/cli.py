@@ -270,6 +270,10 @@ def cmd_status(args):
           f"{accounting.fmt_tokens(ledger['effective_tokens'])} effective tokens, plugin "
           f"overhead {accounting.fmt_tokens(ledger['overhead_tokens'])} "
           f"({ledger['overhead_frac']:.1%})")
+    if ledger["fallback_sessions"]:
+        print(f"  pricing      {ledger['fallback_sessions']} of {ledger['priced_sessions']} "
+              "priced sessions use the fallback curve (model not in the price table), so the "
+              "total is approximate")
     hist = history.describe(out["history"], ctx.host.name)
     if hist:
         print(f"  history      {hist}")

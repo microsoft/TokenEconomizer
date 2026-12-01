@@ -764,7 +764,10 @@ repository is not used by Codex there), while settings are shared by every agent
   stops a turn itself. Where the notice appears, and how to stop the turn, on each agent and in
   each mode: [When a turn gets stuck](../README.md#when-a-turn-gets-stuck).
 - **Cost.** `status` shows each session's tokens, priced after it ends, and the plugin's own
-  overhead: the loop guard's judge, and micro-skills' proposer when it is on.
+  overhead: the loop guard's judge, and micro-skills' proposer when it is on. A session whose
+  model is in no price table (xAI's on Grok; on Antigravity, whose log names no model, every
+  session) is priced on a labelled fallback curve; `status` counts those sessions on a `pricing`
+  line.
 
 ## Commands
 
