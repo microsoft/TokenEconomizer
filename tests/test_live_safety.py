@@ -161,6 +161,21 @@ def test_the_aider_probe_imports_no_aider_the_repository_carries(repo, tmp_path,
     assert [module for module, marker in planted.items() if marker.exists()] == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX looks a relative program up from the "
+                                            "child's working directory; Windows does not")
+def test_the_aider_probe_finds_a_python_named_by_a_relative_path(tmp_path, monkeypatch):
+    """The probe runs in an empty folder; `repomap_python=.venv/bin/python` still names the
+    Python under the folder it was asked from, as it did before the probe moved."""
+    python = tmp_path / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(repomap, "PROBE", "pass")
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONSAFEPATH", "PYTHONPATH")}
+    assert repomap._has_aider(os.path.join(".venv", "bin", "python"), env)
+
+
 @pytest.mark.skipif(os.name == "nt",
                     reason="POSIX permission bits: Windows keeps a profile private by ACL")
 def test_a_loose_state_root_is_made_private_and_the_launcher_is_owner_only(tmp_path):
