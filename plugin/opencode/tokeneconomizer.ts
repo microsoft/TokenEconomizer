@@ -209,6 +209,11 @@ const TokenEconomizer: Plugin = async ({ client, directory }) => {
     if (!open.delete(sessionID)) return;
     const file = exportSession(sessionID, directory);
     await hook({ ...base(sessionID, file), hook_event_name: "SessionEnd", reason });
+    // The service outlives sessions: drop the per-session state, or the maps
+    // grow with every session for as long as it runs.
+    manuals.delete(sessionID);
+    prompts.delete(sessionID);
+    turns.delete(sessionID);
   };
 
   // Where the process ends without a `session.deleted` (quitting the TUI, `opencode run`
@@ -342,6 +347,8 @@ const setupV2 = async (ctx: any) => {
   const records = new Map<string, any[]>();       // sessionID -> messages, in the export's shape
   const steps = new Map<string, any>();           // assistantMessageID -> assistant message
   const names = new Map<string, string>();        // tool call id -> tool name
+  const stepIds = new Map<string, Set<string>>(); // sessionID -> its assistant message IDs
+  const callIds = new Map<string, Set<string>>(); // sessionID -> its tool call IDs
 
   const base = (sessionID: string, transcript = "") => ({
     session_id: sessionID,
@@ -384,6 +391,18 @@ const setupV2 = async (ctx: any) => {
   const end = async (id: string, reason: string) => {
     if (!open.delete(id)) return;
     await hook({ ...base(id, writeExport(id)), hook_event_name: "SessionEnd", reason });
+    // The service outlives sessions: drop the per-session state (the records are
+    // whole transcripts — the heavy part), or memory grows with every session for
+    // as long as it runs.
+    manuals.delete(id);
+    prompts.delete(id);
+    turns.delete(id);
+    records.delete(id);
+    unsettled.delete(id);
+    for (const m of stepIds.get(id) ?? []) steps.delete(m);
+    for (const c of callIds.get(id) ?? []) names.delete(c);
+    stepIds.delete(id);
+    callIds.delete(id);
   };
   /** A turn's end, however 2.x signals it. `session.execution.*` and `session.idle` both arrive
    * per turn on releases that emit both; the first settles the turn and the second is a no-op.
@@ -411,6 +430,9 @@ const setupV2 = async (ctx: any) => {
       m = { info: { id: messageID, role: "assistant", path: { cwd: directory } }, parts: [] };
       steps.set(messageID, m);
       records.get(sessionID)?.push(m);
+      let s = stepIds.get(sessionID);
+      if (!s) stepIds.set(sessionID, (s = new Set()));
+      s.add(messageID);
     }
     return m;
   };
@@ -501,6 +523,9 @@ const setupV2 = async (ctx: any) => {
           m.info.tokens = p.tokens;
         } else if (t === "session.tool.input.started") {
           names.set(p.id, p.name);
+          let c = callIds.get(id);
+          if (!c) callIds.set(id, (c = new Set()));
+          c.add(p.id);
         } else if (t === "session.tool.called") {
           const m = assistant(id, p.assistantMessageID);
           m.parts.push({
