@@ -12,7 +12,7 @@ import re
 
 from ..pricing import runner_effective_or_approx as _runner_effective_or_approx
 
-STUCK_JUDGE_SYSTEM = (
+_STUCK_JUDGE_PREAMBLE = (
     "You monitor an AI coding agent that is partway through ONE task in a software repo. "
     "A cheap heuristic flagged its recent process as a possible UNPRODUCTIVE LOOP. Read "
     "the leakage-safe digest of its RECENT actions and judge whether it is genuinely "
@@ -22,22 +22,44 @@ STUCK_JUDGE_SYSTEM = (
     "Judge ONLY the workflow from the digest; do NOT infer the task's solution or which "
     "lines to change. Favor SPARING (stuck=false) when there is any sign of progress; "
     "only return stuck=true with high confidence for a clear, repetitive dead-end.\n"
-    "Return ONLY a JSON object: {\"stuck\": bool, \"confidence\": <0.0-1.0>, "
+)
+
+STUCK_JUDGE_SYSTEM = (
+    _STUCK_JUDGE_PREAMBLE
+    + "Return ONLY a JSON object: {\"stuck\": bool, \"confidence\": <0.0-1.0>, "
     "\"reason\": \"<short leakage-safe justification>\"}."
 )
 
+STUCK_JUDGE_WITH_NUDGE_SYSTEM = (
+    _STUCK_JUDGE_PREAMBLE
+    + "When stuck is true, also write a SHORT redirect (2-4 sentences) addressed to the agent "
+    "that: (1) names the specific repetitive pattern you actually see in the digest (e.g. "
+    "re-editing the same file, re-running the same test to the same failure); (2) proposes a "
+    "MATERIALLY DIFFERENT next step (a different file/root-cause to consider, re-reading the "
+    "failing test's expectation, verifying a new hypothesis before editing again).\n"
+    "HARD CONSTRAINTS for \"nudge\": Do NOT tell it to stop, give up, or reduce effort — only "
+    "redirect. Do NOT infer the task's solution, name specific line numbers to change, or "
+    "reference any code/identifier you cannot see in the digest. Set \"nudge\" to \"\" when "
+    "stuck is false.\n"
+    "Return ONLY a JSON object: {\"stuck\": bool, \"confidence\": <0.0-1.0>, "
+    "\"reason\": \"<short leakage-safe justification>\", \"nudge\": \"<redirect or empty>\"}."
+)
 
-def llm_stuck_judge(digest, runner, model="agent"):
+
+def llm_stuck_judge(digest, runner, model="agent", with_nudge=False):
     """The sampled stuck judge. `digest` is a leakage-safe recent-process string
     (`SpiralState.recent_digest()`). Returns a verdict dict
     {stuck: bool|None, confidence: float, reason: str, _tokens: number}; stuck=None on any
     failure (the caller treats None/ambiguous by falling back to the envelope gate).
+    When `with_nudge` is true and the model includes a non-empty `nudge` alongside
+    `stuck=true`, `_nudge` carries it so callers can skip a second redirect-writer call.
     `_tokens` is the REAL token cost of this paid judge call (input+output+cache, from the
     runner's usage block; a char-based approximation if the runner couldn't recover it) so
     the caller can charge it to the ledger. 0 when no call was made."""
     if runner is None or not digest:
         return {"stuck": None, "confidence": 0.0, "reason": "no-runner", "_tokens": 0}
-    prompt = (STUCK_JUDGE_SYSTEM + "\n\nRecent process digest:\n" + digest
+    system = STUCK_JUDGE_WITH_NUDGE_SYSTEM if with_nudge else STUCK_JUDGE_SYSTEM
+    prompt = (system + "\n\nRecent process digest:\n" + digest
               + "\n\nReturn the JSON verdict:")
     try:
         raw, _real = runner(prompt, model)
@@ -58,6 +80,10 @@ def llm_stuck_judge(digest, runner, model="agent"):
                                 and obj["stuck"] is not None else None)
             verdict["confidence"] = max(0.0, min(1.0, float(obj.get("confidence", 0) or 0)))
             verdict["reason"] = str(obj.get("reason", ""))[:160]
+            if with_nudge and verdict["stuck"]:
+                nudge = str(obj.get("nudge") or "").strip()[:1200]
+                if nudge:
+                    verdict["_nudge"] = nudge
         except Exception:
             pass
     return verdict

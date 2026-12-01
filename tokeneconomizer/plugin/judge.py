@@ -77,8 +77,15 @@ def run_job(ctx, session_id, job_id):
         else sidecall.local_runner("nudge", ctx.config)
     verdict, written = None, None
     if runner is not None:
+        single_pass = (bool(getattr(ctx.config, "loopguard_single_pass", False))
+                       and writer is not None and not getattr(runner, "local", None)
+                       and not getattr(writer, "local", None))
         try:
-            verdict = loop_judge.llm_stuck_judge(req.get("digest") or "", runner, model="agent")
+            verdict = (loop_judge.llm_stuck_judge(req.get("digest") or "", runner,
+                                                  model="agent", with_nudge=True)
+                       if single_pass
+                       else loop_judge.llm_stuck_judge(req.get("digest") or "", runner,
+                                                       model="agent"))
         except Exception:
             verdict = None
         if verdict and getattr(runner, "answered_locally", False):
@@ -92,14 +99,17 @@ def run_job(ctx, session_id, job_id):
                                      + str(verdict.get("reason") or ""))[:160]
         conf = float((verdict or {}).get("confidence") or 0)
         if verdict and verdict.get("stuck") and conf >= float(req.get("threshold") or 0):
-            try:
-                written = (loop_judge.llm_nudge_writer(req.get("digest") or "", writer,
-                                                       model="agent")
-                           if writer is not None else None)
-            except Exception:
-                written = None
-            if written and (written.get("text") or "").strip():
-                verdict["_nudge"] = written["text"].strip()
+            if not (verdict.get("_nudge") or "").strip():
+                try:
+                    written = (loop_judge.llm_nudge_writer(req.get("digest") or "", writer,
+                                                           model="agent")
+                               if writer is not None else None)
+                except Exception:
+                    written = None
+                if written and (written.get("text") or "").strip():
+                    verdict["_nudge"] = written["text"].strip()
+        elif verdict:
+            verdict.pop("_nudge", None)
     spend = {"spiral_judge_tokens": float((verdict or {}).get("_tokens") or 0),
              "spiral_nudge_writer_tokens": float((written or {}).get("_tokens") or 0)}
     if any(spend.values()):
