@@ -225,6 +225,23 @@ def d_text(d):
     return d.render().strip().splitlines()[-1]
 
 
+def test_two_forms_that_work_equally_often_name_the_one_that_ran_first(tmp_path):
+    """A tie between working forms goes to the one counted first, so they are counted in the
+    order they ran, not in a set's order, which the hash seed decides: otherwise two hook
+    processes learning from the same sessions could name different forms."""
+    for first, second in (("python3", "python"), ("python", "python3")):
+        def tie(tmp_path, i):
+            return _task(tmp_path / first, i, [
+                _edit(f"pkg/m{i}.py"),
+                _cmd("pytest tests/test_a.py -q", "bash: pytest: command not found", 127),
+                _cmd(f"{first} -m pytest tests/test_a.py -q", "1 passed", 0),
+                _cmd(f"{second} -m pytest tests/test_a.py -q", "1 passed", 0)])
+        (tmp_path / first).mkdir()
+        f = _stream(tmp_path, 4, tie).facts["form_repair:run_tests:pytest"]
+        assert f.params["b_counts"] == {f"{first} -m pytest": 4, f"{second} -m pytest": 4}
+        assert f.working_form() == f"{first} -m pytest"
+
+
 def test_an_environment_fact_forms_in_a_repository_where_every_session_edits_one_file(tmp_path):
     """Whether `pytest` is missing does not depend on which file a session edits: in a small
     repository where every session touches the same module, the fact still forms."""
