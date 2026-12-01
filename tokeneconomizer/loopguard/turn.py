@@ -308,6 +308,19 @@ def status_of_tests(cmd):
     return found
 
 
+# .NET runners put their result after the build log. Microsoft.Testing.Platform can add an
+# assembly path to its header; accept it only together with the contiguous count lines.
+_VSTEST_TOTAL = r",[ \t]+Skipped:[ \t]*\d+,[ \t]+Total:[ \t]*\d+\b"
+_MTP_COUNTS = r"(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*\r?\n[ \t]+total:[ \t]+\d+[ \t]*\r?\n"
+_MTP_SKIPPED = r"[ \t]*\r?\n[ \t]+skipped:[ \t]+\d+[ \t]*\r?$"
+_DOTNET_NO_TESTS_RE = re.compile("|".join((
+    r"^[ \t]*Passed![ \t]+-[ \t]+Failed:[ \t]*0,[ \t]+Passed:[ \t]*0" + _VSTEST_TOTAL,
+    r"^[ \t]*(?:Warning: )?No test (?:matches the given testcase filter|is available in)\b",
+    r"^[ \t]*Test run summary: Zero tests ran(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*\r?$",
+    r"^[ \t]*Test run summary: Passed!" + _MTP_COUNTS
+    + r"[ \t]+failed:[ \t]+0[ \t]*\r?\n[ \t]+succeeded:[ \t]+0" + _MTP_SKIPPED,
+)), re.MULTILINE)
+
 # A test runner's summary of its run, which holds whatever the command line's exit status.
 _RUN_FAILED_RE = re.compile("|".join((
     r"\b[1-9]\d* (?:failed|errors?)\b.*\bin \d+(?:\.\d+)?s\b",    # pytest
@@ -320,6 +333,9 @@ _RUN_FAILED_RE = re.compile("|".join((
     r"^\s*[1-9]\d* failed\s*$",                                      # Playwright
     r"^(?:--- FAIL: |FAIL\t|FAIL$)",                                # go
     r"^test result: FAILED",                                        # cargo
+    r"^[ \t]*Failed![ \t]+-[ \t]+Failed:[ \t]*[1-9]\d*,[ \t]+Passed:[ \t]*\d+" + _VSTEST_TOTAL,
+    r"^[ \t]*Test run summary: Failed!" + _MTP_COUNTS
+    + r"[ \t]+failed:[ \t]+[1-9]\d*[ \t]*\r?\n[ \t]+succeeded:[ \t]+\d+" + _MTP_SKIPPED,
     r"\b\d+ examples?, [1-9]\d* failures?\b",                       # rspec
     # minitest (`8 runs, 9 assertions, 1 failures, 0 errors, 0 skips`), test-unit (`tests`)
     r"^\d+ (?:runs|tests), \d+ assertions, (?:[1-9]\d* failures, \d+ errors|\d+ failures, "
@@ -337,6 +353,9 @@ _RUN_PASSED_RE = re.compile("|".join((
     r"^\s*\d+ passed \(\d+(?:\.\d+)?(?:ms|s|m|h)\)",              # Playwright
     r"^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))",
     r"^test result: ok\.",
+    r"^[ \t]*Passed![ \t]+-[ \t]+Failed:[ \t]*0,[ \t]+Passed:[ \t]*[1-9]\d*" + _VSTEST_TOTAL,
+    r"^[ \t]*Test run summary: Passed!" + _MTP_COUNTS
+    + r"[ \t]+failed:[ \t]+0[ \t]*\r?\n[ \t]+succeeded:[ \t]+[1-9]\d*" + _MTP_SKIPPED,
     r"\b\d+ examples?, 0 failures\b",
     r"^\d+ (?:runs|tests), \d+ assertions, 0 failures, 0 errors\b",   # minitest, test-unit
     r"BUILD SUCCESS")), re.MULTILINE)
@@ -416,14 +435,12 @@ class TurnGuard:
                 "held": self.held}
 
     # ---- outcome tracking for the ended-green proxy ----------------------------------
-    def _track(self, name, args, result, exit_code, shell_edits=()):
+    def _track(self, name, result, exit_code, shell_edits, verifies):
         canon = canon_tool(name)
         if canon in _EDIT:
             self.last_edit = self.cum_turns
             self.edits += 1
             return
-        cmd = (args or {}).get("command") if canon == "bash" else None
-        verifies = status_of_tests(cmd) is not None
         if shell_edits:
             # `sed -i ... && pytest`: the edit comes first, so the run verifies it.
             self.last_edit = self.cum_turns - (1 if verifies else 0)
@@ -529,16 +546,23 @@ class TurnGuard:
             shell_edits = [b for b in shell_edits
                            if b not in reverted or self.whole.edit_counts.get(b)]
         status = status_of_tests(cmd)
+        verifies = status is not None
         if status in ("hidden", "mixed"):
             verdict = runner_verdict(result)
             if verdict is not None:
                 exit_code = int(verdict)
+            elif _DOTNET_NO_TESTS_RE.search(result or ""):
+                # No .NET tests executed. Do not replace a previous verification with a
+                # success inferred from the trailing pipe or command.
+                verifies = False
+                if status == "hidden":
+                    exit_code = None
             elif status == "hidden":
                 exit_code = None
         failed = None if exit_code is None else exit_code != 0
         self.st.update(name, args or {}, result or "", failed)
         self.whole.update(name, args or {}, result or "", failed)
-        if status is not None and not TEST_RUN_RE.search(cmd):
+        if verifies and not TEST_RUN_RE.search(cmd):
             # `SpiralState` counts the Python runners its thresholds were tuned on; the turn's
             # other test runs (`npx vitest`, `go test`) are verifications too, in what the
             # redirect and the judge are told. No rule the guard decides by reads this count.
@@ -547,7 +571,7 @@ class TurnGuard:
         fold_shell_edits(self.st, shell_edits)
         fold_shell_edits(self.whole, shell_edits)
         self.cum_turns += 1
-        self._track(name, args, result, exit_code, shell_edits)
+        self._track(name, result, exit_code, shell_edits, verifies)
         if self.aborted or self.held:
             return None
 
