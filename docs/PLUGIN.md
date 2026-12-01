@@ -814,7 +814,10 @@ The deny-list writer adds and removes only deny rules it recorded adding, never 
 adds a `settings.local.json` it creates to `.git/info/exclude`. A repository decides what its
 `.claude`, `.codex` and `.github` paths are, so the writer refuses one that is, or goes through,
 a symlink leading out of the repository, and refuses to edit a settings file that does not
-parse rather than write over it.
+parse rather than write over it. Its temporary file is created anew, never written through what
+sat at that name, and (except on Windows) the settings file is read without following a symlink.
+The detached `te` a hook starts runs in the repository but imports only the plugin's own code,
+never a module the repository carries, whatever `PYTHONPATH` it inherits.
 
 A learned fact is text injected into your agent's context, derived from your sessions' command
 output — which a repository controls. The free layer only fills fixed templates with observed
