@@ -1481,9 +1481,10 @@ def test_a_pi_side_call_is_a_bare_run_on_the_persons_own_pi(monkeypatch):
 
 
 @pytest.mark.real_sidecalls
-def test_a_pi_side_call_drops_every_flag_the_cli_reports_unknown(monkeypatch):
+def test_a_pi_side_call_drops_only_the_flags_whose_absence_gives_the_call_nothing_new(
+        monkeypatch):
     """oh-my-pi (`omp`) rejects two of Pi's flags in one error line; both are left out and the
-    call retried, rather than failing the side call."""
+    call retried once, rather than failing the side call."""
     import subprocess
     from tokeneconomizer.plugin import sidecall
     monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
@@ -1501,24 +1502,78 @@ def test_a_pi_side_call_drops_every_flag_the_cli_reports_unknown(monkeypatch):
     monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
     text, eff = sidecall.pi_call("propose facts", cli="omp")
     assert text == "- use python -m pytest" and eff and eff > 0
+    assert len(calls) == 2
     assert "--no-prompt-templates" not in calls[-1] and "--no-mcp" not in calls[-1]
     assert "--offline" in calls[-1] and calls[-1][-2:] == ["--", "propose facts"]
 
 
+@pytest.mark.real_sidecalls
+def test_a_pi_side_call_never_drops_a_flag_that_keeps_it_safe(monkeypatch):
+    """A side call's prompt holds text a repository controls, so a rejected flag that keeps the
+    call tool-less or print-mode is never left out: the run fails as it is, rather than retry
+    with the CLI's bash, edit and write tools back, or with `--mode`'s `json` left behind as a
+    positional message."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.setattr(sidecall, "_no_reply", lambda *a: None)
+    cases = [("Error: Unknown option: --no-tools\n", ["--no-tools"]),
+             ("error: unknown option '--no-mcp' (did you mean --no-tools?)\n",
+              ["--no-mcp", "--no-tools"]),
+             ("unknown flags: --mode\n", ["--mode"])]
+    for stderr, rejected in cases:
+        calls = []
+
+        def fake_run(cmd, calls=calls, stderr=stderr, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=stderr)
+
+        monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+        text, eff = sidecall.pi_call("propose facts")
+        assert text == "" and eff is None           # the call failed, and nothing was read
+        assert len(calls) == 1                      # it was not retried without the flag
+        for flag in rejected:
+            assert flag in calls[0]
+
+
 def test_a_pi_side_call_prefers_pi_and_falls_back_to_oh_my_pi_s_omp(monkeypatch):
     from tokeneconomizer.plugin import sidecall
+    which = {"pi": "/usr/local/bin/pi", "omp": "/usr/local/bin/omp"}
     monkeypatch.delenv("OMPCODE", raising=False)
-    monkeypatch.setattr(sidecall.shutil, "which",
-                        lambda name: {"pi": "/usr/local/bin/pi"}.get(name))
-    assert sidecall.pi_cli() == "/usr/local/bin/pi"
-    monkeypatch.setattr(sidecall.shutil, "which",
-                        lambda name: {"omp": "/usr/local/bin/omp"}.get(name))
-    assert sidecall.pi_cli() == "/usr/local/bin/omp"
-    monkeypatch.setattr(sidecall.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sidecall.shutil, "which", which.get)
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 4, 0))
+    assert sidecall.pi_cli() == "/usr/local/bin/pi"    # pi on PATH wins outside oh-my-pi
+    which.pop("pi")
+    assert sidecall.pi_cli() == "/usr/local/bin/omp"   # else omp, whose --no-tools turns MCP off
+    which["pi"] = "/usr/local/bin/pi"
     monkeypatch.setenv("OMPCODE", "1")
-    assert sidecall.pi_cli() == "omp"
+    assert sidecall.pi_cli() == "/usr/local/bin/omp"   # inside oh-my-pi, omp wins over pi
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 1, 1))
+    assert sidecall.pi_cli() == "/usr/local/bin/pi"    # an omp that cannot turn MCP off is skipped
+    which.pop("pi")
     monkeypatch.delenv("OMPCODE")
-    assert sidecall.pi_cli() == "pi"
+    assert sidecall.pi_cli() == "pi"                   # nothing left: the not-found error stays pi's
+
+
+def test_the_omp_version_probe_is_read_once_per_executable(monkeypatch):
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.delitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", raising=False)
+    runs = []
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="omp/19.4.0\n", stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is True
+    sidecall._omp_mcp_off("/usr/local/bin/omp")            # read once per executable
+    assert runs == [["/usr/local/bin/omp", "--version"]]
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 1, 1))
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is False
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", ())
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is False   # unreadable means no
 
 
 @pytest.mark.real_sidecalls

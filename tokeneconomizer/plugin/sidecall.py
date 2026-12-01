@@ -27,7 +27,10 @@ so no extra API key is needed and the call is billed where the session is:
     it runs on the person's own default provider and model, under whatever login Pi holds for
     it (a subscription signed in with `/login`, or an API key). A model whose provider an
     extension registers needs that extension loaded (`pi_extensions`); `pi_cli` names the `pi`
-    to run, where the first on PATH is a wrapper the calls should not go through.
+    to run, where the first on PATH is a wrapper the calls should not go through. oh-my-pi's
+    `omp` runs the same flags (`pi_cli` again): it is preferred inside an omp session, else
+    used with no `pi` on PATH, and only from 19.2.0, where `--no-tools` loads no MCP either
+    (see `_omp_mcp_off`).
 
   * opencode: `opencode run --format json` in a throwaway directory, on the person's default
     model, with `bash`, `edit`, `webfetch` and `websearch` denied, no other plugin (`--pure` on
@@ -171,16 +174,42 @@ def resume(host, root=None):
         return False
 
 
+# oh-my-pi from 19.2.0 turns MCP off itself: `--no-tools` (in PI_FLAGS below) is "allow only
+# the built-in tools named in --tools; load no MCP, LSP, extensions, custom tools or memory".
+# Before that a call still started the person's MCP servers and offered the model their tools
+# (96 of them, verified live on 19.1.1), and omp's only MCP-off switch is an SDK option its own
+# internal calls use (`enableMCP: false`), which the CLI cannot pass -- so those builds cannot
+# host a side call.
+_OMP_MCP_OFF_VERSION = (19, 2)
+_OMP_VERSIONS = {}
+
+
+def _omp_mcp_off(cli):
+    """Whether this `omp`'s `--no-tools` turns MCP off too, read once per executable from
+    `omp --version` (it says `omp/19.4.0`). Unreadable counts as no, so an old or broken `omp`
+    is never chosen for a side call."""
+    if cli not in _OMP_VERSIONS:
+        try:
+            out = subprocess.run([*program(cli), "--version"], capture_output=True,
+                                 encoding="utf-8", errors="replace", timeout=30, env=_env(),
+                                 stdin=subprocess.DEVNULL)
+            m = re.search(r"(\d+)\.(\d+)", out.stdout or "")
+            _OMP_VERSIONS[cli] = tuple(int(g) for g in m.groups()) if m else ()
+        except (OSError, subprocess.SubprocessError):
+            _OMP_VERSIONS[cli] = ()
+    return _OMP_VERSIONS[cli][:2] >= _OMP_MCP_OFF_VERSION
+
+
 def pi_cli():
     """The Pi executable side calls run: `pi` on PATH, else oh-my-pi's `omp`, the fork this
-    plugin also serves. A session inside oh-my-pi carries `OMPCODE=1`, so the bare `omp` is used
-    even where PATH lookup cannot find it. Falls back to `pi`, so the error stays the
-    CLI-not-found one."""
-    found = shutil.which("pi")
-    if found:
-        return found
-    # oh-my-pi's binary is `omp`, not `pi`; a session inside it carries OMPCODE=1.
-    return shutil.which("omp") or ("omp" if os.environ.get("OMPCODE") else "pi")
+    plugin also serves -- and inside oh-my-pi (`OMPCODE=1`) `omp` first, so the calls go through
+    the CLI the session runs in. An `omp` whose `--no-tools` does not turn MCP off (before
+    19.2.0) is skipped: the call would offer the model the person's MCP tools. Falls back to
+    `pi`, so the error stays the CLI-not-found one."""
+    omp = shutil.which("omp")
+    if omp and (os.environ.get("OMPCODE") or not shutil.which("pi")) and _omp_mcp_off(omp):
+        return omp
+    return shutil.which("pi") or "pi"
 
 
 def claude_cli():
@@ -379,15 +408,25 @@ def codex_call(prompt, model="", cli="codex", timeout=TIMEOUT_S, effort=""):
 PI_FLAGS = ("--print", "--mode", "json", "--no-session", "--no-tools", "--no-extensions",
             "--no-skills", "--no-prompt-templates", "--no-context-files", "--offline")
 
+# The only flags a side call may leave out when the CLI rejects one: neither drop gives the
+# call anything new (`--no-mcp` repeats what `--no-tools` already ensures -- Pi before 1.0 has
+# no built-in MCP, and oh-my-pi from 19.2.0 loads none under `--no-tools`; a prompt template
+# only picks the system prompt). Every other flag keeps a call whose prompt a repository
+# controls tool-less, extension-less and print-mode, so it is never dropped: the run fails as
+# it is rather than retry with the CLI's bash, edit and write tools back, or with `--mode`'s
+# `json` left behind as a positional message.
+_DROPPABLE_FLAGS = frozenset({"--no-mcp", "--no-prompt-templates"})
+
 # A flag this CLI does not have: Pi says `Unknown option: --no-mcp`; oh-my-pi says
 # `unknown flags: --no-prompt-templates, --no-mcp` (one line, any number of names).
 _UNKNOWN_FLAG_RE = re.compile(r"unknown (?:option|flag)s?:?\s*(.*)", re.IGNORECASE)
 
 
 def _unknown_flags(stderr):
-    """The `--flags` a CLI's error names as unknown, which a side call leaves out and retries:
-    the two Pi implementations do not have the same set (oh-my-pi drops `--no-prompt-templates`
-    and `--no-mcp`), and probing `--help` would cost a second start."""
+    """The `--flags` a CLI's error names as unknown: the two Pi implementations do not have
+    the same set (oh-my-pi drops `--no-prompt-templates` and `--no-mcp`), and probing `--help`
+    would cost a second start. Which of them a side call may leave out is `_DROPPABLE_FLAGS`
+    above, not this set."""
     m = _UNKNOWN_FLAG_RE.search(stderr or "")
     return set(re.findall(r"--[\w-]+", m.group(1))) if m else set()
 
@@ -409,16 +448,15 @@ def pi_call(prompt, model="", cli="pi", timeout=TIMEOUT_S, extensions=()):
     exe = program(cli)
     flags = [*PI_FLAGS, "--no-mcp"]     # Pi before 1.0 and oh-my-pi reject the last one
     with tempfile.TemporaryDirectory(prefix="te-side-", ignore_cleanup_errors=True) as cwd:
-        for _ in range(len(flags) + 1):
+        for _ in range(len(_DROPPABLE_FLAGS) + 1):
             cmd = [*exe, *flags, *ext_args, *model_args, "--", prompt]
             out = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
                                  timeout=timeout, env=_env(), cwd=cwd,
                                  stdin=subprocess.DEVNULL)
             unknown = _unknown_flags(out.stderr)
-            kept = [f for f in flags if f not in unknown]
-            if not unknown or kept == flags:
-                break
-            flags = kept
+            if not unknown or not unknown <= _DROPPABLE_FLAGS:
+                break   # nothing rejected, or a flag the call cannot lose: this run is it
+            flags = [f for f in flags if f not in unknown]
     text, usage = trace.pi_json_reply(out.stdout)
     if not text:
         _no_reply("pi", out)
