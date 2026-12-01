@@ -404,6 +404,39 @@ def test_codex_powershell_inline_script_preserves_quotes_and_other_modes():
     assert command_text("python -m pytest -q") == "python -m pytest -q"
 
 
+@pytest.mark.parametrize("prefix", [
+    ["powershell.exe", "-nop", "-c"],
+    ["powershell", "-ep", "Bypass", "-NoP", "-NonI", "-Command"],
+    ["pwsh", "-exec", "bypass", "-NoLogo", "-Comm"],
+])
+def test_codex_powershell_rollout_reads_abbreviated_switches(tmp_path, prefix):
+    """PowerShell takes any prefix of a switch down to its shortest form, and `-ep`."""
+    _assert_codex_runner_repair(
+        tmp_path, lambda command: [*prefix, command],
+        "The term 'pytest' is not recognized as a name of a cmdlet.", 1,
+        ["pytest -q", "python -m pytest -q"],
+    )
+
+
+def test_codex_powershell_argv_without_an_inline_script_is_left_as_it_is():
+    from tokeneconomizer.trace.codex import rollout_item_to_exec
+
+    def command_text(argv):
+        return rollout_item_to_exec({"type": "CommandExecution", "command": argv})["command"]
+
+    # `-Command -` reads the script from stdin; -EncodedCommand (`-ec`, `-e`) is not decoded.
+    assert command_text(["pwsh", "-NoProfile", "-Command", "-"]) == "pwsh -NoProfile -Command -"
+    assert command_text(["powershell.exe", "-ec", "cAB5AHQAZQBzAHQA"]) == (
+        "powershell.exe -ec cAB5AHQAZQBzAHQA")
+    assert command_text(["powershell.exe", "-nop", "-e", "cAB5AHQAZQBzAHQA"]) == (
+        "powershell.exe -nop -e cAB5AHQAZQBzAHQA")
+    assert command_text(["pwsh", "-WindowStyle", "Hidden", "-c", "x"]) == (
+        "pwsh -WindowStyle Hidden -c x")
+    # PowerShell joins the words after -Command into one script.
+    assert command_text(["pwsh", "-Command", "Get-ChildItem", "-Recurse"]) == (
+        "Get-ChildItem -Recurse")
+
+
 def test_a_non_object_line_does_not_empty_a_tool_catalog():
     system = {"type": "system", "tools": ["Bash"]}
     checkpoint = {"type": "session.usage_checkpoint", "data": {"promptCacheBreakState": [

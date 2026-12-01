@@ -100,30 +100,55 @@ _ROLLOUT_ITEM_TYPES = {
 
 def _command_text(command):
     if isinstance(command, list):
-        if len(command) >= 3:
-            executable = ntpath.basename(str(command[0])).lower()
-            if (executable in {"pwsh", "pwsh.exe", "powershell", "powershell.exe"}
-                    and str(command[-2]).lower() in {"-c", "-command"}
-                    and _powershell_startup_options(command[1:-2])):
-                # Preserve the script verbatim; POSIX shell quoting hides it from envfacts.
-                return str(command[-1])
+        script = _powershell_script(command)
+        if script is not None:
+            # Preserve the script verbatim; POSIX shell quoting hides it from envfacts.
+            return script
         return shlex.join(str(c) for c in command)
     return str(command or "")
 
 
-def _powershell_startup_options(args):
-    """Accept known startup options before the final inline command flag."""
-    options = iter(str(arg).lower() for arg in args)
-    for option in options:
-        if option in {"-nologo", "-noprofile", "-noninteractive"}:
-            continue
-        if option == "-executionpolicy":
-            value = next(options, "")
-            if value and not value.startswith("-"):
-                continue
-        # An unknown option can introduce another invocation mode, such as -File.
+def _powershell_switch(arg, name, shortest):
+    """Is `arg` PowerShell's `-<name>` switch? PowerShell takes any prefix of the name down to
+    its shortest form (`-nop`, `-NoProf`, `-c`, `-Comm`), case-insensitively, after `-`, `--`
+    or `/` (CommandLineParameterParser.MatchSwitch)."""
+    key = arg.lower()
+    if key.startswith("--"):
+        key = key[2:]
+    elif key[:1] in ("-", "/"):
+        key = key[1:]
+    else:
         return False
-    return True
+    return len(key) >= len(shortest) and name.startswith(key)
+
+
+def _powershell_script(command):
+    """The inline script of `pwsh`/`powershell [startup switches] -Command <script>`, else None.
+
+    Only -NoLogo, -NoProfile, -NonInteractive and -ExecutionPolicy <policy> may come first: any
+    other switch can start another mode (-File, -EncodedCommand), and that argv is left as it
+    is. As PowerShell does, the words after -Command are joined with spaces, and `-Command -`
+    (read the script from stdin) has no inline script."""
+    if not command or ntpath.basename(str(command[0])).lower() not in {
+            "pwsh", "pwsh.exe", "powershell", "powershell.exe"}:
+        return None
+    args = [str(a) for a in command[1:]]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if _powershell_switch(arg, "command", "c"):
+            rest = args[i + 1:]
+            return " ".join(rest) if rest and rest[0] != "-" else None
+        if any(_powershell_switch(arg, name, shortest) for name, shortest in (
+                ("nologo", "nol"), ("noprofile", "nop"), ("noninteractive", "noni"))):
+            i += 1
+        elif (_powershell_switch(arg, "executionpolicy", "ex")
+              or _powershell_switch(arg, "ep", "ep")) and (
+                i + 1 < len(args) and args[i + 1][:1] not in ("-", "/", "")):
+            i += 2
+        else:
+            return None
+    return None
 
 
 def rollout_item_to_exec(item):
