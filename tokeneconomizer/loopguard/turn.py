@@ -39,6 +39,17 @@ _SLOTS = SpiralState.__slots__
 # `python -X dev -m pytest`, `python -u tests/runtests.py`); they are case-sensitive.
 _PYTHON = (r"python\d?(?:\.\d+)?"
            r"(?-i:(?:\s+(?:-[bBdEiIOPqsSuvx]+|-[WX]\s*[^\s\-]\S*))*)")
+# Gradle's options and other tasks before the test task (`./gradlew clean test`, `./gradlew
+# --offline test`), but not a task it is told to leave out: `./gradlew build -x test` runs no
+# tests. The option is case-sensitive, as the other option letters here are.
+_GRADLE_EXCLUDE = r"(?-i:-x|--exclude-task)"
+_GRADLE_TASKS = (r"(?:\s+(?:" + _GRADLE_EXCLUDE + r"\s+\S+|(?!" + _GRADLE_EXCLUDE + r"\s)\S+))*"
+                 r"\s+")
+# Unless Maven is told to skip the tests (`mvn test -DskipTests`, `-D skipTests`,
+# `--define=maven.test.skip=TRUE`): it then passes without running any. Gradle reads no such
+# property: `./gradlew test -DskipTests` runs them. Read within the one command.
+_UNLESS_MVN_SKIPS_TESTS = (r"(?![^;&|\n]*\s(?-i:(?:-D\s*|--define[=\s]\s*)"
+                           r"(?:skipTests|maven\.test\.skip(?:\.exec)?)(?:=(?i:true))?)(?!\S))")
 # A value of one of make's options or variables: a word, or a `$(...)`/`${...}` whose brackets
 # `_pieces` has turned into spaces (`-j$(nproc)` reads `-j$ nproc`).
 _MAKE_VALUE = r"(?:\$\s*\w+|[^\s\-]\S*)"
@@ -53,7 +64,10 @@ VERIFY_RE = re.compile(
     r"(?:-m\s+(?:pytest|unittest)|(?:[\w.\-]+/)*(?:manage\.py\s+test|runtests(?:\.py)?))|"
     r"manage\.py\s+test|runtests(?:\.py)?|jest|vitest|mocha|ava|playwright\s+test|"
     r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|"
-    r"(?:mvn|mvnw|\./mvnw)\s+(?:\S+\s+)*test|(?:gradle|gradlew|\./gradlew)\s+(?:\S+\s+)*test|"
+    r"(?:mvn|mvnw|\./mvnw)" + _UNLESS_MVN_SKIPS_TESTS + r"\s+(?:\S+\s+)*test|"
+    # also a Gradle subproject's test task by its path, `./gradlew :app:test`, but not an
+    # option's value (`--exclude-task=:app:test`) or a task of a subproject named `test`
+    r"(?:gradle|gradlew|\./gradlew)" + _GRADLE_TASKS + r"(?!-)(?:\S*:)?test(?!:)|"
     # make's own options and variables before the target (`make -j8 check`, `make -C build
     # test`, `make V=1 test`, `make -j$(nproc) check`, whose `$(nproc)` reaches here as
     # `$ nproc`). They are case-sensitive. `-C`, `-f`, `-I`, `-o` and `-W` always take a value,
@@ -64,6 +78,9 @@ VERIFY_RE = re.compile(
     r"what-if|new-file|assume-new)\s+" + _MAKE_VALUE + r"|"
     r"-(?![CfIoW]|[jl][^\s\-])[-\w]+(?:=(?:\$\s*\w+|\S*))?|\w+=(?:\$\s*\w+|\S*)))*)"
     r"\s+(?:test|check)|"
+    # the other Python runners the micro-skills observer reads as test runs: Twisted's `trial`,
+    # nose (`nosetests`, `python -m nose`) and `python -m django test`
+    r"trial|nosetests|" + _PYTHON + r"\s+-m\s+(?:nose|django\s+test)|"
     r"ctest|rspec|phpunit|dotnet\s+test|swift\s+test|mix\s+test|"
     # Ruby: `rake test`, `bin/rails test`, and `ruby` given a test file (`ruby -Itest
     # test/models/user_test.rb`), but not `ruby -e '...'`, a syntax check (`ruby -wc x.rb`) or a
@@ -73,7 +90,12 @@ VERIFY_RE = re.compile(
     r"ruby(?-i:\s+(?:-[Ir](?:\S+|\s+[^\s\-]\S*)|-C\s*\S+|-W[0-2]?(?::\S+)?|"
     r"--[\w\-]+(?:=\S+)?|-[abdf-zABDF-Z]+))*\s+"
     r"(?:[\w.\-~]*/)*(?:test_[\w.\-]*|[\w.\-]*_(?:test|spec))\.rb|"
-    r"deno\s+test|node\s+--test|bazel\s+test|(?:\./)?bin/test)(?![\w.\-/])")
+    r"deno\s+test|node\s+--test|bazel\s+test|(?:\./)?bin/test|"
+    # `hatch test` (Hatch 1.10+: pytest in its test environment), but not with `-s`/`--show`,
+    # which only shows the environments; short flags combine (`-ps`), and after `--` they are
+    # pytest's (`hatch test -- -s` runs the tests)
+    r"hatch\s+test(?!(?:\s+(?!--(?:\s|$))\S+)*?\s+(?:--show|-[rpca]*s[rpca]*)(?:\s|$)))"
+    r"(?![\w.\-/])")
 
 # A command line's exit status is its LAST command's, so it may not be the test run's: `npm test
 # 2>&1 | tail -n 8` exits with `tail`'s status, `pytest | grep FAILED` with `grep`'s, `python -m
@@ -85,8 +107,11 @@ VERIFY_RE = re.compile(
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 _QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 _SEP_RE = re.compile(r"(&&|\|\||\|&|(?<!>)\||;|\n)")    # `|`, but not the `>|` redirect
-# A runner asked for its help, version or test list, not to run the tests.
-_NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|--list\S*)(?!\S)")
+# A runner asked for its help, version or test list, not to run the tests; and pytest asked
+# only to show its fixtures, markers, setup plan or cache, or to set up fixtures, which runs none.
+_NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|--list\S*|"
+                          r"--fixtures(?:-per-test)?|--funcargs|--markers|--setup-plan|"
+                          r"--setup-only|--cache-show(?:=\S*)?)(?!\S)")
 # A launcher's own options, which stand between it and the command it runs. Some take a value,
 # which is then a word of its own: `uv run --extra test pytest`, `uv run --group dev pytest`,
 # `uv run --with pytest-cov pytest`. microskills already reads them before the command
@@ -117,6 +142,14 @@ _PREFIX_RE = re.compile(r"^\s*(?:(?:\w+=\S*|nohup|command(?:\s+-p)?(?:\s+--)?|"
                         # the environment's name or path, and the other options that take a value
                         r"(?:conda|mamba|micromamba)\s+run(?:\s+(?:(?:-[npr]|--name|--prefix|"
                         r"--root-prefix|--cwd)(?:=|\s*)[^\s-]\S*|-[-\w]*))*|"
+                        # `pixi run -e test`: pixi's options, of which these take a value, but
+                        # not its dry run (`-n`, also among short flags as `-xn`, `--dry-run`),
+                        # which only prints the command
+                        r"pixi\s+run(?:\s+(?:(?:-[epmws]|--(?:environment|platform|manifest-path|"
+                        r"workspace|script|config-file|auth-file|concurrent-downloads|"
+                        r"concurrent-solves|pinning-strategy|pypi-keyring-provider|"
+                        r"tls-root-certs))(?:=|\s*)[^\s-]\S*|"
+                        r"(?!-[A-Za-z]*n[A-Za-z]*(?:\s|$)|--dry-run(?:\s|$))-[-\w]*(?:=\S*)?))*|"
                         r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run|npx|bunx|"
                         r"(?:npm|pnpm|yarn)\s+(?:exec|dlx)|bundle\s+exec|xvfb-run)"
                         r"(?:\s+(?:" + _LAUNCHER_OPTIONS + r"))*|"
