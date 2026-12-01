@@ -1362,7 +1362,91 @@ class Droid(Host):
         return folder == os.path.abspath(root).replace("\\", "-").replace("/", "-")
 
 
-HOSTS = {"claude": ClaudeCode, "codex": Codex, "copilot": Copilot, "droid": Droid,
+class CommandCode(Host):
+    """Experimental Command Code adapter using its documented shell-hook protocol.
+
+    Keep a minimal private spool of observed tool results; the native transcript schema
+    and billing semantics are not assumed. Stop ends a turn, not a session.
+    """
+    name = "commandcode"
+
+    def prepare(self, payload, env):
+        from .paths import state_root
+        p = dict(payload)
+        sid = self.session_id(p)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
+            p["session_id"] = ""
+            return p
+        p["transcript_path"] = os.path.join(
+            state_root(env), "commandcode-sessions", sid + ".jsonl")
+        return p
+
+    def env_session_id(self, env):
+        return str(env.get("TE_SESSION_ID") or env.get("COMMANDCODE_SESSION_ID") or "")
+
+    def cwd(self, p, env):
+        return p.get("cwd") or env.get("COMMANDCODE_PROJECT_DIR") or os.getcwd()
+
+    def tool_call(self, p):
+        name, args, text, code = super().tool_call(p)
+        if name == "shell_command":
+            command = str(args.get("command") or "")
+            extra = args.get("args")
+            if isinstance(extra, list) and all(isinstance(x, str) for x in extra):
+                command = " ".join(x for x in (command, shlex.join(extra)) if x)
+            return "Bash", {"command": command}, text, code
+        if name in ("read_file", "write_file", "edit_file"):
+            mapped = {"read_file": "Read", "write_file": "Write", "edit_file": "Edit"}
+            return mapped[name], {"file_path": args.get("file_path") or
+                                  args.get("absolute_path") or ""}, text, code
+        return name, {}, text, code
+
+    def record_event(self, payload):
+        event = payload.get("hook_event_name")
+        if not self.session_id(payload) or event not in ("PostToolUse", "Stop"):
+            return
+        path = self.transcript(payload)
+        if not path or (event == "Stop" and not os.path.isfile(path)):
+            return
+        row = {"hook_event_name": event}
+        if event == "PostToolUse":
+            name, args, text, code = self.tool_call(payload)
+            row.update(tool_name=name, tool_input={
+                k: v[:RESULT_CAP] for k, v in args.items() if isinstance(v, str)},
+                tool_response={"content": text, "exit_code": code},
+                cwd=payload.get("cwd"), tool_use_id=payload.get("tool_use_id"))
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        # A single append avoids buffered writes interleaving between parallel hooks.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
+        try:
+            os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def mechanism_trace(self, transcript_path, workdir):
+        # This converter accepts the same normalized hook records, independent of host.
+        out = os.path.join(workdir, "commandcode_trace.jsonl")
+        n = trace.cursor_events_to_claude(transcript_path, out)
+        return out if n else None
+
+    def session_usage(self, transcript_path):
+        return {}
+
+    def prompt_count(self, transcript_path):
+        # The hook API has no prompt-submission event. Do not invent a count.
+        return None
+
+    def settle(self, transcript_path):
+        if transcript_path and os.path.basename(os.path.dirname(
+                os.path.realpath(transcript_path))) == "commandcode-sessions":
+            try:
+                os.remove(transcript_path)
+            except OSError:
+                pass
+
+
+HOSTS = {"commandcode": CommandCode, "claude": ClaudeCode, "codex": Codex, "copilot": Copilot, "droid": Droid,
          "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes, "grok": Grok,
          "antigravity": Antigravity}
 
@@ -1381,6 +1465,8 @@ def default_host(env=None, recent=None):
         return "copilot"
     if env.get("CURSOR_AGENT") or env.get("CURSOR_PROJECT_DIR"):
         return "cursor"
+    if env.get("COMMANDCODE_SESSION_ID"):
+        return "commandcode"
     if env.get("GROK_SESSION_ID"):
         return "grok"
     # Droid marks its shell with the session it runs; checked last, so an agent started from
@@ -1394,6 +1480,8 @@ def detect(payload, env=None, hint=None):
     """The adapter for this hook call: an explicit `hint`, else inferred from the payload."""
     if hint in HOSTS:
         return HOSTS[hint]()
+    if (env or {}).get("COMMANDCODE_HOOK_EVENT"):
+        return CommandCode()
     if (payload or {}).get("conversationId") and "/antigravity" in str(
             payload.get("transcriptPath") or "").replace("\\", "/"):
         return Antigravity()

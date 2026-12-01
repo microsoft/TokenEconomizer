@@ -172,6 +172,10 @@ pi install git:github.com/microsoft/TokenEconomizer
 
 Start `pi` and run `/te status`.
 
+**Command Code** (experimental; rule-based learning and loop guard)
+
+See [Command Code setup](docs/COMMANDCODE.md) for hook registration, supported features and limitations.
+
 **Factory Droid** (experimental; micro-skills, the loop guard and session cost, not tool pruning)
 
 ```sh
