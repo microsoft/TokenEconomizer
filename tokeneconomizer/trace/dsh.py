@@ -12,7 +12,8 @@ the fields below kept:
   * `assistant/message`: `data.message.content` holds `text` blocks and `tool-call` blocks
     `{id, name, arguments}`, `arguments` being the JSON text the model wrote; `data.usage` is
     the step's `TokenUsage`. dsh's timed `stream` and reasoning blocks are left out;
-  * `tool/result`: `data.message` is `{toolCallId, content, isError}`;
+  * `tool/result`: `data.message` is `{toolCallId, content, isError}`; a shell command that
+    exits non-zero is not an `isError` result but one whose text ends `[exit code: N]`;
   * `request/context`: `data.model`, the provider's model id for the requests after it (the
     plugin also writes dsh's `request/header` model this way).
 
@@ -26,6 +27,7 @@ already handle, with dsh's tool names mapped to Claude's (`TOOL_NAMES`).
 """
 import json
 import os
+import re
 
 # dsh's built-in tools by the Claude Code names the readers key on. Their arguments already
 # use Claude's names (bash and pwsh `command`; read/write/edit `file_path`, edit `old_string`
@@ -119,6 +121,15 @@ def _model_of(ev, current):
     return current
 
 
+# dsh's bash and pwsh tools return a command that exits non-zero as a result that is not an
+# error, ending in this marker (`[exit code: 1]`, 0.2.2-rc.5); other markers can follow it.
+_EXIT_MARKER = re.compile(r"\[exit code: (-?\d+)\]")
+
+
+def _exit_failed(text):
+    return any(m != "0" for m in _EXIT_MARKER.findall(text[-300:]))
+
+
 def _arguments(raw):
     if isinstance(raw, dict):
         return raw
@@ -177,10 +188,11 @@ def dsh_session_to_claude(path, out_path):
                 msg = _data(ev).get("message")
                 if not isinstance(msg, dict):
                     continue
+                text = _blocks_text(msg.get("content"))
                 out.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{
                     "type": "tool_result", "tool_use_id": msg.get("toolCallId"),
-                    "content": _blocks_text(msg.get("content")),
-                    "is_error": bool(msg.get("isError"))}]}}) + "\n")
+                    "content": text,
+                    "is_error": bool(msg.get("isError")) or _exit_failed(text)}]}}) + "\n")
     return n
 
 

@@ -176,6 +176,68 @@ def test_host_reads_the_finished_session(tmp_path):
     assert eff and priced == "fallback"       # no DeepSeek price in the table yet
 
 
+# ---- a recorded session -------------------------------------------------------------------------
+# The plugin's export of a live dsh 0.2.2-rc.5 headless session on Windows (DeepSeek V4.1 Flash
+# through an OpenAI-compatible provider), trimmed to the prompt, the first three of its thirteen
+# `pwsh` calls with their results, and the final reply; the cwd is replaced.
+RECORDED = os.path.join(REPO, "tests", "fixtures", "dsh-0.2.2-rc.5-session.jsonl")
+
+
+def test_the_reader_reads_a_recorded_session(tmp_path):
+    assert trace.dsh_session_header(RECORDED)["cwd"] == "C:\\work\\dsh-live"
+    assert trace.dsh_prompt_count(RECORDED) == 1
+    out = tmp_path / "trace.jsonl"
+    assert trace.dsh_session_to_claude(RECORDED, str(out)) == 3
+    calls = trace.load_trajectory(str(out))
+    # dsh returns each failing run as a result that is not an error, ending `[exit code: 1]`.
+    assert [(c[0], c[1]["command"], c[3]) for c in calls] == [
+        ("PowerShell", "python fail.py", False)] * 3
+    records = [json.loads(ln) for ln in open(RECORDED, encoding="utf-8")]
+    assert not any(r["data"]["message"]["isError"] for r in records
+                   if r.get("type") == "tool/result")
+    assert all("ConnectionError" in c[2] for c in calls)
+    u = trace.dsh_session_usage(RECORDED)
+    assert u["requests"] == 4 and u["model"] == "opencode-go/deepseek-v4.1-flash"
+    assert u["cache_read_input_tokens"] > 0 and u["input_tokens"] > 0
+
+
+def test_the_host_reads_a_recorded_session_and_its_calls(tmp_path):
+    host = hosts.Dsh()
+    assert host.prompt_count(RECORDED) == 1
+    assert host.mechanism_trace(RECORDED, str(tmp_path))
+    eff, priced = accounting.effective(host.session_usage(RECORDED))
+    assert eff and priced == "fallback"
+    events = [json.loads(ln) for ln in open(RECORDED, encoding="utf-8")][1:]
+    results = {e["data"]["message"]["toolCallId"]: e["data"]["message"]
+               for e in events if e["type"] == "tool/result"}
+    seen = []
+    for e in events:
+        if e["type"] != "assistant/message":
+            continue
+        for b in e["data"]["message"]["content"]:
+            if b["type"] != "tool-call":
+                continue
+            res = results[b["id"]]
+            # What the plugin sends for this call (`exit_code` from the pwsh result's value).
+            name, args, text, code = host.tool_call({
+                "tool_name": b["name"], "tool_input": json.loads(b["arguments"]),
+                "tool_response": {"content": res["content"][0]["text"],
+                                  "isError": res["isError"], "exit_code": 1}})
+            seen.append((name, args["command"], code, "ConnectionError" in text))
+    assert seen == [("bash", "python fail.py", 1, True)] * 3
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_plugin_writes_a_recorded_session_back_as_it_was(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    lines = open(RECORDED, encoding="utf-8").read().splitlines()
+    sid = json.loads(lines[0])["header"]["id"]
+    _drive(tmp_path, state, repo, sid, events=[json.loads(ln) for ln in lines[1:]])
+    written = (state / "dsh-sessions" / f"{sid}.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(ln) for ln in written[1:]] == [json.loads(ln) for ln in lines[1:]]
+
+
 # ---- side calls -------------------------------------------------------------------------------
 def test_side_calls_are_off_unless_the_person_enables_them(tmp_path, monkeypatch):
     from tokeneconomizer.plugin.config import load_config

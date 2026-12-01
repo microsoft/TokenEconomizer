@@ -765,14 +765,18 @@ was not.)
   prompts are counted from it, since dsh does not publish the restored events again.
   `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash`
   to `Bash`, `pwsh`, the shell tool on Windows, to `PowerShell`, `apply_patch` to `Edit`,
-  `subagent` to `Task`, ...). A prompt is a user message whose source is
-  `user`. Usage is the sum of each step's `TokenUsage`, whose counts are disjoint;
+  `subagent` to `Task`, ...). A prompt is a user message whose source is `user`. A shell command
+  that exits non-zero comes back as a result that is not an error, its text ending
+  `[exit code: N]`; the reader counts it as failed. Usage is the sum of each step's `TokenUsage`,
+  whose counts are disjoint;
   `reasoningTokens` is not added to output. No DeepSeek price is in the table, so cost is the
   labelled fallback. Nothing imports sessions from before the plugin.
 * **Offline, tested here:** the reader, tool names, usage, the headless reply, the host, the side
   call's switch and patch, and, driving the plugin under node with a fake dsh, a fact folded from
   five sessions reaching the sixth session's section, a redirect reaching the tool result, and
-  the plugin doing nothing for a subagent or under `TE_SIDECALL`. `tests/test_dsh.py` and
+  the plugin doing nothing for a subagent or under `TE_SIDECALL`; and the reader, the host and
+  the plugin over an export recorded from a live 0.2.2-rc.5 session on Windows, trimmed
+  (`tests/fixtures/dsh-0.2.2-rc.5-session.jsonl`). `tests/test_dsh.py` and
   `tests/test_live_hooks.py` cover each.
 * **Verified on 0.2.2-rc.5,** headless with no model key: `--dump-config` lists the plugin's row;
   a run fires all four events and the session is folded with one prompt; with a fact in place
