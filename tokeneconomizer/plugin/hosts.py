@@ -1362,9 +1362,73 @@ class Droid(Host):
         return folder == os.path.abspath(root).replace("\\", "-").replace("/", "-")
 
 
+class Dsh(Host):
+    """DeepSeek Harness (deepseek-ai/dsh), through the plugin in `plugin/dsh/`.
+
+    dsh's plugins are Cordis modules on its event bus. Its Claude Code hook bridge
+    (`@deepseek-ai/dsh-hooks-claude-code`) sends no `SessionEnd` and no `prompt_id`, passes at
+    most dsh's compressed log as `transcript_path`, and does not show a hook's `systemMessage`,
+    so the plugin speaks THIS protocol on dsh's behalf, as the Pi extension does: it calls the same
+    dispatcher with a Claude-shaped payload per event and applies the answer with dsh's own
+    levers (a per-agent system-prompt section, the model-facing content of a tool result).
+    What it sends:
+
+      * `prompt_id`, which it numbers itself, for the turn identity dsh does not stamp;
+      * `transcript_path`, the session's JSONL export (`trace.dsh_session_to_claude`), which
+        the plugin appends to as dsh commits each event, since dsh's own log is
+        Zstandard-compressed;
+      * dsh's tool names (`bash`, or `pwsh` on Windows, `read`, `edit`, ...) with their own
+        arguments, and `tool_response = {content, isError, exit_code}`, `exit_code` from the
+        shell result;
+      * dsh's mode in `TE_DSH_MODE`: `headless` (`dsh --profile headless`) or `interactive`.
+
+    The person works in dsh's web or terminal UI, which does not show a plugin's messages, so
+    notices go through the model (`relays_notices`). A resumed session is a new agent whose
+    section is registered again; the same text rebuilds it as it was (`keeps_start_context`).
+    """
+    name = "dsh"
+    # 0.2.2-rc.5, verified live: the web UI's stop button ("Stop generating", in place of Send)
+    # ends the turn and aborts its running command; Ctrl+C ends a headless run (exit 130).
+    interrupt = "Click the stop button in the message box to stop it."
+    end_run = "Press Ctrl+C to end the run."
+    prompt_context = True              # the plugin adds it to the agent's section
+    relays_notices = True
+    keeps_start_context = False
+
+    def turn_key(self, p):
+        return str(p.get("prompt_id") or "")
+
+    def tool_call(self, p):
+        name, args, text, code = super().tool_call(p)
+        if name == "pwsh":                 # the shell tool on Windows, `command` as bash's
+            return "bash", args, text, code
+        if name in ("write", "edit", "read"):
+            path = args.get("file_path") or args.get("path") or ""
+            return ("create" if name == "write" else name), dict(args, path=path), text, code
+        if name == "apply_patch":
+            patch = args.get("input") if isinstance(args.get("input"), str) else ""
+            paths = _PATCH_FILE_RE.findall(patch)
+            return "edit", {"path": paths[0] if paths else "", "paths": paths}, text, code
+        return name, args, text, code
+
+    def headless(self, env, transcript=None):
+        return str(env.get("TE_DSH_MODE", "")).strip() == "headless"
+
+    def mechanism_trace(self, transcript_path, workdir):
+        out = os.path.join(workdir, "dsh_trace.jsonl")
+        n = trace.dsh_session_to_claude(transcript_path, out)
+        return out if n is not None else None
+
+    def prompt_count(self, transcript_path):
+        return trace.dsh_prompt_count(transcript_path)
+
+    def session_usage(self, transcript_path):
+        return trace.dsh_session_usage(transcript_path)
+
+
 HOSTS = {"claude": ClaudeCode, "codex": Codex, "copilot": Copilot, "droid": Droid,
-         "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes, "grok": Grok,
-         "antigravity": Antigravity}
+         "dsh": Dsh, "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes,
+         "grok": Grok, "antigravity": Antigravity}
 
 
 def default_host(env=None, recent=None):

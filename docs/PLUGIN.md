@@ -1,7 +1,7 @@
 # The plugin: design and verified agent behaviour
 
 How the plugin runs the three mechanisms inside your own Claude Code, Codex, Copilot CLI, Pi,
-opencode, Cursor, Grok Build, Hermes Agent, Antigravity CLI and Factory Droid sessions, through the hooks (on Pi, the extension events) each agent
+opencode, Cursor, Grok Build, Hermes Agent, Antigravity CLI, Factory Droid and DeepSeek Harness (dsh) sessions, through the hooks (on Pi, the extension events; on dsh, its event bus) each agent
 exposes: what it does at each hook, what differs from the experiments and why, the agent
 behaviour each choice rests on, where its state lives, and its known limitations. The code is `tokeneconomizer/plugin/` (what
 the hooks run) and `plugin/` (the packaging for each agent). To install and use it, see
@@ -746,6 +746,79 @@ was not.)
   call also writes a session log of its own, so side calls stay off until `droid_sidecall` is
   on (or `TE_DROID_SIDECALL=1`).
 
+**DeepSeek Harness (dsh) 0.2.2-rc.5 -- adapter built 2026-11-24, partially verified:**
+
+* dsh's plugins are Cordis modules on its event bus, loaded from a profile's bundles. dsh also
+  publishes a Claude Code hook bridge, `@deepseek-ai/dsh-hooks-claude-code` (0.0.1-rc.5, not
+  installed with dsh), which cannot carry this plugin: by its README it sends no `SessionEnd`
+  and no `prompt_id`, its `transcript_path` is dsh's Zstandard-compressed log or empty, and a
+  hook's `systemMessage` is logged but not shown. `plugin/dsh/index.js` is a plain ES module
+  that imports no dsh package (their peer
+  ranges pin one exact version), mounted by one `insert` row in its bundle patch. It turns
+  `agent/created` into `SessionStart`, the first `agent/pre-step` of a person's prompt into
+  `UserPromptSubmit`, `tools/post-execute` into `PostToolUse`, `agent/status` idle into `Stop`,
+  and `agent/disposed` (or a headless run's end) into `SessionEnd`, each one call of
+  `scripts/te-hook --host dsh`. Subagents (`header.origin` `subagent`, or a delegation depth)
+  are left alone.
+* **Context.** The session-start manual is registered as a system-prompt section (`order`
+  10150, after dsh's last own section, `WEB_SURFACE` at 10100, and before the persona suffix
+  at 10200), which dsh evaluates on every assemble. The system prompt is assembled
+  before `agent/pre-step`, so prompt-time context is added to that step as a user message with
+  `source.kind` `tokeneconomizer`. A redirect is appended to the accepted tool result as a text
+  block; a result another plugin blocked is left as it is.
+* **Transcript.** dsh's session log is Zstandard-compressed, which the standard library cannot
+  read, so the plugin records each event as dsh commits it (`session/event`, as dsh's own
+  headless `--json` stream does) and appends what the fold reads of it to
+  `<state>/dsh-sessions/<session id>.jsonl`: a person's prompts, the replies' text and tool calls
+  with each step's usage (no timed stream, no reasoning), the tool results, and the model.
+  Compaction's replacement copies are skipped. A resumed session continues its file, and its
+  prompts are counted from it, since dsh does not publish the restored events again.
+  `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash`
+  to `Bash`, `pwsh`, the shell tool on Windows, to `PowerShell`, `apply_patch` to `Edit`,
+  `subagent` to `Task`, ...). A prompt is a user message whose source is `user`. A shell command
+  that exits non-zero comes back as a result that is not an error, its text ending
+  `[exit code: N]`; the reader counts it as failed. Usage is the sum of each step's `TokenUsage`,
+  whose counts are disjoint;
+  `reasoningTokens` is not added to output. No DeepSeek price is in the table, so cost is the
+  labelled fallback. Nothing imports sessions from before the plugin.
+* **Offline, tested here:** the reader, tool names, usage, the headless reply, the host, the side
+  call's switch and patch, and, driving the plugin under node with a fake dsh, a fact folded from
+  five sessions reaching the sixth session's section, a redirect reaching the tool result, and
+  the plugin doing nothing for a subagent or under `TE_SIDECALL`; and the reader, the host and
+  the plugin over an export recorded from a live 0.2.2-rc.5 session on Windows, trimmed
+  (`tests/fixtures/dsh-0.2.2-rc.5-session.jsonl`). `tests/test_dsh.py` and
+  `tests/test_live_hooks.py` cover each.
+* **Verified on 0.2.2-rc.5,** headless with no model key: `--dump-config` lists the plugin's row;
+  a run fires all four events and the session is folded with one prompt; with a fact in place
+  and `TE_MICROSKILLS=envfacts`, the fact is in the system message dsh builds, after its own
+  sections.
+* **Verified live on 2026-11-24,** in the web UI (`dsh web`) with a live model: a new session
+  received the 154-character block at the end of its system message and the model ran the test
+  command the fact names; each turn was recorded with its tool calls; both sessions were folded
+  when the server exited and priced on the fallback. A session reopened after a restart is a
+  resume: its turn keys continue from its saved prompts, and one that started without facts gets
+  none (dsh replays the system message it saved). The third-party `dsh-tui` 0.2.19 speaks the
+  pre-0.1.5 `/api` protocol and cannot connect to 0.2.x.
+* **Verified live on 2026-12-01,** on Windows, headless and in the web UI, with DeepSeek V4.1
+  Flash and low guard thresholds: a turn told to rerun one failing `pwsh` command was judged
+  stuck through the side call, the redirect was appended to the tool result the model read
+  next, and the still-stuck notice was printed on stderr (headless) and appended to a later
+  result for the model to relay. The model read that request as text injected into a tool
+  result and did not relay it in either surface; the web UI shows no plugin message. The web
+  UI's stop button ended the turn within a second and aborted the running command; Ctrl+C
+  ended a headless run with exit code 130, and the session was still folded (`exit`). A side
+  call with the overlay and `--permission-mode read-only` answered, and the model reported no
+  write tool and a read-only file policy.
+* **Side call.** `dsh --profile headless --patch <overlay> --permission-mode read-only --json -`,
+  the prompt on stdin, the overlay turning off every tool row (shell, files, search, skills,
+  subagents, web, MCP resources and the rest) and the first-prompt session title, which makes a
+  model request of its own; all 19 ids match the rows `--dump-config` lists on 0.2.2-rc.5. The
+  base profile's `read-only` preset keeps a tool that is still mounted (an MCP server row the
+  person added) from writing. A `provider/model` setting is split at the first slash, since a
+  model id can hold its own (`magpie/opencode-go/deepseek-v4.1-flash`). It stays off unless
+  `TE_DSH_SIDECALL=1`.
+* **Tool pruning** is not available yet.
+
 ## 4. State and privacy
 
 All state is local, under `$TOKENECONOMIZER_HOME` (default `~/.tokeneconomizer`), one directory
@@ -797,19 +870,20 @@ tell which are the repository's, and those in full.
 The state directory, like the agents' own session logs it is derived from, is private to you:
 the plugin creates it `0700` and its files `0600`, and tightens a looser one it finds.
 
-The plugin reads most agents' session logs where they are. Hermes's and opencode's have to be
-exported beside the state: opencode's export is the conversation as it stands; Hermes's holds the
-columns the fold reads, tool calls and results among them, with each prompt a placeholder and the
-model's replies left out, so a prompt's words stay in Hermes's own database. A tool's arguments and
-results are kept, and can repeat what a person wrote.
+The plugin reads most agents' session logs where they are. Hermes's, opencode's and dsh's have to
+be exported beside the state: opencode's export is the conversation as it stands; Hermes's holds
+the columns the fold reads, tool calls and results among them, with each prompt a placeholder and
+the model's replies left out, so a prompt's words stay in Hermes's own database; dsh's keeps the
+prompts, the replies' text, every tool call and every tool result, but not the model's reasoning.
+A tool's arguments and results are kept, and can repeat what a person wrote.
 
 Nothing leaves the machine but the model calls of the loop guard (its judge and nudge writer, on
 by default with the guard), of micro-skills (its proposer, when it is on), and, only when you run
 it, of `toolprune measure` on Claude Code. Those calls send
 **digests** — command templates, edited file basenames, error lines with paths and numbers
 masked, never file contents — through your own agent CLI (`claude -p` / `codex exec` /
-`copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat` / `droid exec`, the last only with
-`droid_sidecall` on), billed where your session is. The proposer keeps the digests of the last eight
+`copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat` / `droid exec` / `dsh --profile headless`, the last two only with
+`droid_sidecall` on or `TE_DSH_SIDECALL=1`), billed where your session is. The proposer keeps the digests of the last eight
 sessions with its state, raw commands and output capped, so that each run sees more than the
 session that just ended. Sessions imported from Claude Code's history call no model, but their
 digests join that window, so the proposer's next call can include digests of sessions from
@@ -895,6 +969,9 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
 * **Factory Droid (experimental)** — micro-skills, the loop guard and session cost, on 0.233.0
   (macOS). No tool pruning: the TUI has no persistent per-tool setting (Factory issue #65). Side
   calls are off until `droid_sidecall` is on; see `docs/DROID.md`.
+* **DeepSeek Harness (experimental)** — micro-skills, the loop guard and session cost, on dsh
+  0.2.2-rc.5 (macOS, headless runs). No tool pruning and no history import. Side calls are off
+  unless `TE_DSH_SIDECALL=1`.
 * **Known gaps:**
   * `codex exec` prints no hook messages, so a headless Codex run shows no notice; `te status`
     counts it afterwards. On Claude Code the notice reaches the conversation and `claude -p`'s
