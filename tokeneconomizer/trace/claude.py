@@ -71,6 +71,20 @@ def claude_calls(lines):
     return out
 
 
+def write_claude_calls(path, calls):
+    """Write a filtered tool trace in the conversation format the learners read."""
+    with open(path, "w", encoding="utf-8") as fh:
+        for i, (name, args, output, ok, cwd) in enumerate(calls):
+            call_id = str(i)
+            for role, block in (
+                ("assistant", {"type": "tool_use", "id": call_id, "name": name, "input": args}),
+                ("user", {"type": "tool_result", "tool_use_id": call_id,
+                          "content": output, "is_error": not ok}),
+            ):
+                print(json.dumps({"type": role, "cwd": cwd, "message": {"content": [block]}}),
+                      file=fh)
+
+
 def _is_prompt(ev):
     """Is this entry a prompt the person gave, typed or as a slash command? Its own `user`
     entries, less tool results, a local command's output, an interrupt marker, a compaction

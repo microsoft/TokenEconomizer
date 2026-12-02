@@ -23,12 +23,16 @@ import os
 import shutil
 import tempfile
 import time
+from dataclasses import replace
 
 from .. import trace
-from . import accounting, denylist, sidecall
+from . import accounting, denylist, scoped_facts, sidecall
 from . import adapter as live_adapter
 from .adapter import LiveAdapter, load_catalog
+from .config import load_config
 from .hosts import FoldLater
+from .paths import repo_state_dir
+from .store import Store
 
 STALE_S = 600          # an unfolded session whose transcript is quiet this long is over
 # A fold never runs in a hook -- it is a detached process, or `te fold` -- so it can wait for
@@ -72,17 +76,19 @@ def _microskills_config(ctx, profile):
                            max_tokens=ctx.config.microskills_max_tokens)
 
 
-def _fold_microskills(ctx, adapter, run_dir, session_id, injected=None, imported=False):
+def _fold_microskills(ctx, adapter, run_dir, session_id, injected=None, imported=False,
+                      routed_from=None):
     profile = ctx.config.microskills
     if profile == "off":
         return None
     from tokeneconomizer.microskills import PrefixStage
+    from tokeneconomizer.microskills.stage import ComposedDistiller
     icfg = _microskills_config(ctx, profile)
     # Paused once the host's CLI said it is not signed in (`sidecall.paused`): the free layer
     # still learns. A session read from the agent's history never calls a model: the free
     # layer learns from it, and the proposer waits for sessions the plugin sees end.
     runner = None
-    if icfg.paid and not imported:
+    if icfg.paid and not imported and routed_from is None:
         runner = (sidecall.runner_for(ctx.host.name, ctx.config, role="proposer")
                   if not sidecall.paused(ctx.host.name, ctx.root)
                   else sidecall.local_runner("proposer", ctx.config))
@@ -92,16 +98,48 @@ def _fold_microskills(ctx, adapter, run_dir, session_id, injected=None, imported
     task = {"instance_id": session_id}
     if injected is not None:
         task["injected_ids"] = injected
-    opt_tokens, reason = stage.after_task(task, {}, run_dir, srow)
+    if routed_from is None:
+        opt_tokens, reason = stage.after_task(task, {}, run_dir, srow)
+    else:
+        env = stage.distiller.env if isinstance(stage.distiller, ComposedDistiller) else stage.distiller
+        env.update_routed(os.path.join(run_dir, "transcript.jsonl"), routed_from,
+                          session_id, ctx.repo.root)
+        env.save(ctx.mech_dir)
+        srow["manual_facts"] = stage.distiller.debug_row()
+        opt_tokens, reason = 0, stage.reason
     rendered = stage.render() or ""
     prior = ctx.store.read("injection.json") or {}
-    ctx.store.write("injection.json", {
+    doc = {
         "profile": profile, "reason": reason, "rendered": rendered,
         "rendered_ids": stage.injected_ids(),
         "facts": srow.get("manual_facts"), "updated": time.time(),
-        "sessions": int(prior.get("sessions", 0)) + 1,
-        "imported_sessions": int(prior.get("imported_sessions", 0)) + bool(imported)})
+        "sessions": int(prior.get("sessions", 0)),
+        "imported_sessions": int(prior.get("imported_sessions", 0))}
+    if routed_from is not None:
+        doc["routed_sessions"] = len(env.routed_sessions)
+    else:
+        doc["sessions"] += 1
+        doc["imported_sessions"] += bool(imported)
+        if "routed_sessions" in prior:
+            doc["routed_sessions"] = prior["routed_sessions"]
+    ctx.store.write("injection.json", doc)
     return {"optimizer_tokens": float(opt_tokens or 0), "rendered_chars": len(rendered)}
+
+
+def _fold_routed_facts(ctx, runs, session_id):
+    for repo, run_dir in runs.items():
+        if repo.key == ctx.repo.key:
+            continue
+        store = Store(repo_state_dir(repo, ctx.host.name, ctx.env))
+        config = load_config(ctx.root, repo_dir=os.path.dirname(store.base), env=ctx.env)
+        if not config.enabled or "envfacts" not in config.microskills:
+            continue
+        target = replace(ctx, repo=repo, store=store, config=config)
+        adapter = LiveAdapter(ctx.host, repo.root, vocabulary=config.vocabulary)
+        with store.locked("mechanisms", timeout=FOLD_LOCK_WAIT_S) as got:
+            if not got:
+                raise Busy(f"could not lock micro-skills for {repo.label}")
+            _fold_microskills(target, adapter, run_dir, session_id, routed_from=ctx.repo.key)
 
 
 class Busy(RuntimeError):
@@ -496,7 +534,10 @@ def fold_session(ctx, session_id, transcript_path=None):
     with ctx.store.locked("fold", timeout=FOLD_LOCK_WAIT_S) as got:
         if not got or import_blocks(ctx):
             return None
-        return fold_locked(ctx, session_id, transcript_path)
+        try:
+            return fold_locked(ctx, session_id, transcript_path)
+        except Busy:
+            return None
 
 
 def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None):
@@ -542,9 +583,19 @@ def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None
             catalog = {} if imported else load_catalog(ctx.root, ctx.host.name)
             adapter = LiveAdapter(ctx.host, ctx.repo.root, vocabulary=ctx.config.vocabulary,
                                   catalog=catalog, protect=ctx.config.toolprune_protect)
-            with ctx.store.locked("mechanisms"):
-                inj = _fold_microskills(ctx, adapter, run_dir, session_id,
-                                        injected=sess.get("injected_ids"), imported=imported)
+            facts_run = run_dir
+            scoped = (ctx.host.name == "claude" and ctx.config.microskills_repo_scope
+                      and ctx.config.microskills != "off")
+            if scoped:
+                runs = scoped_facts.partition(ctx, trace_path, workdir)
+                _fold_routed_facts(ctx, runs, session_id)
+                facts_run = runs.get(ctx.repo)
+            with ctx.store.locked("mechanisms") as got:
+                if scoped and not got:
+                    raise Busy(f"could not lock micro-skills for {ctx.repo.label}")
+                inj = (_fold_microskills(ctx, adapter, facts_run, session_id,
+                                         injected=sess.get("injected_ids"), imported=imported)
+                       if facts_run else None)
                 # A session that ran no prompt is no evidence about the tools.
                 unt = None if prompts == 0 else _fold_toolprune(
                     ctx, adapter, run_dir, session_id, transcript=transcript,

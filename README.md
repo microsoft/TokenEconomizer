@@ -378,6 +378,7 @@ are these settings:
 | | Setting | Default | What it sets |
 |---|---|---|---|
 | *k* | `microskills_propose_every` | 3 | sessions between runs of micro-skills' fact proposer |
+| | `microskills_repo_scope` | off | on Claude Code, learn command-derived facts in the repository where the tool ran |
 | *p* | `toolprune_evidence` | 10 | prompts a tool must go unused before it is left out |
 | *m* | `toolprune_min_sessions` | 2 | sessions those prompts must span |
 | *s* | `toolprune_sessions` | 5 | or this many sessions, of any length |
@@ -397,6 +398,12 @@ Change them with `config set`, shown here in Claude Code's form (other agents ty
 /tokeneconomizer:config set toolprune_evidence=20          # p = 20: wait for twenty unused prompts
 /tokeneconomizer:config set loopguard_nudges=2             # r = 2: redirect twice before telling you
 ```
+
+With `microskills_repo_scope=on`, Claude Code learns from the working directory recorded for
+each tool call. When it is missing, the launch directory is the starting point. A leading literal
+`cd … &&` can also identify another checkout. During session folding and history import, other
+repositories receive command-derived facts if `envfacts` is enabled there and their checkouts
+are still on disk.
 
 On Droid, the plugin's own calls run `droid exec`, which writes a session log of its own, so
 they stay off until `config set droid_sidecall=on` (`TE_DROID_SIDECALL=1` does the same from a

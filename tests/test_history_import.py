@@ -75,7 +75,7 @@ def looked(repo):
 
 
 def history_log(claude_home, cwd, sid, prompts, age_s=3600, folder=None, entrypoint="cli",
-                deferred=(), interrupted=False):
+                deferred=(), interrupted=False, tool_cwds=()):
     """A finished session's log where Claude Code keeps it, last written `age_s` ago. The
     person interrupts the prompts at the indices `interrupted` names (True: the last one)."""
     cut = {len(prompts) - 1} if interrupted is True else set(interrupted or ())
@@ -96,7 +96,12 @@ def history_log(claude_home, cwd, sid, prompts, age_s=3600, folder=None, entrypo
                           message={"role": "user", "content": text}))
         for name, inp, result, is_error in calls:
             n += 1
-            lines.append(dict(base, type="assistant", timestamp=_iso(t), message={
+            call_base = dict(base)
+            if n <= len(tool_cwds):
+                call_base.pop("cwd")
+                if tool_cwds[n - 1] is not None:
+                    call_base["cwd"] = str(tool_cwds[n - 1])
+            lines.append(dict(call_base, type="assistant", timestamp=_iso(t), message={
                 "id": f"msg_{sid}_{n}", "model": "claude-opus-5-5", "role": "assistant",
                 "usage": {"input_tokens": 10, "cache_read_input_tokens": 1000,
                           "cache_creation_input_tokens": 100, "output_tokens": 50},
@@ -133,6 +138,63 @@ def live_session(ctx, sid, transcript, started=None):
     ctx.store.write(os.path.join("sessions", f"{sid}.json"), {
         "session_id": sid, "host": "claude", "started": started or now, "ended": now,
         "cwd": ctx.repo.root, "transcript": transcript, "turns": []})
+
+
+@pytest.mark.parametrize("mode", ["live", "import", "default"])
+def test_microskills_scope_tool_calls(env, repo, claude_home, tmp_path, mode, monkeypatch):
+    other = tmp_path / "other repo"
+    git_dir = other / ".git"
+    worktree_git_dir = git_dir / "worktrees" / "task"
+    worktree_git_dir.mkdir(parents=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n")
+    (worktree_git_dir / "commondir").write_text("../..\n")
+    checkout = tmp_path / "other worktree"
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {worktree_git_dir}\n")
+    assert repo_identity(str(other), env).key == repo_identity(str(checkout), env).key
+    if mode != "default":
+        env["TE_MICROSKILLS_REPO_SCOPE"] = "on"
+    env["TE_TOOLPRUNE"] = "off"
+    ctx = ctx_for(env, repo)
+    for i, cwd in enumerate((other, checkout, repo, checkout)):
+        sid = f"scoped-{i}"
+        prefix = f'cd "{checkout}" && ' if i == 2 else ""
+        path = history_log(claude_home, repo, sid, [("run tests", [
+            ("Bash", {"command": "ls"}, "src", False),
+            ("Bash", {"command": prefix + "pytest -q"},
+             "Exit code 127\nbash: pytest: command not found", True),
+            ("Bash", {"command": prefix + "python -m pytest -q"}, "1 passed in 0.1s", False),
+        ])], tool_cwds=(None, cwd, cwd))
+        if mode != "import":
+            live_session(ctx, sid, path)
+            if mode == "live" and i == 0:
+                def interrupt(*args, **kwargs):
+                    if kwargs.get("routed_from") is None:
+                        raise fold.Busy("launch fold interrupted")
+                    return learn(*args, **kwargs)
+
+                learn = fold._fold_microskills
+                with monkeypatch.context() as patch:
+                    patch.setattr(fold, "_fold_microskills", interrupt)
+                    assert fold.fold_session(ctx, sid) is None
+            assert fold.fold_session(ctx, sid)
+    if mode == "import":
+        assert history.run(ctx)["imported"] == 4
+
+    launch_state = ctx.store.read("injection.json")
+    other_state = ctx_for(env, str(other)).store.read("injection.json")
+    assert launch_state["sessions"] == 4
+    if mode == "default":
+        assert CLAIM in launch_state["rendered"]
+        assert other_state is None
+    else:
+        assert CLAIM not in launch_state["rendered"]
+        assert launch_state["facts"]["_task"]["n_calls"] == 1
+        assert CLAIM in other_state["rendered"]
+        assert other_state["sessions"] == 0
+        assert other_state["routed_sessions"] == 4
+        assert other_state["facts"]["_task"]["n_calls"] == 2
+        assert other_state["facts"]["form_repair:run_tests:pytest"]["fire"] == "4/4"
 
 
 def start_hook(env, repo, sid, tmp_path):
