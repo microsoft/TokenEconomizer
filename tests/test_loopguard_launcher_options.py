@@ -35,6 +35,15 @@ BEHIND_OPTIONS = [
     "npx -y vitest",
     "xvfb-run -a pytest",
     "bundle exec rspec",
+    # the tool launchers, which microskills already reads as test runs (`uvx pytest`)
+    "uvx pytest -q",
+    "uvx --with pytest-asyncio pytest",
+    "uvx --from pytest pytest tests",
+    "uvx --from=pytest pytest",
+    "uvx --python 3.12 tox -e py312",
+    "uv tool run pytest",
+    "pipx run pytest",
+    "pipx run --spec pytest pytest -q",
 ]
 
 
@@ -51,7 +60,11 @@ def test_a_run_behind_a_launcher_s_own_options_counts_as_a_verification(cmd):
                                  "uv run --with pytest --version",
                                  "uv run --extra test pytest --collect-only",
                                  "uv sync --extra test",
-                                 "pdm run --group dev python train.py"])
+                                 "pdm run --group dev python train.py",
+                                 "uvx ruff check .",
+                                 "uvx pytest --version",
+                                 "uv tool install pytest",
+                                 "pipx run black ."])
 def test_options_alone_still_leave_what_runs_to_decide(cmd):
     assert turn.status_of_tests(cmd) is None
 
