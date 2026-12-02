@@ -545,6 +545,8 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
         if script and (script != "manage.py" or "test" in rest):
             return Observation(call, "run_tests", form(f"{head} {script}"), head, prefix, seg)
         return Observation(call, "run_interpreter", form(head), head, prefix, seg)
+    if base == "hatch" and rest[:1] == ["test"] and not _hatch_shows(rest[1:]):
+        return Observation(call, "run_tests", form(f"{head} test"), head, prefix, seg)
     if base in vocab.runner_heads:
         return Observation(call, "run_tests", form(head), head, prefix, seg)
     for s in vocab.runner_scripts:
@@ -596,6 +598,17 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
                                seg, hosts=hosts)
         return Observation(call, "package_tool", form(base), head, prefix, seg)
     return None
+
+
+def _hatch_shows(args):
+    """Does `hatch test` only show its environments (`-s`/`--show`, also among combined short
+    flags such as `-ps`), not run the tests? What follows `--` is pytest's (`-- -s`)."""
+    for a in args:
+        if a == "--":
+            return False
+        if a == "--show" or re.fullmatch(r"-[rpca]*s[rpca]*", a):
+            return True
+    return False
 
 
 def _probe_kind(sub, args):
