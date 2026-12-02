@@ -588,6 +588,10 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
                 return Observation(call, "probe_vcs_refs", form(f"git {sub}"), head, prefix,
                                    seg, probe=kind)
         return None
+    # cargo-nextest, Rust's other test runner: `cargo nextest run`, or its alias `cargo nextest r`
+    if vocab.generic and base == "cargo" and rest[:1] == ["nextest"] and rest[1:2] in (["run"],
+                                                                                     ["r"]):
+        return Observation(call, "run_tests", form(f"{base} nextest run"), head, prefix, seg)
     if base in vocab.package_tools:
         if base.startswith(("pip", "npm", "yarn", "pnpm")) and rest and rest[0] in (
                 "install", "download", "add", "ci"):
