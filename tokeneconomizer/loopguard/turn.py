@@ -148,7 +148,7 @@ _NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|--list
 # or a failing `uv run --extra test pytest` is no verification and its turn ends green.
 _LAUNCHER_OPTIONS = (r"(?:--with(?:-editable|-requirements)?|--extra|--(?:only-|no-)?group|"
                      r"--python|-p|--package|--project|--directory|--env-file|--index|"
-                     r"--pyproject)(?:=|\s+)[^\s-]\S*"
+                     r"--pyproject|--from|--spec)(?:=|\s+)[^\s-]\S*"
                      r"|--|--?[A-Za-z][\w-]*(?:=\S+)?")
 # What may precede the command itself: `FOO=1 timeout 60 npm test`, `env -u VAR`, `nice -n 10`,
 # `sudo -u bob`, `time -p`, and a launcher that runs it in the project's environment, `uv run
@@ -180,6 +180,9 @@ _PREFIX_RE = re.compile(r"^\s*(?:(?:\w+=\S*|nohup|command(?:\s+-p)?(?:\s+--)?|"
                         r"tls-root-certs))(?:=|\s*)[^\s-]\S*|"
                         r"(?!-[A-Za-z]*n[A-Za-z]*(?:\s|$)|--dry-run(?:\s|$))-[-\w]*(?:=\S*)?))*|"
                         r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run|npx|bunx|"
+                        # the tool launchers microskills reads too (`observe._TOOL_LAUNCH_RE`):
+                        # `uvx pytest`, `uv tool run --from pytest pytest`, `pipx run pytest`
+                        r"uvx|uv\s+tool\s+run|pipx\s+run|"
                         r"(?:npm|pnpm|yarn)\s+(?:exec|dlx)|bundle\s+exec|xvfb-run)"
                         r"(?:\s+(?:" + _LAUNCHER_OPTIONS + r"))*|"
                         # rtk's prefix, `rtk pytest`, `rtk proxy npm test` (trace.RTK_WORDS)
