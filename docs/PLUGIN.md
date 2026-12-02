@@ -48,6 +48,10 @@ re-tuned. Three things it adds:
 stays pending. The next session start in the same repository or
 `te --host copilot fold --session <id>` can retry it. If the log is still missing on an attempt
 at least ten minutes after the session ended, the fold records it as unreadable.
+If the original transcript becomes readable again, run
+`te --host copilot fold --session <id> --recover-usage`. This updates the usage totals shown by
+`te status` once for that session. It leaves the repository's learned facts and tool pruning
+evidence as they are.
 
 **Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, so the
 sessions a repository ran before the plugin was installed can be folded too: `te history
