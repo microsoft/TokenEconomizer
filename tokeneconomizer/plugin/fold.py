@@ -499,6 +499,46 @@ def fold_session(ctx, session_id, transcript_path=None):
         return fold_locked(ctx, session_id, transcript_path)
 
 
+class UsageRecoveryError(RuntimeError):
+    """A session's usage could not be recovered."""
+
+
+def recover_usage(ctx, session_id):
+    """Read usage for an unreadable live session once its transcript is back."""
+    with ctx.store.locked("fold", timeout=FOLD_LOCK_WAIT_S) as got:
+        if not got:
+            raise UsageRecoveryError("another fold is running")
+        folded = (ctx.store.read("folded.json") or {}).get(session_id)
+        records = ctx.store.read_lines("ledger.jsonl")
+        prior = next((r for r in reversed(records) if r.get("session_id") == session_id
+                      and r.get("kind") == "session"), None)
+        if (not isinstance(folded, dict) or not prior or prior.get("imported")
+                or prior.get("error") != accounting.UNREADABLE_TRANSCRIPT):
+            raise UsageRecoveryError("no live session was marked unreadable")
+        for record in reversed(records):
+            if (record.get("kind") == accounting.RECOVERED_USAGE
+                    and record.get("session_id") == session_id):
+                return record
+
+        session = ctx.store.read(os.path.join("sessions", f"{session_id}.json")) or {}
+        transcript = next((path for path in (session.get("transcript"), folded.get("transcript"))
+                           if isinstance(path, str) and os.path.isfile(path)), None)
+        if transcript is None:
+            raise UsageRecoveryError("the transcript is still missing")
+        try:
+            usage = accounting.usage_fields(ctx.host.session_usage(transcript))
+        except (OSError, ValueError) as e:
+            raise UsageRecoveryError("the transcript is still unreadable") from e
+        if usage["effective_tokens"] is None:
+            raise UsageRecoveryError("the transcript has no usage data")
+
+        # Keep the original session and its overhead in the append-only ledger.
+        record = {"kind": accounting.RECOVERED_USAGE, "session_id": session_id,
+                  "host": ctx.host.name, "at": time.time(), "usage": usage}
+        ctx.store.append("ledger.jsonl", record)
+        return record
+
+
 def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None):
     """`fold_session` for a caller that holds the "fold" lock (the history import holds it for
     its whole run). With `imported`, the session is one from the agent's history, read once
@@ -534,7 +574,7 @@ def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None
             prompts = None
         record["prompts"] = prompts
         if not trace_path:
-            record["error"] = "transcript unreadable"
+            record["error"] = accounting.UNREADABLE_TRANSCRIPT
         else:
             run_dir = _run_dir(workdir, trace_path)
             # An earlier session is scored against the tools its own log shows (used, listed),
@@ -555,14 +595,7 @@ def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None
                 schedule_pending(ctx)
             if not imported:
                 ctx.host.settle(transcript)
-            usage = ctx.host.session_usage(transcript)
-            eff, priced_by = accounting.effective(usage)
-            record.update({k: usage.get(k) for k in (
-                "model", "requests", "input_tokens", "cache_read_input_tokens",
-                "cache_creation_input_tokens", "output_tokens")})
-            if usage.get("cache_creation_1h_input_tokens"):
-                record["cache_creation_1h_input_tokens"] = usage["cache_creation_1h_input_tokens"]
-            record["effective_tokens"], record["priced_by"] = eff, priced_by
+            record.update(accounting.usage_fields(ctx.host.session_usage(transcript)))
         turns = sess.get("turns") or []
         record.update({
             "turns": len(turns),

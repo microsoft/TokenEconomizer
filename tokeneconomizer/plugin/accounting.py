@@ -12,6 +12,8 @@ because every `claude-*` id already resolves to the Claude curve.
 from .. import ledger, pricing
 
 FALLBACK_WEIGHTS = dict(input=1.0, cache_read=0.10, cache_write=1.25, output=6.0)
+UNREADABLE_TRANSCRIPT = "transcript unreadable"
+RECOVERED_USAGE = "recovered_usage"
 
 
 def effective(usage):
@@ -33,15 +35,31 @@ def overhead_total(overhead):
     return ledger.overhead(overhead or {})
 
 
+def usage_fields(usage):
+    fields = {key: usage.get(key) for key in (
+        "model", "requests", "input_tokens", "cache_read_input_tokens",
+        "cache_creation_input_tokens", "output_tokens")}
+    if usage.get("cache_creation_1h_input_tokens"):
+        fields["cache_creation_1h_input_tokens"] = usage["cache_creation_1h_input_tokens"]
+    fields["effective_tokens"], fields["priced_by"] = effective(usage)
+    return fields
+
+
 def summarize(records):
     """Aggregate ledger records into the numbers `te status` prints.
 
     A session imported from the agent's history (`imported: true`) ran before the plugin: it is
-    counted on its own (`imported_sessions`) and left out of every other number."""
+    counted on its own (`imported_sessions`) and left out of every other number. Recovered usage
+    fills in the original session record for these totals."""
     records = [r for r in records if isinstance(r, dict)]
     imported = [r for r in records if r.get("kind") == "session" and r.get("imported")]
     records = [r for r in records if not r.get("imported")]
-    sessions = [r for r in records if r.get("kind") == "session"]
+    recovered = {r["session_id"]: r["usage"] for r in records
+                 if r.get("kind") == RECOVERED_USAGE and r.get("session_id")
+                 and isinstance(r.get("usage"), dict)}
+    sessions = [dict(r, **recovered.get(r.get("session_id"), {}))
+                if r.get("error") == UNREADABLE_TRANSCRIPT else r
+                for r in records if r.get("kind") == "session"]
     priced = [r for r in sessions if isinstance(r.get("effective_tokens"), (int, float))]
     exec_total = sum(r["effective_tokens"] for r in priced)
     # `overhead` records are paid calls charged as they happened (the background stuck judge),

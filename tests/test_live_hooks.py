@@ -1254,6 +1254,44 @@ def test_copilot_records_an_unreadable_transcript_after_the_retry_window(env, re
     assert len(st.read_lines("ledger.jsonl")) == 1
 
 
+def test_copilot_recovers_usage_from_a_restored_transcript(env, repo, tmp_path, monkeypatch, capsys):
+    from tokeneconomizer.plugin import cli
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    transcript = str(tmp_path / "restored" / "events.jsonl")
+    run_session(env, repo, "restored", transcript, "copilot")
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    store = ctx.store
+    name = "sessions/restored.json"
+    session = store.read(name)
+    session["ended"] -= hosts.Copilot.FOLD_RETRY_S + 1
+    store.write(name, session)
+    failed = fold.fold_session(ctx, "restored")
+    assert failed["error"] == "transcript unreadable"
+
+    host_args = ["--host", "copilot", "--cwd", repo]
+    args = host_args + ["fold", "--session", "restored", "--recover-usage"]
+    assert cli.main(args) == 1
+    assert "transcript is still missing" in capsys.readouterr().err
+    assert store.read_lines("ledger.jsonl") == [failed]
+
+    copilot_events(transcript, COPILOT_TRAP, cwd=repo, sid="restored")
+    assert cli.main(args) == 0
+    assert cli.main(args) == 0
+    rows = store.read_lines("ledger.jsonl")
+    assert len(rows) == 2 and rows[0] == failed
+    assert rows[1]["usage"]["output_tokens"] == 80
+    assert store.read("injection.json") is None
+    assert store.read("untool.json") is None
+    capsys.readouterr()
+    assert cli.main(host_args + ["status", "--json"]) == 0
+    summary = json.loads(capsys.readouterr().out)["ledger"]
+    assert summary["sessions"] == summary["priced_sessions"] == 1
+    assert summary["requests"] == 4
+    assert summary["effective_tokens"] > 0
+
+
 SIGNED_OUT = ("Error: No authentication information found. Copilot can be authenticated with "
               "GitHub using an OAuth Token or a Fine-Grained Personal Access Token. To "
               "authenticate, you can use any of the following methods: Start 'copilot' and run "
