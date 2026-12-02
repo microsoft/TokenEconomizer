@@ -559,6 +559,9 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
     if base in vocab.task_heads and rest and rest[0] == "test":
         return Observation(call, "run_tests", form(f"{base} test"), head, prefix, seg)
     if vocab.generic:
+        # Rails' test runner: `bin/rails test`, and its folders, `bin/rails test:system`
+        if base == "rails" and rest and (rest[0] == "test" or rest[0].startswith("test:")):
+            return Observation(call, "run_tests", form(f"{head} {rest[0]}"), head, prefix, seg)
         if base in _RUN_SCRIPT_HEADS and len(rest) > 1 and rest[0] == "run":
             script = rest[1]
             kind = script.split(":", 1)[0]
