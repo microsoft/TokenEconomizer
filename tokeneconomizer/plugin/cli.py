@@ -706,6 +706,22 @@ def cmd_config(args):
 
 
 def cmd_fold(args):
+    if args.recover_usage:
+        if len(args.session or []) != 1:
+            print("Use --recover-usage with one --session ID.", file=sys.stderr)
+            return 2
+        sid, = args.session
+        ctx = _session_ctx(args, sid)
+        try:
+            record = fold.recover_usage(ctx, sid)
+        except fold.UsageRecoveryError as e:
+            print(f"Could not recover usage for {sid}: {e}", file=sys.stderr)
+            return 1
+        if args.verbose:
+            print(json.dumps(record, default=str))
+        else:
+            print(f"Usage is available for {sid}. See `te status` for updated totals.")
+        return 0
     # A session is folded into the repository it is pinned to, wherever `--cwd` points.
     ctx = _session_ctx(args, (args.session or [None])[0])
     sids = args.session or fold.pending_sessions(ctx)
@@ -1032,6 +1048,8 @@ def build_parser():
     p.set_defaults(fn=cmd_config)
     p = add("fold")
     p.add_argument("--session", action="append")
+    p.add_argument("--recover-usage", action="store_true",
+                   help="recover usage for one session whose transcript was unreadable")
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(fn=cmd_fold)
     p = add("judge")
