@@ -740,7 +740,7 @@ def form_worked(o):
     return o.outcome == "ran" and (o.intent != "run_tests" or o.tests_ran)
 
 
-def observe_task(transcript_path, vocab=None):
+def observe_task(transcript_path, vocab=None, root=None):
     """Per-task digest: observations with outcomes, the edited files, the call count.
 
     Outcome attribution inside a compound command is heuristic and conservative: an
@@ -752,7 +752,7 @@ def observe_task(transcript_path, vocab=None):
     vocab = vocab or DEFAULT_VOCAB
     calls = load_trajectory(transcript_path)
     cwds = call_cwds(transcript_path)
-    root = next((c for c in cwds if c), None)
+    root = root or next((c for c in cwds if c), None)
     top = repository_top(root)
     obs_all = []
     triples = []
