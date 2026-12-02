@@ -514,6 +514,34 @@ def _coverage_target(args, vocab):
 _PY_TAG_RE = re.compile(r"^-(?:V:\S+|3\S*)$")
 
 
+# Maven and Gradle (and their wrappers) take options and other goals or tasks before `test`:
+# `mvn -q test`, `mvn clean test`, `./gradlew --offline test`, a subproject's `./gradlew
+# :core:test`. The loop guard reads them the same way (`loopguard.turn.VERIFY_RE`).
+_JVM_BUILDS = frozenset({"mvn", "mvnw", "gradle", "gradlew"})
+_MVN_SKIP_RE = re.compile(r"(?:-D|--define=)?(?:skipTests|maven\.test\.skip(?:\.exec)?)"
+                          r"(?:=(?i:true))?")
+
+
+def _jvm_runs_tests(base, args):
+    """Does this Maven or Gradle command line run the tests? Maven: a `test` goal, unless told
+    to skip them (`-DskipTests`, `-D maven.test.skip=true`); Gradle: a `test` task, or a
+    subproject's (`:core:test`), that `-x`/`--exclude-task` does not leave out."""
+    if base.startswith("mvn"):
+        if any(_MVN_SKIP_RE.fullmatch(a) for a in args):
+            return False
+        return "test" in args
+    after_exclude = False
+    for a in args:
+        if after_exclude:
+            after_exclude = False
+            continue
+        if a in ("-x", "--exclude-task"):
+            after_exclude = True
+        elif not a.startswith("-") and (a == "test" or a.endswith(":test")):
+            return True
+    return False
+
+
 def _classify(head, base, rest, body, prefix, seg, call, vocab):
     def form(expr):
         return (prefix + " " + expr).strip() if prefix else expr
@@ -556,6 +584,12 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
             return Observation(call, "run_tests",
                                form(f"{vocab.canonical_interpreter} " + head.lstrip("./")),
                                head, prefix, seg)
+    if vocab.generic and base in _JVM_BUILDS:
+        if _jvm_runs_tests(base, rest):
+            return Observation(call, "run_tests", form(f"{base} test"), head, prefix, seg)
+        if rest[:1] == ["test"]:         # `mvn test -DskipTests` compiles and runs no test
+            return (Observation(call, "package_tool", form(base), head, prefix, seg)
+                    if base in vocab.package_tools else None)
     if base in vocab.task_heads and rest and rest[0] == "test":
         return Observation(call, "run_tests", form(f"{base} test"), head, prefix, seg)
     if vocab.generic:
