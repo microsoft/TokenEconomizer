@@ -18,6 +18,10 @@ RUNS = [
     "./gradlew :test", "./gradlew :app:test", "./gradlew app:test",
     "gradle build -x javadoc :app:test",
     "./gradlew clean :lib:util:test --tests com.acme.FooTest",
+    # Android variant tasks
+    "./gradlew testDebugUnitTest", "./gradlew :app:testFreeDebugUnitTest --tests '*FooTest'",
+    "JAVA_HOME=/opt/jdk ./gradlew :feature:impl:testDebugUnitTest",
+    "./gradlew connectedAndroidTest", "./gradlew :app:connectedDebugAndroidTest",
 ]
 
 NOT_RUNS = [
@@ -26,6 +30,8 @@ NOT_RUNS = [
     "./gradlew :app:build -x:app:test", "./gradlew :app:build --exclude-task=:app:test",
     "./gradlew :test:compileJava",                    # a subproject named `test`
     "./gradlew :test-utils:compileJava", "./gradlew testClasses",
+    "./gradlew compileDebugUnitTestKotlin", "./gradlew assembleDebugAndroidTest",
+    "./gradlew build -x testDebugUnitTest",
     "mvn test -DskipTests", "mvn -DskipTests test", "./mvnw -q test -Dmaven.test.skip=true",
     "mvn test -Dmaven.test.skip.exec=true", "mvn clean install -DskipTests",
     "mvn test -D skipTests", "mvn test --define skipTests", "mvn test --define=skipTests",
