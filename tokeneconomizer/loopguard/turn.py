@@ -95,8 +95,10 @@ VERIFY_RE = re.compile(
     r"bun\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|"
     r"(?:mvn|mvnw|\./mvnw)" + _UNLESS_MVN_SKIPS_TESTS + r"\s+(?:\S+\s+)*test|"
     # also a Gradle subproject's test task by its path, `./gradlew :app:test`, but not an
-    # option's value (`--exclude-task=:app:test`) or a task of a subproject named `test`
-    r"(?:gradle|gradlew|\./gradlew)" + _GRADLE_TASKS + r"(?!-)(?:\S*:)?test(?!:)|"
+    # option's value (`--exclude-task=:app:test`) or a task of a subproject named `test`;
+    # Android's variant tasks too (`:app:testDebugUnitTest`, `connectedDebugAndroidTest`)
+    r"(?:gradle|gradlew|\./gradlew)" + _GRADLE_TASKS
+    + r"(?!-)(?:\S*:)?(?:test(?:\w*UnitTest)?|connected\w*AndroidTest)(?!:)|"
     # make's own options and variables before the target (`make -j8 check`, `make -C build
     # test`, `make V=1 test`, `make -j$(nproc) check`, whose `$(nproc)` reaches here as
     # `$ nproc`). They are case-sensitive. `-C`, `-f`, `-I`, `-o` and `-W` always take a value,
