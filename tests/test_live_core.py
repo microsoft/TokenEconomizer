@@ -1475,3 +1475,41 @@ def test_sidecalls_ignore_cleanup_errors(monkeypatch):
         created.clear()
         caller("prompt")
         assert created and all(getattr(td, "_ignore_cleanup_errors", False) for td in created), caller
+
+
+@pytest.mark.real_sidecalls
+def test_a_claude_side_call_starts_claude_where_claude_cli_finds_it(monkeypatch):
+    """With no `cli` given, the side call and its `--help` flag check run the `claude` that
+    `claude_cli` finds (the native installer's `~/.local/bin/claude` is often not on PATH)."""
+    from tokeneconomizer.plugin import sidecall
+    native = "/home/me/.local/bin/claude"
+    started = []
+
+    def fake_run(cmd, **kw):
+        started.append(cmd[0])
+        if cmd[1:] == ["--help"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="  --no-session-persistence",
+                                               stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({
+            "result": "OK", "usage": {"input_tokens": 10, "output_tokens": 1}}), stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    monkeypatch.setattr(sidecall, "_HELP", {})
+    monkeypatch.setattr(sidecall, "claude_cli", lambda: native)
+    assert sidecall.claude_flags() == ["--no-session-persistence"]
+    assert started == [native]
+    assert sidecall.claude_call("Reply with exactly: OK")[0] == "OK"
+    assert set(started) == {native}
+
+
+def test_doctor_lists_claude_when_only_the_native_install_has_it(monkeypatch, tmp_path, capsys):
+    """`te doctor` looks for Claude Code where the side calls start it, not only on PATH."""
+    import shutil
+    from tokeneconomizer.plugin import cli, sidecall
+    native = str(tmp_path / ".local" / "bin" / "claude")
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(sidecall, "claude_cli", lambda: native)
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: name if name == native else None)
+    cli.main(["--host", "claude", "--cwd", str(tmp_path), "doctor"])
+    out = capsys.readouterr().out
+    assert "agents      claude" in out, out
