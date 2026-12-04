@@ -1707,6 +1707,18 @@ def test_codex_trust_matches_the_lowercased_path_codex_writes_on_windows(tmp_pat
     assert denylist.codex_project_trusted(repo, env) is True
 
 
+def test_codex_trust_compares_paths_through_normcase(tmp_path, repo, monkeypatch):
+    # Windows' normcase on any system: Codex there records a trusted project lowercased, and the
+    # repository root keeps its real case (fix 910b906; the test above runs on Windows only).
+    import ntpath
+    monkeypatch.setattr(denylist.os.path, "normcase", ntpath.normcase)
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[projects.'{str(repo).upper()}']\n"
+                                      'trust_level = "trusted"\n')
+    assert denylist.codex_project_trusted(repo, {"CODEX_HOME": str(home)}) is True
+
+
 def test_copilot_trust_is_read_from_its_config(tmp_path, repo):
     home = tmp_path / "copilot-home"
     home.mkdir()

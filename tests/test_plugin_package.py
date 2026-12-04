@@ -837,6 +837,24 @@ def test_the_codex_marketplace_source_is_read_in_either_toml_string_form(tmp_pat
     assert source('source = "/home/me/TokenEconomizer"') == ["/home/me/TokenEconomizer"]
 
 
+def test_a_single_quoted_codex_marketplace_section_is_matched(tmp_path):
+    """A TOML table name may be quoted either way: `[marketplaces.'tokeneconomizer']` is the
+    same table as `[marketplaces."tokeneconomizer"]` (fix d20578d)."""
+    sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
+    try:
+        import te_bootstrap
+    finally:
+        sys.path.pop(0)
+    home = tmp_path / "codex"
+    home.mkdir()
+    copy = home / "plugins" / "cache" / "tokeneconomizer" / "tokeneconomizer" / "0.1.0"
+    for header in ("[marketplaces.'tokeneconomizer']", '[marketplaces."tokeneconomizer"]'):
+        (home / "config.toml").write_text(
+            f'{header}\nsource_type = "local"\nsource = "/home/me/TokenEconomizer"\n',
+            encoding="utf-8")
+        assert te_bootstrap._marketplace_sources(str(copy))[1:] == ["/home/me/TokenEconomizer"]
+
+
 def test_a_claude_install_copy_without_symlinks_finds_the_core_in_its_marketplace(tmp_path):
     """On a checkout without symlinks (Windows), `lib/tokeneconomizer` is a file holding the
     link's target, and Claude Code's install copy (`~/.claude/plugins/cache/...`) carries that

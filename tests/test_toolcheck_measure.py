@@ -1,5 +1,7 @@
 """`te toolprune measure` for Claude Code: what the two `claude -p` probes are started with."""
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -72,6 +74,88 @@ def test_a_codex_probe_that_prints_nothing_raises(monkeypatch, lean_stdout):
         cmd, 0, stdout=next(replies), stderr=""))
     with pytest.raises(RuntimeError):
         toolcheck.measure(["web_search"], cli="codex", host="codex")
+
+
+def _record_tempdirs(monkeypatch):
+    created = []
+    real = toolcheck.tempfile.TemporaryDirectory
+
+    def tempdir(*args, **kw):
+        td = real(*args, **kw)
+        created.append(td)
+        return td
+
+    monkeypatch.setattr(toolcheck.tempfile, "TemporaryDirectory", tempdir)
+    return created
+
+
+def test_measure_temp_dirs_ignore_cleanup_errors(monkeypatch):
+    # On Windows an MCP server the probe started can still hold its cwd when `claude` exits
+    # (WinError 32): cleaning the directory up must not turn a good measurement into a crash.
+    created = _record_tempdirs(monkeypatch)
+    _fake_claude(monkeypatch, [])
+    toolcheck.measure(["mcp__x__y"], cli="claude")
+    monkeypatch.setattr(toolcheck.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, stdout="x" * 100, stderr=""))
+    toolcheck.measure(["web_search"], cli="codex", host="codex")
+    assert len(created) == 5          # two claude probes, the deny-list folder, two codex probes
+    assert all(td._ignore_cleanup_errors for td in created)
+
+
+def test_the_probes_start_claude_where_claude_cli_finds_it(monkeypatch):
+    # The native installer's `~/.local/bin/claude` is often not on PATH; a bare "claude" would
+    # not start there.
+    seen = []
+    _fake_claude(monkeypatch, seen)
+    monkeypatch.setattr(toolcheck, "claude_cli", lambda: "/home/me/.local/bin/claude")
+    toolcheck.measure(["mcp__x__y"])
+    assert [r["cmd"][0] for r in seen] == ["/home/me/.local/bin/claude"] * 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX process group; Windows uses taskkill /T")
+def test_the_catalog_probe_kills_what_claude_started(monkeypatch, tmp_path):
+    # The MCP servers a session launches outlived a plain kill() of `claude` itself.
+    pid_file = tmp_path / "child.pid"
+    cli = tmp_path / "claude"
+    cli.write_text("#!/bin/sh\n"
+                   f"sleep 60 &\necho $! > '{pid_file}'\n"
+                   'echo \'{"type": "system", "subtype": "init", "tools": ["Bash"]}\'\n'
+                   "wait\n")
+    cli.chmod(0o755)
+    monkeypatch.setattr(toolcheck, "claude_flags", lambda cli=None: [])
+    created = _record_tempdirs(monkeypatch)
+    assert toolcheck._init_tools([], cli=str(cli)) == (["Bash"], None)
+    assert created and all(td._ignore_cleanup_errors for td in created)
+    child = int(pid_file.read_text())
+    deadline = time.time() + 5
+    try:
+        while time.time() < deadline:
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        pytest.fail("the probe's child process is still running")
+    finally:
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in claude is a shell script")
+def test_the_catalog_probe_starts_claude_where_claude_cli_finds_it(monkeypatch, tmp_path):
+    # PATH holds no `claude`: only the one `claude_cli` finds can answer (fix 0e3c970).
+    cli = tmp_path / "bin" / "claude"
+    cli.parent.mkdir()
+    cli.write_text("#!/bin/sh\n"
+                   'echo \'{"type": "system", "subtype": "init", "tools": ["Bash"]}\'\n')
+    cli.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(toolcheck, "claude_cli", lambda: str(cli))
+    monkeypatch.setattr(toolcheck, "claude_flags", lambda cli=None: [])
+    _, tools = toolcheck.refresh_catalog(str(tmp_path / "state"))
+    assert tools == ["Bash"]
 
 
 def _fake_probe(monkeypatch, script):

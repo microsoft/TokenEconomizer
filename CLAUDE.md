@@ -46,12 +46,12 @@ agent behavior, and `docs/ARCHITECTURE.md` for how the package fits together.
   teaser's closing results, which read `docs/assets/results_overview.py`'s `ROWS`; that script
   also draws `results_overview.*`, which the README no longer shows): quoted from the paper's
   Table 1 and attributed to it. Change them only with the paper, and redraw both figures with
-  `python docs/assets/results_overview.py` and `python docs/assets/teaser.py --plex FONTS`
+  `uv run python docs/assets/results_overview.py` and `uv run python docs/assets/teaser.py --plex FONTS`
   (its docstring says where to get IBM Plex). The teaser's middle act is a schematic with
   made-up sessions and no numbers.
 - The plugin's own text (`plugin/`, its manifests, slash commands and skills, and what the
   hooks print) makes no claims of effect.
-- Tests: `python -m pytest tests experiments/tests`. A change to what the plugin learns or
+- Tests: `uv run --extra test pytest tests experiments/tests` (the project has no `.venv`; uv builds one with the `test` extra). A change to what the plugin learns or
   decides should be checked against recorded sessions, not only the unit tests.
 - Every model-backed test goes through the agent's own CLI on a provider you control
   (OpenRouter in development); never hard-code a key.
