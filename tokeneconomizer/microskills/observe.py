@@ -13,9 +13,10 @@ session.
 import os
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass
 
-from ..trace import call_cwds, load_trajectory, strip_rtk_prefix
+from ..trace import SHELL_TOOLS, call_cwds, load_trajectory, strip_rtk_prefix, tool_kind
 from .lifecycle import edited_files, edited_pyfiles
 
 
@@ -48,7 +49,7 @@ class Vocabulary:
 
 PYTHON_GIT = Vocabulary(
     name="python-git",
-    interpreters=frozenset({"python", "python2", "python3", "pypy", "pypy3"}),
+    interpreters=frozenset({"python", "python2", "python3", "pypy", "pypy3", "py"}),
     canonical_interpreter="python",
     runner_heads=frozenset({"pytest", "py.test", "tox", "nox", "nosetests", "trial"}),
     runner_scripts=("runtests.py", "bin/test", "bin/doctest", "manage.py"),
@@ -85,7 +86,8 @@ GENERIC = Vocabulary(
                           "gradlew", "dotnet", "mix", "swift", "rake"}),
     build_heads=frozenset({"make", "cmake", "ninja", "bazel", "tsc", "eslint", "prettier",
                            "ruff", "flake8", "pylint", "mypy", "pyright", "black", "isort",
-                           "golangci-lint", "gcc", "g++", "clang", "javac", "webpack", "vite"}),
+                           "golangci-lint", "gcc", "g++", "clang", "javac", "webpack", "vite",
+                           "pre-commit", "shellcheck"}),
     generic=True,
 )
 # `<tool> build`, `npm run lint`, ...: what a generic reading counts as building or checking.
@@ -94,18 +96,27 @@ BUILD_SUBS = frozenset({"build", "check", "compile", "lint", "vet", "typecheck",
 _RUN_SCRIPT_HEADS = frozenset({"npm", "yarn", "pnpm", "bun"})
 
 DEFAULT_VOCAB = PYTHON_GIT
-# Module-level aliases of the default vocabulary, kept for the offline analyses.
-INTERPRETERS = PYTHON_GIT.interpreters
-RUNNER_HEADS = PYTHON_GIT.runner_heads
-RUNNER_SCRIPTS = PYTHON_GIT.runner_scripts
-RUNNER_MODULES = PYTHON_GIT.runner_modules
-PACKAGE_TOOLS = PYTHON_GIT.package_tools
-FETCH_HEADS = PYTHON_GIT.fetch_heads
 GIT_FETCH_SUBS = frozenset({"fetch", "clone", "pull", "ls-remote"})
 GIT_PROBE_SUBS = frozenset({"remote", "branch", "tag", "fsck", "stash", "show-ref",
                             "for-each-ref"})
-ENV_PROBE_HEADS = PYTHON_GIT.env_probe_heads
-PREFIX_HEADS = ("sudo", "env", "time", "exec", "nice", "nohup", "timeout")
+# Wrappers a command can be typed behind, each with its options that take a value: `sudo -u bob
+# pytest` and `nice -n 10 pytest` are pytest runs, not a command named `-u` or `-n`.
+# loopguard/shell_edits.py keeps the same table for the edits it reads (`_WRAPPERS`).
+PREFIX_HEADS = {
+    "sudo": frozenset({"-u", "-g", "-p", "-C", "-D", "-R", "-r", "-t", "-T", "-U", "--user",
+                       "--group", "--prompt", "--close-from", "--chdir", "--chroot", "--role",
+                       "--type", "--command-timeout", "--other-user"}),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "exec": frozenset({"-a"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "nohup": frozenset(),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+}
+# `env` options that change the environment or the directory the command runs in, which the
+# command's form leaves out, as it leaves out a `VAR=value`.
+_ENV_CHANGES_RE = re.compile(r"^(?:-$|-[a-zA-Z0-9]*[iuCS]|"
+                             r"--(?:ignore-environment|unset|chdir|split-string)\b)")
 _PASSTHROUGH = frozenset({"cd", "echo", "head", "tail", "cat", "sort", "uniq", "tee", "true",
                           "printf", "less", "more"})
 
@@ -113,15 +124,57 @@ _ACTIVATE_RE = re.compile(r"^(?:source|\.)\s+\S*activate\s+([\w.-]+)\s*$")
 _CD_RE = re.compile(r"^cd\s+(['\"]?)([^\s;&|'\"]+)\1\s*$")
 _CD_FAILED_RE = re.compile(r"\bcd: [^\n]*: (?:No such file or directory|Not a directory)")
 _CONDA_ACTIVATE_RE = re.compile(r"^(?:conda|mamba)\s+activate\s+([\w.-]+)\s*$")
-_CONDA_RUN_RE = re.compile(r"^(?:conda|mamba)\s+run\s+(?:--no-capture-output\s+|--live-stream\s+)*"
-                           r"(?:-n|--name)\s+([\w.-]+)\s+")
-_TOOL_RUN_RE = re.compile(r"^(poetry|pipenv|uv|npx|bundle|yarn|pnpm)\s+(?:run|exec)\s+")
+# The environment by name (`-n ml`) or by path (`-p ./env`); micromamba takes the same options.
+_CONDA_RUN_RE = re.compile(r"^(conda|mamba|micromamba)\s+run\s+"
+                           r"(?:--no-capture-output\s+|--live-stream\s+)*"
+                           r"(?:(?:-n|--name)(?:\s+|=)([\w.-]+)|"
+                           r"(?:-p|--prefix)(?:\s+|=)([^\s;&|'\"]+))\s+")
+# The verb stays as typed in the form: `bundle exec rspec` is not `bundle run rspec`, which Bundler
+# has no command for, and `pnpm run jest` runs a `package.json` script named `jest`, not the
+# binary `pnpm exec jest` runs.
+_TOOL_RUN_RE = re.compile(r"^(poetry|pipenv|uv|pdm|hatch|rye|npx|bundle|yarn|pnpm)\s+(run|exec)\s+")
+# A Python launcher's own options before the command (`uv run --frozen --extra test pytest`), of
+# which these take a value; a bare `--` ends them. They stay in the form: an extra, a group or a
+# `--with` is often what makes the command work.
+_PY_LAUNCHERS = frozenset({"poetry", "pipenv", "uv", "pdm", "hatch", "rye"})
+_RUN_OPTION_RE = re.compile(r"^(?:((?:--with(?:-editable|-requirements)?|--extra|"
+                            r"--(?:only-|no-)?group|--python|-p|--package|--project|--directory|"
+                            r"--env-file|--index|--pyproject)(?:=|\s+)[^\s-]\S*|"
+                            r"--?[A-Za-z][\w-]*(?:=\S+)?)|--)\s+")
+# `pixi run`'s own options (pixi's CLI reference), of which these take a value; its `-m` is the
+# manifest path, not a module. Its dry run (`-n`, `--dry-run`) only prints the command.
+_PIXI_RUN_RE = re.compile(r"^pixi\s+run\s+")
+_PIXI_OPTION_RE = re.compile(r"^(?:((?:-[epmws]|--(?:environment|platform|manifest-path|workspace|"
+                             r"script|config-file|auth-file|concurrent-downloads|"
+                             r"concurrent-solves|pinning-strategy|pypi-keyring-provider|"
+                             r"tls-root-certs))(?:=|\s+)[^\s-]\S*|"
+                             r"--?[A-Za-z][\w-]*(?:=\S+)?)|--)\s+")
+# A dry run: `--dry-run`, or `-n`, alone or among short flags (`-xn`).
+_DRY_RUN_RE = re.compile(r"--dry-run|-[A-Za-z]*n[A-Za-z]*")
+
+
+def _past_options(body, option_re):
+    """`body` past a launcher's own options, and those options as typed; a bare `--` ends them."""
+    opts = []
+    while o := option_re.match(body):
+        body = body[o.end():]
+        if o.group(1) is None:                   # `--`: the command follows
+            break
+        opts.append(" ".join(o.group(1).split()))
+    return body, opts
 _NPX_RE = re.compile(r"^npx\s+(?:(?:--yes|-y|--no-install|--no)\s+)*")
+# Launchers that fetch and run a Python tool in a throwaway environment (generic reading only).
+_TOOL_LAUNCH_RE = re.compile(r"^(uvx|uv\s+tool\s+run|pipx\s+run)\s+")
 _INTERP_VERSIONED_RE = re.compile(r"^(?:python|node)\d(?:\.\d+)?$")
 _ENV_ASSIGN_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S+)\s+)+")
 _ASSIGN_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAP_RE = re.compile(r"^/bin/(?:ba)?sh\s+-l?c\s+(.*)$", re.S)
-_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\b", re.S)
+# The shells a command can come wrapped in. Codex records each call as `<shell> -lc '<script>'`,
+# the shell by name or by path: `bash`, `/bin/bash`, and the user's `/bin/zsh` on macOS.
+# loopguard/turn.py reads the same wrappers (`_SHELLS`).
+_WRAP_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+_WRAP_OPTION_RE = re.compile(r"-[a-z]*c")
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\b", re.S)
 _URL_HOST_RE = re.compile(r"https?://([^/\s'\"`]+)")
 
 # Error classes an ENVIRONMENT produces (as opposed to the code under test). Order matters:
@@ -145,6 +198,10 @@ ERROR_CLASSES = (
                                r"Operation timed out|timed out after|ETIMEDOUT", re.I)),
 )
 NETWORK_ERRORS = frozenset({"connection_refused", "name_resolution", "unreachable"})
+# The command a "not found" line names: `bash: ruff: command not found`, `/bin/sh: 1: ruff: not
+# found`, `zsh: command not found: ruff`, `'ruff' is not recognized ...`.
+_NOT_FOUND_NAME_RE = re.compile(r"([^\s:'\"]+):\s+(?:command\s+)?not found\b(?!:)|"
+                                r"command not found:\s+(\S+)|'([^']+)' is not recognized", re.I)
 FORM_ERRORS = frozenset({"module_missing", "command_missing", "script_missing",
                          "usage_error", "permission_denied"})
 
@@ -165,8 +222,16 @@ _PROBE_HIT = {
 # observations
 # --------------------------------------------------------------------------------------
 def unwrap(cmd):
-    """Strip an agent's `/bin/bash -lc "<cmd>"` wrapper, if present."""
+    """Strip an agent's `/bin/bash -lc "<cmd>"` wrapper, if present: any of `_WRAP_SHELLS`, by
+    name or by path, with `-c` among its options."""
     cmd = cmd or ""
+    try:
+        parts = shlex.split(cmd)
+    except ValueError:
+        parts = []
+    if (len(parts) == 3 and posixpath.basename(parts[0]) in _WRAP_SHELLS
+            and _WRAP_OPTION_RE.fullmatch(parts[1])):
+        return parts[2]
     m = _WRAP_RE.match(cmd.strip())
     if not m:
         return cmd
@@ -212,7 +277,7 @@ def _tokens(seg):
 class Observation:
     """One classified command segment."""
     __slots__ = ("call", "intent", "form", "head", "prefix", "hosts", "probe", "outcome",
-                 "segment", "labels", "label_err", "loaded", "tests_ran", "env")
+                 "segment", "labels", "label_err", "loaded", "tests_ran", "env", "not_found")
 
     def __init__(self, call, intent, form, head, prefix, segment, hosts=(), probe=None):
         self.call, self.intent, self.form, self.head, self.prefix = call, intent, form, head, prefix
@@ -220,6 +285,9 @@ class Observation:
         self.labels, self.label_err, self.loaded = (), False, False
         self.tests_ran = False
         self.env = False          # typed with `VAR=value` before it, which its form leaves out
+        # The "command not found" line names this command, not one it started (`make` running
+        # a recipe whose `cc` is missing prints `/bin/sh: 1: cc: not found`).
+        self.not_found = False
 
     def __repr__(self):
         return f"Obs({self.intent},{self.form!r},{self.outcome})"
@@ -338,33 +406,77 @@ def classify_command(cmd, call_index=0, vocab=None, cwd="", root=None, top=None)
         body = seg
         m = _CONDA_RUN_RE.match(body)
         if m:
-            prefix = (prefix + " " if prefix else "") + f"conda run -n {m.group(1)}"
+            launcher = "micromamba" if m.group(1) == "micromamba" else "conda"
+            env = f"-n {m.group(2)}" if m.group(2) else f"-p {m.group(3)}"
+            prefix = (prefix + " " if prefix else "") + f"{launcher} run {env}"
             body = body[m.end():]
+        m = _PIXI_RUN_RE.match(body)
+        if m:
+            body, opts = _past_options(body[m.end():], _PIXI_OPTION_RE)
+            if any(_DRY_RUN_RE.fullmatch(opt) for opt in opts):
+                continue
+            prefix = (prefix + " " if prefix else "") + " ".join(["pixi run", *opts])
         m = _TOOL_RUN_RE.match(body)
         if m:
-            prefix = (prefix + " " if prefix else "") + f"{m.group(1)} run"
+            launcher = [f"{m.group(1)} {m.group(2)}"]
             body = body[m.end():]
+            if m.group(1) in _PY_LAUNCHERS:
+                body, opts = _past_options(body, _RUN_OPTION_RE)
+                launcher += opts
+            prefix = (prefix + " " if prefix else "") + " ".join(launcher)
         else:
             m = _NPX_RE.match(body)
             if m and m.end() > 0:
                 prefix = (prefix + " " if prefix else "") + "npx"
+                body = body[m.end():]
+            elif vocab.generic and (m := _TOOL_LAUNCH_RE.match(body)):
+                launcher = "pipx run" if m.group(1).startswith("pipx") else "uvx"
+                prefix = (prefix + " " if prefix else "") + launcher
                 body = body[m.end():]
         toks = _tokens(body)
         while toks and (toks[0] in PREFIX_HEADS or _ASSIGN_TOKEN_RE.match(toks[0])):
             if _ASSIGN_TOKEN_RE.match(toks[0]):          # `env VAR=value cmd`
                 assigned, toks = True, toks[1:]
             else:
-                toks = toks[1:] if toks[0] != "timeout" else toks[2:]
+                rest = _past_prefix(toks)
+                if toks[0] == "env" and any(_ENV_CHANGES_RE.match(t)
+                                            for t in toks[1:len(toks) - len(rest)]):
+                    assigned = True                      # `env -u VAR cmd`, `env -i cmd`
+                toks = rest
         if not toks:
             continue
         head = toks[0]
-        base = head.rsplit("/", 1)[-1]
+        base = _command_base(head)
         rest = toks[1:]
         o = _classify(head, base, rest, body, prefix, seg, call_index, vocab)
         if o is not None:
             o.env = assigned
             obs.append(o)
     return obs
+
+
+def _past_prefix(toks):
+    """The words after a wrapper such as `sudo` or `timeout`: past its own options (`-u bob`,
+    `-Eu bob`, `-n10`, `--signal KILL`, `--`) and, for `timeout`, the duration."""
+    takes_value = PREFIX_HEADS[toks[0]]
+    i = 1
+    while i < len(toks) and toks[i].startswith("-"):
+        t = toks[i]
+        i += 1
+        if t == "--":
+            break
+        if t.startswith("--"):
+            if t in takes_value:                          # `--user bob`, not `--user=bob`
+                i += 1
+            continue
+        for n, letter in enumerate(t[1:], 2):             # `-Eu bob`, `-ubob`, `-n10`, `-10`
+            if "-" + letter in takes_value:
+                if n == len(t):                           # the value is the next word
+                    i += 1
+                break
+    if toks[0] == "timeout":
+        i += 1
+    return toks[i:]
 
 
 def _runner_script(rest, vocab):
@@ -378,17 +490,57 @@ def _runner_script(rest, vocab):
     return None
 
 
+# coverage.py's `run` options that take a value (`--source pkg`); the others are flags.
+_COVERAGE_VALUE_OPTS = frozenset({"--rcfile", "--source", "--omit", "--include", "--data-file",
+                                  "--context", "--concurrency", "--debug", "--save-signal"})
+
+
+def _coverage_target(args, vocab):
+    """What `coverage run <args>` runs, when it is a test runner: `-m pytest`, `manage.py`
+    (given `test`) or a runner script; None for anything else."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-m":
+        i += 2 if args[i] in _COVERAGE_VALUE_OPTS else 1
+    if args[i:i + 1] == ["-m"]:
+        mod = args[i + 1] if i + 1 < len(args) else ""
+        return f"-m {mod}" if mod in vocab.runner_modules else None
+    script = _runner_script(args[i:i + 1], vocab)
+    if script and (script != "manage.py" or "test" in args[i + 1:]):
+        return script
+    return None
+
+
+# The Windows `py` launcher's choice of Python, before any other option: `-V:3.12`, or `-3.12`.
+_PY_TAG_RE = re.compile(r"^-(?:V:\S+|3\S*)$")
+
+
 def _classify(head, base, rest, body, prefix, seg, call, vocab):
     def form(expr):
         return (prefix + " " + expr).strip() if prefix else expr
 
+    if base == "py" and rest and _PY_TAG_RE.match(rest[0]):     # `py -3.12 -m pytest`
+        head, rest = f"{head} {rest[0]}", rest[1:]
+
+    if base == "coverage" and rest[:1] == ["run"]:          # `coverage run -m pytest`
+        target = _coverage_target(rest[1:], vocab)
+        if target:
+            return Observation(call, "run_tests", form(f"{head} run {target}"), head, prefix, seg)
     if base in vocab.interpreters or _INTERP_VERSIONED_RE.match(base):
         if rest and all(t in ("--version", "-V", "-VV", "-v") for t in rest):
             return Observation(call, "probe_env", form(head), head, prefix, seg)
         if "-m" in rest:
             mod = rest[rest.index("-m") + 1] if rest.index("-m") + 1 < len(rest) else ""
+            after = rest[rest.index("-m") + 2:]
+            if mod == "coverage" and after[:1] == ["run"]:   # `python -m coverage run -m pytest`
+                target = _coverage_target(after[1:], vocab)
+                if target:
+                    return Observation(call, "run_tests", form(f"{head} -m coverage run {target}"),
+                                       head, prefix, seg)
             if mod in vocab.runner_modules:
                 return Observation(call, "run_tests", form(f"{head} -m {mod}"), head, prefix, seg)
+            # `python -m mypy` runs the checker itself, not the interpreter.
+            if vocab.generic and mod in vocab.build_heads:
+                return Observation(call, "run_build", form(f"{head} -m {mod}"), head, prefix, seg)
         script = _runner_script(rest, vocab)
         if script and (script != "manage.py" or "test" in rest):
             return Observation(call, "run_tests", form(f"{head} {script}"), head, prefix, seg)
@@ -497,10 +649,14 @@ def _label_failed(labels, out):
 _LOADED_RE = re.compile(r"\bRan [1-9]\d* tests?\b|\b[1-9]\d* (?:passed|failed|passing|failing)\b|"
                         r"\bcollected [1-9]\d* items?\b")
 # Other runners' summaries, for the generic reading: Go's `ok  pkg 0.01s` and `--- PASS`, Rust's
-# `test result:`, RSpec's `3 examples, 0 failures`, .NET's `Passed!`, Maven's `Tests run: 3`.
-_LOADED_GENERIC_RE = re.compile(r"^ok\s+\S+\s+[\d.]+s\b|^--- (?:PASS|FAIL)\b|"
+# `test result:`, RSpec's `3 examples, 0 failures`, .NET's `Passed!`, Maven's `Tests run: 3`. Go
+# prints `(cached)` in place of the time for a package whose result it replays from its test
+# cache; minitest sums up as `3 runs, 3 assertions, ...` and test-unit as `3 tests, 3 assertions,
+# ...` (the loop guard reads the same summaries, `loopguard.turn._RUN_PASSED_RE`).
+_LOADED_GENERIC_RE = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s\b|\(cached\))|^--- (?:PASS|FAIL)\b|"
                                 r"\btest result: (?:ok|FAILED)\b|"
                                 r"\b[1-9]\d* examples?, \d+ failures?\b|"
+                                r"^[1-9]\d* (?:runs|tests), \d+ assertions\b|"
                                 r"\b(?:Passed|Failed)!\s+-|\bTests run: [1-9]\d*", re.M)
 # Code asking for an environment variable by name, and the ways a command sets one.
 _ENV_NEED_RE = re.compile(r"environment variable\s+['\"`]?([A-Z][A-Z0-9_]{2,})")
@@ -602,9 +758,9 @@ def observe_task(transcript_path, vocab=None):
     triples = []
     env_calls = []
     for idx, (name, args, out, ok) in enumerate(calls):
-        tool = (name or "").lower()
+        tool = tool_kind(name)
         triples.append((tool, args if isinstance(args, dict) else {}, out or ""))
-        if tool not in ("shell", "bash", "stop_bash"):
+        if tool not in SHELL_TOOLS:
             continue
         cmd = (args.get("command") or args.get("cmd") or "") if isinstance(args, dict) else ""
         out = out or ""
@@ -629,9 +785,9 @@ def observe_task(transcript_path, vocab=None):
             if o.intent == "run_tests":
                 o.labels = _test_labels(o)
                 o.label_err = bool(o.labels) and _label_failed(o.labels, out)
-                o.loaded = bool(o.labels) and not o.label_err and bool(_LOADED_RE.search(out))
                 o.tests_ran = bool(_LOADED_RE.search(out) or (
                     vocab.generic and _LOADED_GENERIC_RE.search(out)))
+                o.loaded = bool(o.labels) and not o.label_err and o.tests_ran
         # Pass-through segments (a leading `cd`, a trailing `| head`, an `echo ---`
         # separator) neither add evidence nor pollute the output, so they do not break a
         # call's homogeneity; filters that rewrite content (grep, sed, awk, wc) do.
@@ -653,8 +809,10 @@ def observe_task(transcript_path, vocab=None):
                          and (not o.hosts or any(h in out for h in o.hosts))] or \
                         [o for o in targets if o.intent == "fetch_remote"]
             chosen = named or (targets[-1:] if not success else [])
+            missing = _not_found_name(_error_line(out, err)) if err == "command_missing" else ""
             for o in chosen:
                 o.outcome = err
+                o.not_found = bool(missing) and _base(o.head) == missing
             if success:
                 for o in obs:
                     if o.outcome is None:
@@ -702,8 +860,26 @@ def _error_line(out, err):
     return (out or "")[start:end if end >= 0 else None]
 
 
+def _base(path):
+    return (path or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _command_base(head):
+    """The command a segment's head names: its last path part, less a Windows `.exe`, so
+    `C:\\Python312\\python.exe` and `.venv/bin/python` are both the `python` interpreter."""
+    base = _base(head)
+    return base[:-4] if base.lower().endswith(".exe") else base
+
+
+def _not_found_name(line):
+    """The command a "not found" line says is missing, by its last path part; "" if none."""
+    m = _NOT_FOUND_NAME_RE.search(line or "")
+    return _base(next((g for g in m.groups() if g), "")) if m else ""
+
+
 def is_bare(form):
     """A form with no activation prefix and no explicit path is 'bare'."""
     head = form.split()[0] if form else ""
     return "/" not in head and " activate " not in form and " run " not in form and \
-        not form.startswith(("conda run", "poetry run", "pipenv run", "uv run", "npx "))
+        " exec " not in form and \
+        not form.startswith(("conda run", "poetry run", "pipenv run", "uv run", "npx ", "uvx "))

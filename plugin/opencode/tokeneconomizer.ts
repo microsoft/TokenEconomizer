@@ -16,15 +16,23 @@
  *                                                      still-stuck notice is shown as a toast
  *   event session.idle           -> Stop               closes the turn; the session is exported as
  *                                                      JSON and its path sent along
- *   event session.deleted, a headless run's end, or the process exiting
- *                                -> SessionEnd         hands the session to a detached fold; a
- *                                                      TUI quit sends nothing, so the plugin's
- *                                                      session-recovery folds it at the next
- *                                                      start once its export has been quiet for
- *                                                      10 minutes
+ *   event session.deleted, a headless run's end, a session quiet for 10 minutes, or the
+ *   process exiting              -> SessionEnd         hands the session to a detached fold. On
+ *                                                      2.x `opencode run` and the TUI are the
+ *                                                      same background process, so the plugin
+ *                                                      does not guess which one it is: any
+ *                                                      session quiet as long as TE's own
+ *                                                      recovery treats it as over (fold.STALE_S)
+ *                                                      is handed over, whether or not a later
+ *                                                      session start ever arrives.
  *
  * The module's one export is the default object below: opencode 1.x reads its `server`, 2.x its
- * `setup`, and 1.x would call a second export as another plugin.
+ * `setup`, and 1.x would call a second export as another plugin. The two entries map the same
+ * dispatcher events: on 2.x that is `ctx.session.hook("prompt")` for UserPromptSubmit,
+ * `ctx.session.hook("context")` for the manual's injection, `ctx.tool.hook("execute.after")`
+ * for PostToolUse, and the public event stream (`ctx.event.subscribe()`) for the rest --
+ * `session.execution.{succeeded,failed,interrupted}` ends a turn where those events exist, and
+ * the documented `session.idle` ends it where they do not.
  *
  * Like the hooks on the other agents it fails open: a dispatcher that is missing, slow or
  * broken answers "no change". It does nothing under TE_SIDECALL=1 (the plugin's own side calls)
@@ -32,7 +40,7 @@
  */
 import type { Plugin } from "@opencode-ai/plugin";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +52,53 @@ const HERE = (() => {
     return __dirname;
   }
 })();
-const SCRIPTS = join(HERE, "..", "scripts");
+/**
+ * The directory holding the dispatcher (`te_bootstrap.py` / `te-hook`). Where it sits depends on
+ * how the plugin was put where opencode loads it from: the checkout keeps it at
+ * `<root>/plugin/scripts`, an installed plugin at `<dir>/scripts`. Resolve rather than assume, so
+ * a move of the install is not a move of the dispatcher -- and the hook fails open rather than
+ * pointing at a path that is not there.
+ *
+ * Only the shipped layouts and the launcher the plugin writes itself are anchors. Nothing walks
+ * up from the plugin's directory: on Windows that walk ends at `C:\`, where a standard user can
+ * create folders by default, so a planted `scripts/te_bootstrap.py` would run in every hook --
+ * and any unrelated ancestor would win over the dispatcher the plugin actually ships with.
+ */
+const findScripts = (): string => {
+  const wanted = (p: string) => existsSync(join(p, "te_bootstrap.py"));
+  // Named explicitly: `TE_PLUGIN_ROOT` is the package (`<root>/scripts`), `TE_CORE_PATH` the
+  // checkout the bootstrap already documents (`<root>/plugin/scripts`). A fresh install has no
+  // launcher yet, so these are what make the first hook work.
+  const explicit: string[] = [];
+  const pluginRoot = process.env.TE_PLUGIN_ROOT;
+  if (pluginRoot) explicit.push(join(pluginRoot, "scripts"));
+  const core = process.env.TE_CORE_PATH;
+  if (core) explicit.push(join(core, "plugin", "scripts"));
+  for (const c of explicit) {
+    if (wanted(c)) return c;
+  }
+  // The layout the plugin ships in: `<plugin>/opencode/<file>` next to `<plugin>/scripts`.
+  const shipped = join(HERE, "..", "scripts");
+  if (wanted(shipped)) return shipped;
+  const state = process.env.TOKENECONOMIZER_HOME || join(homedir(), ".tokeneconomizer");
+  const launcher = join(state, "bin", "te");
+  try {
+    if (existsSync(launcher)) {
+      // The launcher is `exec <plugin>/scripts/te "$@"`, so its own directory is the dispatcher's.
+      const body = readFileSync(launcher, "utf8");
+      const m = /exec\s+(.+?)\s+"\$@"/.exec(body);
+      if (m) {
+        const target = m[1].replace(/^['"]|['"]$/g, "");
+        const scripts = dirname(target);
+        if (wanted(scripts)) return scripts;
+      }
+    }
+  } catch {
+    /* an unreadable launcher is no anchor */
+  }
+  return shipped;
+};
+const SCRIPTS = findScripts();
 const HOOK_TIMEOUT_MS = 60_000;
 
 const truthy = (v: string | undefined) =>
@@ -187,8 +241,31 @@ const TokenEconomizer: Plugin = async ({ client, directory }) => {
     }
   };
 
+  const cleanup = (sessionID: string) => {
+    manuals.delete(sessionID);
+    prompts.delete(sessionID);
+    turns.delete(sessionID);
+    if (current === sessionID) current = "";
+  };
+
+  // Where the process ends without a `session.deleted` (quitting the TUI, `opencode run`
+  // finishing), the sessions still open are handed over, once, synchronously.
+  const onExit = () => {
+    for (const sessionID of open) {
+      const file = exportSession(sessionID, directory);
+      cleanup(sessionID);
+      hookSync({
+        ...base(sessionID, file),
+        hook_event_name: "SessionEnd",
+        reason: "exit",
+      });
+    }
+    open.clear();
+  };
+
   const start = async (sessionID: string) => {
     if (open.has(sessionID)) return;
+    if (open.size === 0) process.once("exit", onExit);
     open.add(sessionID);
     prompts.set(sessionID, 0);
     const out = await hook({
@@ -202,22 +279,11 @@ const TokenEconomizer: Plugin = async ({ client, directory }) => {
 
   const end = async (sessionID: string, reason: string) => {
     if (!open.delete(sessionID)) return;
+    if (open.size === 0) process.off("exit", onExit);
     const file = exportSession(sessionID, directory);
+    cleanup(sessionID);
     await hook({ ...base(sessionID, file), hook_event_name: "SessionEnd", reason });
   };
-
-  // Where the process ends without a `session.deleted` (quitting the TUI, `opencode run`
-  // finishing), the sessions still open are handed over, once, synchronously.
-  process.once("exit", () => {
-    for (const sessionID of open) {
-      hookSync({
-        ...base(sessionID, exportSession(sessionID, directory)),
-        hook_event_name: "SessionEnd",
-        reason: "exit",
-      });
-    }
-    open.clear();
-  });
 
   return {
     event: async ({ event }: { event: any }) => {
@@ -311,6 +377,11 @@ const TokenEconomizer: Plugin = async ({ client, directory }) => {
  * entry records the session itself from its events -- prompts, tool calls and results, each
  * step's tokens and cost -- and writes the same JSON shape `trace/opencode.py` reads. Where that
  * copy holds no prompt, the fold reads 2.x's `opencode session export` instead.
+ *
+ * A turn's end is signalled two ways across 2.x releases: the `session.execution.*` events and
+ * the documented `session.idle`. Each settles the session's open turn, and the first one to
+ * arrive closes it, so either style alone keeps the guard and the fold fed. The subscription is
+ * aborted from the cleanup function `setup` returns.
  */
 const textOf = (content: any): string =>
   typeof content === "string"
@@ -322,15 +393,60 @@ const textOf = (content: any): string =>
           .join("\n")
       : "";
 
+const deliverNudge = (e: any, ok: boolean, result: any, nudge: string): boolean => {
+  if (ok && result && typeof result === "object") {
+    if (typeof result.content === "string") {
+      result.content = `${result.content}\n\n${nudge}`;
+      return true;
+    }
+    if (Array.isArray(result.content)) {
+      result.content = [...result.content, { type: "text", text: nudge }];
+      return true;
+    }
+    if (result.content === undefined && typeof result.output === "string") {
+      result.output = `${result.output}\n\n${nudge}`;
+      return true;
+    }
+    if (result.content === undefined) {
+      result.content = nudge;
+      return true;
+    }
+    return false;
+  }
+  if (!ok && e && typeof e === "object") {
+    if (e.error && typeof e.error === "object" && typeof e.error.message === "string") {
+      try {
+        const updated = e.error.message ? `${e.error.message}\n\n${nudge}` : nudge;
+        e.error.message = updated;
+        if (e.error.message === updated) return true;
+      } catch {
+        /* read-only error.message */
+      }
+    }
+    if (typeof e.error === "string") {
+      try {
+        const updated = e.error ? `${e.error}\n\n${nudge}` : nudge;
+        e.error = updated;
+        if (e.error === updated) return true;
+      } catch {
+        /* read-only event.error */
+      }
+    }
+  }
+  return false;
+};
+
 const setupV2 = async (ctx: any) => {
   const directory: string = ctx.location?.directory ?? ctx.location?.path ?? process.cwd();
   const open = new Set<string>();
+  const unsettled = new Set<string>();          // sessions whose turn awaits its end signal
   const manuals = new Map<string, string>();
   const prompts = new Map<string, number>();
   const turns = new Map<string, string>();
   const records = new Map<string, any[]>();       // sessionID -> messages, in the export's shape
-  const steps = new Map<string, any>();           // assistantMessageID -> assistant message
-  const names = new Map<string, string>();        // tool call id -> tool name
+  const steps = new Map<string, { sessionID: string; msg: any }>();
+  const names = new Map<string, { sessionID: string; name: string }>();
+  const pendingNudges = new Map<string, string>();
 
   const base = (sessionID: string, transcript = "") => ({
     session_id: sessionID,
@@ -339,6 +455,19 @@ const setupV2 = async (ctx: any) => {
   });
   const notify = (text: unknown) => {
     if (typeof text === "string" && text) console.error(text);
+  };
+
+  /** A resumed session keeps the turns an earlier hand-over already wrote, so the export a fold
+   * reads is never replaced by only the new epoch. */
+  const loadExport = (sessionID: string): any[] => {
+    const file = join(stateRoot(), "opencode-sessions", `${sessionID}.json`);
+    if (!existsSync(file)) return [];
+    try {
+      const doc = JSON.parse(readFileSync(file, "utf8"));
+      return Array.isArray(doc?.messages) ? doc.messages : [];
+    } catch {
+      return [];
+    }
   };
 
   const writeExport = (sessionID: string): string => {
@@ -361,98 +490,185 @@ const setupV2 = async (ctx: any) => {
     }
   };
 
+  const cleanup = (id: string) => {
+    unsettled.delete(id);
+    manuals.delete(id);
+    prompts.delete(id);
+    turns.delete(id);
+    records.delete(id);
+    pendingNudges.delete(id);
+    for (const [mid, entry] of steps) {
+      if (entry.sessionID === id) steps.delete(mid);
+    }
+    for (const [cid, entry] of names) {
+      if (entry.sessionID === id) names.delete(cid);
+    }
+  };
+
   const start = async (id: string) => {
     if (open.has(id)) return;
     open.add(id);
-    records.set(id, []);
+    records.set(id, loadExport(id));
     prompts.set(id, 0);
     const out = await hook({ ...base(id), hook_event_name: "SessionStart", source: "startup" });
     manuals.set(id, out?.hookSpecificOutput?.additionalContext ?? "");
     notify(out?.systemMessage);
   };
-  const end = async (id: string, reason: string) => {
-    if (!open.delete(id)) return;
-    await hook({ ...base(id, writeExport(id)), hook_event_name: "SessionEnd", reason });
+  /**
+   * A session that has been quiet this long is over, however it was started. opencode 2.x runs
+   * plugins in its background service, where `opencode run` and the TUI are the same process, so
+   * `mode()` cannot tell them apart -- and a release may move which one holds the plugin again.
+   * TE's own recovery already calls a session quiet for `fold.STALE_S` (600 s) over; this
+   * enforces the same rule here, so the hand-over does not wait for a later session start and
+   * does not depend on guessing the mode. Any activity resets the timer, and a turn still open
+   * (a long tool call, a permission prompt waiting on the person) is not quiet: the session is
+   * handed over only once its turn has ended.
+   */
+  const QUIET_MS = (() => {
+    const raw = Number(process.env.TE_OPENCODE_QUIET_MS);
+    return Number.isFinite(raw) && raw > 0 ? Math.max(raw, 10_000) : 600_000;
+  })();
+  const quiet = new Map<string, ReturnType<typeof setTimeout>>();
+  const settled = (id: string) => {
+    const timer = quiet.get(id);
+    if (timer) clearTimeout(timer);
+    quiet.delete(id);
   };
-  process.once("exit", () => {
-    for (const id of open)
-      hookSync({ ...base(id, writeExport(id)), hook_event_name: "SessionEnd", reason: "exit" });
+  const bumpQuiet = (id: string) => {
+    if (!open.has(id)) return;
+    settled(id);
+    const timer = setTimeout(() => {
+      quiet.delete(id);
+      if (unsettled.has(id)) bumpQuiet(id);
+      else if (open.has(id)) void end(id, "idle");
+    }, QUIET_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    quiet.set(id, timer);
+  };
+  const end = async (id: string, reason: string) => {
+    settled(id);
+    if (!open.delete(id)) return;
+    const file = writeExport(id);
+    cleanup(id);
+    await hook({ ...base(id, file), hook_event_name: "SessionEnd", reason });
+  };
+  /** A turn's end, however 2.x signals it. `session.execution.*` and `session.idle` both arrive
+   * per turn on releases that emit both; the first settles the turn and the second is a no-op.
+   * A turn the plugin never saw open (a plugin reload mid-turn) is closed by the next prompt's
+   * hook in the dispatcher instead. */
+  const closeTurn = async (id: string) => {
+    if (!unsettled.delete(id)) return;
+    pendingNudges.delete(id);
+    await hook({
+      ...base(id, writeExport(id)),
+      hook_event_name: "Stop",
+      prompt_id: turns.get(id) ?? "",
+      stop_hook_active: false,
+    });
+    // Where the process really is a one-shot run, hand the session over now; everywhere else the
+    // quiet timer does it, so the fold no longer depends on how the plugin was launched.
+    if (mode() === "run") await end(id, "run");
+    else bumpQuiet(id);
+  };
+  const onExit = () => {
+    for (const id of open) {
+      const file = writeExport(id);
+      cleanup(id);
+      hookSync({ ...base(id, file), hook_event_name: "SessionEnd", reason: "exit" });
+    }
     open.clear();
-  });
+  };
+  process.once("exit", onExit);
 
   const assistant = (sessionID: string, messageID: string) => {
-    let m = steps.get(messageID);
-    if (!m) {
-      m = { info: { id: messageID, role: "assistant", path: { cwd: directory } }, parts: [] };
-      steps.set(messageID, m);
-      records.get(sessionID)?.push(m);
+    let entry = steps.get(messageID);
+    if (!entry) {
+      const msg = { info: { id: messageID, role: "assistant", path: { cwd: directory } }, parts: [] };
+      entry = { sessionID, msg };
+      steps.set(messageID, entry);
+      records.get(sessionID)?.push(msg);
     }
-    return m;
+    return entry.msg;
   };
   const toolPart = (m: any, callID: string) => m.parts.find((p: any) => p.callID === callID);
 
-  await ctx.session.hook("prompt", async (e: any) => {
-    const id: string = e.sessionID;
-    await start(id);
-    const n = (prompts.get(id) ?? 0) + 1;
-    prompts.set(id, n);
-    const turn = `${id}:${n}`;
-    turns.set(id, turn);
-    const text: string = e.prompt?.text ?? "";
-    records.get(id)?.push({
-      info: { id: String(e.messageID ?? turn), role: "user" },
-      parts: [{ type: "text", text }],
+  // Each registration is its own attempt: a 2.x release that lacks one hook still loads the rest.
+  try {
+    await ctx.session.hook("prompt", async (e: any) => {
+      const id: string = e.sessionID;
+      await start(id);
+      pendingNudges.delete(id);
+      const n = (prompts.get(id) ?? 0) + 1;
+      prompts.set(id, n);
+      const turn = `${id}:${n}`;
+      turns.set(id, turn);
+      unsettled.add(id);
+      bumpQuiet(id);
+      const text: string = e.prompt?.text ?? "";
+      records.get(id)?.push({
+        info: { id: String(e.messageID ?? turn), role: "user" },
+        parts: [{ type: "text", text }],
+      });
+      const out = await hook({
+        ...base(id),
+        hook_event_name: "UserPromptSubmit",
+        prompt_id: turn,
+        prompt: text,
+      });
+      const extra = out?.hookSpecificOutput?.additionalContext;
+      if (extra) manuals.set(id, manuals.get(id) ? `${manuals.get(id)}\n\n${extra}` : extra);
+      notify(out?.systemMessage);
     });
-    const out = await hook({
-      ...base(id),
-      hook_event_name: "UserPromptSubmit",
-      prompt_id: turn,
-      prompt: text,
+  } catch { /* no session.hook("prompt") on this release */ }
+
+  try {
+    await ctx.session.hook("context", (e: any) => {
+      const manual = manuals.get(e.sessionID);
+      if (manual && Array.isArray(e.system)) e.system.push({ type: "text", text: manual });
     });
-    const extra = out?.hookSpecificOutput?.additionalContext;
-    if (extra) manuals.set(id, manuals.get(id) ? `${manuals.get(id)}\n\n${extra}` : extra);
-    notify(out?.systemMessage);
-  });
+  } catch { /* no session.hook("context") on this release */ }
 
-  await ctx.session.hook("context", (e: any) => {
-    const manual = manuals.get(e.sessionID);
-    if (manual && Array.isArray(e.system)) e.system.push({ type: "text", text: manual });
-  });
-
-  await ctx.tool.hook("execute.after", async (e: any) => {
-    const id: string = e.sessionID;
-    const ok = e.status === "completed";
-    const result = ok ? e.result : undefined;
-    const text = ok
-      ? textOf(result?.content) || String(result?.output ?? "")
-      : String(e.error?.message ?? e.error ?? "");
-    const exit = typeof result?.metadata?.exit === "number" ? result.metadata.exit : undefined;
-    const out = await hook({
-      ...base(id),
-      hook_event_name: "PostToolUse",
-      prompt_id: turns.get(id) ?? "",
-      tool_name: e.tool,
-      tool_use_id: e.id,
-      tool_input: e.input ?? {},
-      tool_response: {
-        content: text,
-        isError: !ok || (exit !== undefined && exit !== 0),
-        exit_code: exit,
-      },
+  try {
+    await ctx.tool.hook("execute.after", async (e: any) => {
+      const id: string = e.sessionID;
+      bumpQuiet(id);
+      const turnAtCall = turns.get(id) ?? "";
+      const ok = e.status === "completed";
+      const result = ok ? e.result : undefined;
+      const text = ok
+        ? textOf(result?.content) || String(result?.output ?? "")
+        : String(e.error?.message ?? e.error ?? "");
+      const exit = typeof result?.metadata?.exit === "number" ? result.metadata.exit : undefined;
+      const out = await hook({
+        ...base(id),
+        hook_event_name: "PostToolUse",
+        prompt_id: turnAtCall,
+        tool_name: e.tool,
+        tool_use_id: e.id,
+        tool_input: e.input ?? {},
+        tool_response: {
+          content: text,
+          isError: !ok || (exit !== undefined && exit !== 0),
+          exit_code: exit,
+        },
+      });
+      const held = pendingNudges.get(id);
+      const nudge = out?.hookSpecificOutput?.additionalContext;
+      const combined = [held, nudge]
+        .filter((v): v is string => typeof v === "string" && Boolean(v))
+        .join("\n\n");
+      if (combined) {
+        if (deliverNudge(e, ok, result, combined)) pendingNudges.delete(id);
+        else if ((turns.get(id) ?? "") === turnAtCall) pendingNudges.set(id, combined);
+      }
+      notify(out?.systemMessage);
     });
-    const nudge = out?.hookSpecificOutput?.additionalContext;
-    if (nudge && ok && result) {
-      if (typeof result.content === "string") result.content = `${result.content}\n\n${nudge}`;
-      else if (Array.isArray(result.content))
-        result.content = [...result.content, { type: "text", text: nudge }];
-      else result.content = nudge;
-    }
-    notify(out?.systemMessage);
-  });
+  } catch { /* no tool.hook("execute.after") on this release */ }
 
+  const controller = new AbortController();
   (async () => {
     try {
-      for await (const ev of ctx.event.subscribe()) {
+      for await (const ev of ctx.event.subscribe({ signal: controller.signal })) {
         const t: string = ev?.type;
         const p = ev?.properties ?? ev?.data ?? ev;
         if (!t?.startsWith("session.")) continue;
@@ -466,13 +682,15 @@ const setupV2 = async (ctx: any) => {
           m.info.cost = p.cost ?? 0;
           m.info.tokens = p.tokens;
         } else if (t === "session.tool.input.started") {
-          names.set(p.id, p.name);
+          names.set(p.id, { sessionID: id, name: p.name });
         } else if (t === "session.tool.called") {
           const m = assistant(id, p.assistantMessageID);
+          const name = names.get(p.id)?.name ?? "";
+          names.delete(p.id);
           m.parts.push({
             type: "tool",
             callID: p.id,
-            tool: names.get(p.id) ?? "",
+            tool: name,
             state: { status: "running", input: p.input ?? {} },
           });
         } else if (t === "session.tool.success" || t === "session.tool.failed") {
@@ -485,14 +703,9 @@ const setupV2 = async (ctx: any) => {
                   error: String(p.error?.message ?? textOf(p.content) ?? "") };
           }
         } else if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(t)) {
-          // A turn is over: export, and send the path with `Stop`.
-          await hook({
-            ...base(id, writeExport(id)),
-            hook_event_name: "Stop",
-            prompt_id: turns.get(id) ?? "",
-            stop_hook_active: false,
-          });
-          if (mode() === "run") await end(id, "run");
+          await closeTurn(id);
+        } else if (t === "session.idle") {
+          await closeTurn(id);
         } else if (t === "session.deleted") {
           await end(id, "deleted");
         }
@@ -500,6 +713,11 @@ const setupV2 = async (ctx: any) => {
     } catch (e) {
     }
   })();
+
+  return () => {
+    controller.abort();
+    process.off("exit", onExit);
+  };
 };
 
 // One default export for both: v1 reads `server`, v2 reads `setup`.

@@ -41,14 +41,48 @@ person can tune by hand:
   * toolprune_quiet_minutes     -- how long every session of the repository must have been idle
                                    before `auto` writes a deny list (0: at once), so that no
                                    conversation resumed with a warm prompt cache loses it;
+  * tool_roles                  -- tools the mechanisms do not know by name, each given the role
+                                   of a built-in one, comma-separated `tool=role` (a tool may be
+                                   a pattern; role: shell, edit or read), such as an MCP server's
+                                   edit tool (`mcp__serena__replace_content=edit`): micro-skills
+                                   read a shell tool's commands and every mechanism counts an
+                                   edit tool's file as edited;
   * loopguard_aggr              -- the guard's threshold preset;
   * loopguard_nudges            -- redirects per prompt-turn before the guard only notifies;
   * loopguard.<name>            -- one guard threshold, pinned over the preset and over what the
                                    repository's history learned (LOOPGUARD_KEYS);
   * repomap, repomap_tokens, repomap_python, repomap_timeout -- the opt-in repository map;
+  * <agent>_paid_model          -- the model of the plugin's own calls on that agent, over
+                                   `paid_model` (claude, codex, copilot, pi, opencode, cursor,
+                                   grok, hermes, droid);
+  * claude_paid_effort, codex_paid_effort -- their reasoning effort on those two agents;
+  * local_model, local_roles   -- run the named side calls (`judge`, `nudge`, `proposer`;
+                                   default `judge`) on an on-device model instead of the
+                                   agent's CLI: `fm`, Apple's Foundation Models CLI on macOS 27.
+                                   Off by default. A call the local model cannot make -- no `fm`,
+                                   model unavailable, no reply -- falls back to the agent's CLI.
+                                   Local calls are charged 0 tokens;
+  * local_judge_confidence      -- the confidence a stuck verdict from the local judge must reach
+                                   to count (default 0.9); below it the turn is spared. The local
+                                   model's confidences come in coarse steps, so the guard's own
+                                   `judge_confidence` would let nearly every local "stuck"
+                                   through; how 0.9 was chosen: microsoft/TokenEconomizer#186;
   * pi_extensions, pi_cli       -- on Pi, the extensions the plugin's own model calls load (a
                                    custom provider's, whose model they could not reach otherwise;
-                                   comma-separated paths), and the `pi` they run.
+                                   comma-separated paths), and the `pi` they run;
+  * hermes_cli                  -- on Hermes, the `hermes` the plugin's own model calls run;
+  * droid_sidecall              -- on Droid, allow the plugin's own model calls. They run
+                                   `droid exec`, which writes a session log of its own, so this
+                                   is off by default: `microskills=envfacts` learns without it;
+  * history_import              -- on Claude Code, fold a repository's sessions from before the
+                                   plugin (Claude Code's own logs) once, at its first session
+                                   start, when nothing is folded there yet. Off by default:
+                                   the plugin learns only from sessions it sees end, and
+                                   `te history import` reads them by hand;
+  * history_max_sessions, history_days -- the newest sessions that import takes, and how far
+                                   back it reads;
+  * history_dirs                -- further Claude Code `projects` folders to read, beside
+                                   `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`).
 
 The names before the mechanisms were renamed are read too, so an existing config file keeps
 working: `inject` (microskills), `untool` (toolprune), `spiral` (loopguard), with their
@@ -67,7 +101,15 @@ import math
 import os
 from dataclasses import asdict, dataclass, field, fields
 
+from ..trace import TOOL_ROLES, parse_tool_role
+
 MICROSKILLS = ("off", "envfacts", "envfacts+distiller", "distiller")
+# An on-device model some side calls can run on instead of the agent's CLI (`sidecall.local_runner`):
+# "fm" is Apple's Foundation Models CLI (`/usr/bin/fm`, macOS 27 with Apple Intelligence).
+LOCAL_MODELS = ("off", "fm")
+# The side calls `local_roles` may name. The judge is the default because it is the one the
+# evaluation supports; the redirect writer and the proposer are opt-in.
+LOCAL_ROLES = ("judge", "nudge", "proposer")
 TOOLPRUNE = ("off", "propose", "auto")
 LOOPGUARD = ("off", "nudge", "stop")
 REPOMAP = ("off", "on", "start")
@@ -155,6 +197,7 @@ class LiveConfig:
     toolprune_sessions: int = 5
     toolprune_quiet_minutes: int = 60
     toolprune_protect: list = field(default_factory=list)
+    tool_roles: list = field(default_factory=list)
     loopguard: str = "nudge"
     loopguard_aggr: str = "default"
     loopguard_nudges: int = 1
@@ -164,15 +207,41 @@ class LiveConfig:
     repomap_python: str = ""
     repomap_timeout: int = 8
     paid_model: str = ""
+    claude_paid_model: str = ""
+    codex_paid_model: str = ""
+    copilot_paid_model: str = ""
+    pi_paid_model: str = ""
+    opencode_paid_model: str = ""
+    cursor_paid_model: str = ""
+    grok_paid_model: str = ""
+    hermes_paid_model: str = ""
+    droid_paid_model: str = ""
+    claude_paid_effort: str = ""
+    codex_paid_effort: str = ""
+    local_model: str = "off"
+    local_roles: list = field(default_factory=lambda: ["judge"])
+    local_judge_confidence: float = 0.9
     pi_extensions: list = field(default_factory=list)
     pi_cli: str = ""
+    hermes_cli: str = ""
+    droid_sidecall: bool = False
+    history_import: bool = False
+    history_max_sessions: int = 200
+    history_days: int = 365
+    history_dirs: list = field(default_factory=list)
     shadow: bool = False
     vocabulary: str = "auto"
     warnings: list = field(default_factory=list)
 
     _CHOICES = {"mode": MODES, "microskills": MICROSKILLS, "toolprune": TOOLPRUNE,
                 "loopguard": LOOPGUARD, "repomap": REPOMAP, "loopguard_aggr": AGGR,
-                "vocabulary": ("auto", "generic", "python-git", "node-web")}
+                "local_model": LOCAL_MODELS,
+                "vocabulary": ("auto", "generic", "python-git", "node-web"),
+                # Each CLI's own words (Claude Code 2.1.319, Codex 0.167.0); whether a model
+                # takes one is the CLI's to say.
+                "claude_paid_effort": ("", "low", "medium", "high", "xhigh", "max"),
+                "codex_paid_effort": ("", "none", "minimal", "low", "medium", "high", "xhigh",
+                                      "max")}
     # The smallest value a number setting takes, where it is not 1.
     _MIN = {"toolprune_quiet_minutes": 0}
 
@@ -211,10 +280,20 @@ class LiveConfig:
             if isinstance(cur, list):
                 items = value if isinstance(value, list) else str(value).split(",")
                 v = [str(x).strip() for x in items if str(x).strip()]
+            elif isinstance(cur, float):
+                if isinstance(value, bool):
+                    raise ValueError("not a number")
+                v = float(value)
+                if not 0.0 <= v <= 1.0:
+                    raise ValueError("must be between 0 and 1")
             elif isinstance(cur, bool):
                 v = value if isinstance(value, bool) else str(value).strip().lower() in (
                     "1", "true", "yes", "on")
             elif isinstance(cur, int):
+                if isinstance(value, bool):
+                    raise ValueError("not a number")
+                if isinstance(value, float) and not value.is_integer():
+                    raise ValueError("must be a whole number")
                 v = int(value)
                 lo = self._MIN.get(key, 1)
                 if v < lo:
@@ -224,6 +303,17 @@ class LiveConfig:
         except (TypeError, ValueError, OverflowError) as e:
             self.warnings.append(f"{source}: {key}={value!r} rejected ({e})")
             return False
+        if key == "tool_roles":
+            bad = [e for e in v if parse_tool_role(e) is None]
+            if bad:
+                self.warnings.append(f"{source}: tool_roles {bad!r} not `tool=role` with a role "
+                                     f"in {tuple(TOOL_ROLES)}")
+                return False
+        if key == "local_roles":
+            bad = [r for r in v if r not in LOCAL_ROLES]
+            if bad:
+                self.warnings.append(f"{source}: local_roles {bad!r} not in {LOCAL_ROLES}")
+                return False
         choices = self._CHOICES.get(key)
         if choices and v not in choices:
             self.warnings.append(f"{source}: {key}={v!r} not one of {choices}")
@@ -261,6 +351,11 @@ class LiveConfig:
 # Environment variables, old names first so that a new name set alongside its old one wins.
 _ENV = {"TE_MODE": "mode", "TE_SHADOW": "shadow",
         "TE_PAID_MODEL": "paid_model", "TE_VOCABULARY": "vocabulary",
+        **{f"TE_{a.upper()}_PAID_MODEL": f"{a}_paid_model" for a in (
+            "claude", "codex", "copilot", "pi", "opencode", "cursor", "grok", "hermes", "droid")},
+        "TE_CLAUDE_PAID_EFFORT": "claude_paid_effort", "TE_CODEX_PAID_EFFORT": "codex_paid_effort",
+        "TE_LOCAL_MODEL": "local_model", "TE_LOCAL_ROLES": "local_roles",
+        "TE_LOCAL_JUDGE_CONFIDENCE": "local_judge_confidence",
         "TE_INJECT": "microskills", "TE_INJECT_MAX_FACTS": "microskills_max_facts",
         "TE_INJECT_MAX_TOKENS": "microskills_max_tokens",
         "TE_PROPOSE_EVERY": "microskills_propose_every",
@@ -274,12 +369,15 @@ _ENV = {"TE_MODE": "mode", "TE_SHADOW": "shadow",
         "TE_TOOLPRUNE_QUIET_MINUTES": "toolprune_quiet_minutes",
         "TE_TOOLPRUNE_MIN_SESSIONS": "toolprune_min_sessions",
         "TE_TOOLPRUNE_SESSIONS": "toolprune_sessions",
-        "TE_TOOLPRUNE_PROTECT": "toolprune_protect",
+        "TE_TOOLPRUNE_PROTECT": "toolprune_protect", "TE_TOOL_ROLES": "tool_roles",
         "TE_LOOPGUARD": "loopguard", "TE_LOOPGUARD_AGGR": "loopguard_aggr",
         "TE_LOOPGUARD_NUDGES": "loopguard_nudges",
         "TE_REPOMAP": "repomap", "TE_REPOMAP_TOKENS": "repomap_tokens",
         "TE_REPOMAP_PYTHON": "repomap_python", "TE_REPOMAP_TIMEOUT": "repomap_timeout",
-        "TE_PI_EXTENSIONS": "pi_extensions", "TE_PI_CLI": "pi_cli"}
+        "TE_PI_EXTENSIONS": "pi_extensions", "TE_PI_CLI": "pi_cli",
+        "TE_HERMES_CLI": "hermes_cli",
+        "TE_HISTORY_IMPORT": "history_import", "TE_HISTORY_MAX_SESSIONS": "history_max_sessions",
+        "TE_HISTORY_DAYS": "history_days", "TE_HISTORY_DIRS": "history_dirs"}
 _ENV_THRESHOLDS = ("TE_SPIRAL_THRESHOLDS", "TE_LOOPGUARD_THRESHOLDS")
 
 

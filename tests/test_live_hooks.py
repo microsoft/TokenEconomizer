@@ -143,6 +143,36 @@ def test_a_learned_fact_reaches_the_next_session_and_is_announced_once(env, repo
     assert starts[5]["hookSpecificOutput"]["additionalContext"] == ctx
 
 
+def subagent_trap_session(path, repo, i):
+    """The trap above, met by a Task subagent: the session's log holds only its `Agent` call,
+    and Claude Code logs the subagent's calls in `<session>/subagents/agent-*.jsonl`."""
+    lines = [{"type": "user", "message": {"role": "user", "content": f"fix bug {i}"}},
+             {"type": "assistant", "message": {
+                 "id": f"msg_agent_{i}", "model": "claude-opus-5-5", "role": "assistant",
+                 "usage": {"input_tokens": 10, "output_tokens": 50},
+                 "content": [{"type": "tool_use", "id": "tu_agent", "name": "Agent",
+                              "input": {"description": "fix the bug", "prompt": f"fix bug {i}"}}]}},
+             {"type": "user", "message": {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "tu_agent", "content": "fixed"}]}}]
+    with open(path, "w") as fh:
+        fh.write("\n".join(json.dumps(x) for x in lines) + "\n")
+    sub = os.path.join(os.path.splitext(path)[0], "subagents")
+    os.makedirs(sub)
+    trap_session(os.path.join(sub, "agent-a1.jsonl"), repo, i)
+    return path
+
+
+def test_a_fact_is_learned_from_the_calls_a_subagent_made(env, repo, tmp_path):
+    starts = [run_session(env, repo, f"s{i}",
+                          subagent_trap_session(str(tmp_path / f"s{i}.jsonl"), repo, i))
+              for i in range(6)]
+    assert all(s == {} for s in starts[:4])
+    assert ("`pytest …` fails here with command not found; `python -m pytest …` works."
+            in starts[4]["hookSpecificOutput"]["additionalContext"])
+    ledger = store_for(env, repo).read_lines("ledger.jsonl")
+    assert [r["prompts"] for r in ledger] == [1] * 6        # the subagent's prompt is not one
+
+
 def test_micro_skills_is_off_by_default_and_learns_nothing(env, repo, tmp_path, monkeypatch,
                                                            capsys):
     """The sessions that teach the fact above leave nothing behind unless it is turned on."""
@@ -247,13 +277,27 @@ def test_a_resumed_copilot_session_gets_back_the_facts_it_started_with(env, repo
 
 
 # ---- the spiral guard --------------------------------------------------------------------
+def claude_failed(output, code=1):
+    """A failed Claude Code call as it arrives: a PostToolUseFailure `error` naming the exit
+    code, and no `tool_response`. Claude Code reports a success with no exit code, which the
+    plugin reads as 0 (#128), so a failing run is never a PostToolUse."""
+    return {"error": f"Exit code {code}\n{output}"}
+
+
+def _post(base, name, args, result, rkey="tool_response"):
+    if isinstance(result, dict) and set(result) == {"error"}:
+        return dict(base, hook_event_name="PostToolUseFailure", tool_name=name, tool_input=args,
+                    error=result["error"])
+    return dict(base, hook_event_name="PostToolUse", tool_name=name, tool_input=args,
+                **{rkey: result})
+
+
 def _turn(env, repo, sid, key, calls, host=None):
     """One prompt-turn through UserPromptSubmit -> PostToolUse* -> Stop; outputs per call."""
     idk = "turn_id" if host == "codex" else "prompt_id"
     base = {"session_id": sid, "transcript_path": "", "cwd": repo, idk: key}
     call(env, dict(base, hook_event_name="UserPromptSubmit", prompt="go"), host)
-    outs = [call(env, dict(base, hook_event_name="PostToolUse", tool_name=n, tool_input=i,
-                           tool_response=r), host) for n, i, r in calls]
+    outs = [call(env, _post(base, n, i, r), host) for n, i, r in calls]
     call(env, dict(base, hook_event_name="Stop", stop_hook_active=False), host)
     return outs
 
@@ -273,7 +317,7 @@ def stuck_calls(n, host=None):
             fail = "FAILED tests/test_a.py::test_x - AssertionError: assert 1 == 2"
             out.append(("exec_command", {"command": "pytest -q"}, {"output": fail, "exit_code": 1})
                        if host == "codex" else
-                       ("Bash", {"command": "pytest -q"}, {"stdout": fail, "stderr": ""}))
+                       ("Bash", {"command": "pytest -q"}, claude_failed(fail)))
     return out
 
 
@@ -309,8 +353,7 @@ def _guard_turn(env, repo, sid, key, calls, host):
         base[idk] = key
     rkey = "tool_result" if host == "copilot" else "tool_response"
     call(env, dict(base, hook_event_name="UserPromptSubmit", prompt="go"), host)
-    outs = [call(env, dict(base, hook_event_name="PostToolUse", tool_name=n, tool_input=i,
-                           **{rkey: r}), host) for n, i, r in calls]
+    outs = [call(env, _post(base, n, i, r, rkey), host) for n, i, r in calls]
     call(env, dict(base, hook_event_name="Stop", stop_hook_active=False), host)
     return outs
 
@@ -319,6 +362,11 @@ def _stuck(host, n=40):
     if host in ("claude", "codex"):
         return stuck_calls(n, host if host == "codex" else None)
     fail = "FAILED tests/test_a.py::test_x - AssertionError: assert 1 == 2"
+    if host == "droid":
+        return [("Edit", {"file_path": "/r/pkg/a.py", "old_string": "x", "new_string": "y"},
+                 {"output": "ok", "exitCode": 0}) if k % 2 == 0 else
+                ("Execute", {"command": "pytest -q"}, {"output": fail, "exitCode": 1})
+                for k in range(n)]
     if host == "pi":
         return [("edit", {"path": "/r/pkg/a.py", "oldText": "x", "newText": "y"}, {"content": "ok"})
                 if k % 2 == 0 else ("bash", {"command": "pytest -q"},
@@ -332,7 +380,7 @@ def _stuck(host, n=40):
             for k in range(n)]
 
 
-@pytest.mark.parametrize("host", ["claude", "codex", "copilot", "pi"])
+@pytest.mark.parametrize("host", ["claude", "codex", "copilot", "pi", "droid"])
 @pytest.mark.parametrize("mode", ["interactive", "headless"])
 @pytest.mark.parametrize("setting", ["nudge", "stop"])
 def test_the_guard_redirects_then_tells_the_person_how_to_stop_on_every_agent(
@@ -350,10 +398,18 @@ def test_the_guard_redirects_then_tells_the_person_how_to_stop_on_every_agent(
         lambda o: o.get("systemMessage") or "")
     to_model = [ctx_key(o) for o in outs if ctx_key(o)]
     stuck = [shown(o) for o in outs if "still looks stuck" in shown(o)]
+    assert not any("continue" in o or "stopReason" in o for o in outs)  # never a stop
+    if host == "droid":
+        # Droid documents no `systemMessage`: the notice is relayed through the model's reply,
+        # the channel it actually shows.
+        assert stuck == []
+        relay = [t for t in to_model if t and "still looks stuck" in t]
+        assert len(relay) == 1 and "it does not change your task" in relay[0]
+        assert any("Process check (automated)" in (t or "") for t in to_model)
+        return
     assert len(stuck) == 1                                             # one notice
     hint = hosts.HOSTS[host]().stop_hint(mode == "headless")
     assert stuck[0].endswith(hint)
-    assert not any("continue" in o or "stopReason" in o for o in outs)  # never a stop
     if host == "claude":
         # Claude Code keeps hook messages out of the main view, so the notice also goes to the
         # model, word for word, to pass on in its reply; the redirect comes first.
@@ -474,7 +530,7 @@ def _warm(env, repo):
 
 
 def test_only_turns_that_end_green_feed_the_envelope(env, repo):
-    fail = {"stdout": "FAILED tests/test_a.py::t - AssertionError", "stderr": ""}
+    fail = claude_failed("FAILED tests/test_a.py::t - AssertionError")
     _turn(env, repo, "s", "red", [("Edit", {"file_path": "/r/a.py"}, "ok"),
                                   ("Bash", {"command": "pytest -q"}, fail)])
     _turn(env, repo, "s", "green", [("Edit", {"file_path": "/r/a.py"}, "ok"),
@@ -573,6 +629,42 @@ def test_tools_given_back_stay_back_until_named_again(env, repo, tmp_path, monke
     assert cli.main(["--host", "claude", "--cwd", repo, "toolprune", "apply", "Workflow"]) == 0
     assert deny() == ["Workflow"]
     assert denylist.kept_for(store_for(env, repo), repo) == ["CronCreate"]
+
+
+def _listing(path, tools):
+    """Prepend Claude Code's deferred-tool listing for `tools` to a transcript."""
+    lines = open(path).read()
+    with open(path, "w") as fh:
+        fh.write(json.dumps({"type": "attachment", "attachment": {
+            "type": "deferred_tools_delta", "addedNames": list(tools)}}) + "\n" + lines)
+    return path
+
+
+@pytest.mark.parametrize("route", ["listed", "refresh-catalog"])
+def test_a_tool_that_appears_after_a_deny_list_is_written_joins_the_catalog(
+        env, repo, tmp_path, route):
+    """A deny list written by `auto` must not freeze the catalog: an MCP server added later
+    (listed by the session, or recorded by `toolprune refresh-catalog`) gets its own streak
+    and is left out once it has gone unused long enough."""
+    _catalog(env, ["Bash", "Read", "Workflow", "CronCreate"])
+
+    def sessions(prefix, n, listed=()):
+        for i in range(n):
+            t = write_session(str(tmp_path / f"{prefix}{i}.jsonl"), [("look", [
+                ("Bash", {"command": "ls"}, "a.py", False)]), ("and again", [])])
+            run_session(env, repo, f"{prefix}{i}", _listing(t, listed) if listed else t)
+    sessions("a", 5)
+    assert _deny(repo) == ["CronCreate", "Workflow"]
+    new = "mcp__echosvr__echo"
+    if route == "listed":
+        sessions("b", 1, listed=[new])
+    else:
+        _catalog(env, ["Bash", "Read", "Workflow", "CronCreate", new])
+        sessions("b", 1)
+    unt = store_for(env, repo).read("untool.json")
+    assert new in unt["catalog_tools"] and unt["streaks"][new] == 1
+    sessions("c", 4, listed=[new] if route == "listed" else ())
+    assert _deny(repo) == ["CronCreate", "Workflow", new]
 
 
 def _prompts(env, repo, tmp_path, sid, n):
@@ -713,6 +805,47 @@ def test_by_default_a_deny_list_waits_until_the_repositorys_sessions_have_been_i
     assert "removed 3 tool(s)" in start("n2")["systemMessage"]
 
 
+def test_a_protected_codex_package_in_a_committed_or_unreadable_config_stays(
+        env, repo, tmp_path, codex_accepts, monkeypatch):
+    """Giving a package back never edits a config the repository
+    commits, and a config it cannot read leaves the fold to finish."""
+    st = store_for(env, repo, "codex")
+    denylist.apply(repo, ["collaboration"], st, host="codex")
+    path = denylist.settings_path(repo, "codex")
+    before = open(path).read()
+    monkeypatch.setattr(denylist, "_git_tracked", lambda root, rel: True)   # committed since
+    env = dict(env, TE_TOOLPRUNE="propose", TE_TOOLPRUNE_PROTECT="collaboration")
+    run_session(env, repo, "cx0", codex_rollout(str(tmp_path / "rollout-0.jsonl"), repo, 0),
+                host="codex")
+    assert open(path).read() == before
+    monkeypatch.setattr(denylist, "_git_tracked", lambda root, rel: False)
+
+    def unreadable(*a, **k):
+        raise PermissionError("denied")
+    monkeypatch.setattr(denylist, "restore", unreadable)
+    run_session(env, repo, "cx1", codex_rollout(str(tmp_path / "rollout-1.jsonl"), repo, 1),
+                host="codex")
+    assert st.read("untool.json")["sessions"] == 2                 # the fold finished
+
+
+def test_copilot_server_lists_are_not_filtered_as_tool_names(env, repo):
+    """`sql` is a protected Copilot tool and also a valid MCP server name in its lists."""
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    assert fold.unprotected(ctx, ["sql", "github-mcp-server"]) == ["sql", "github-mcp-server"]
+
+
+def test_a_tool_protected_after_the_list_formed_is_not_written(env, repo, tmp_path):
+    """A pending list, and the proposal `toolprune apply` reads, are
+    checked against the protection in force when they are used, not when they formed."""
+    from tokeneconomizer.plugin import cli
+    env, ctx = _pending_repo(env, repo, tmp_path)
+    assert ctx.config.set("toolprune_protect", "Workflow,Share*")
+    assert cli._proposal(ctx, {"proposal": ["CronCreate", "Workflow"]}) == ["CronCreate"]
+    assert fold.apply_pending(ctx, now=time.time() + 3700) is None
+    assert _deny(repo) == ["CronCreate"]
+    assert ctx.store.read("untool.json")["proposal"] == []      # applied, or protected now
+
+
 def test_a_session_still_writing_its_log_keeps_the_deny_list_waiting(env, repo, tmp_path):
     """Activity is a hook call or a line in the session's own log: a session can go an hour
     without a hook (one long answer, or the loop guard off) and still have a warm cache."""
@@ -851,8 +984,9 @@ def test_each_session_is_folded_once_and_priced(env, repo, tmp_path):
     ledger = store_for(env, repo).read_lines("ledger.jsonl")
     assert len(ledger) == 1
     rec = ledger[0]
-    # 3 requests x (10 fresh + 0.1 x 1000 cached + 1.25 x 100 written + 5 x 50 output)
-    assert rec["requests"] == 3 and rec["effective_tokens"] == pytest.approx(3 * 485.0)
+    # 3 requests x (10 fresh + 0.05 x 1000 cached + 1.25 x 100 written + 5 x 50 output); the
+    # session's model, Opus 5.5, bills a cache hit at 0.05x input, not the usual 0.1x
+    assert rec["requests"] == 3 and rec["effective_tokens"] == pytest.approx(3 * 435.0)
     assert rec["priced_by"] == "model" and set(rec["overhead"]) == {
         "optimizer_tokens", "spiral_judge_tokens", "spiral_nudge_writer_tokens"}
 
@@ -883,6 +1017,34 @@ def test_a_fold_that_cannot_take_the_lock_skips_and_the_session_is_still_folded_
     assert fold.fold_session(ctx, "s") is not None
     assert fold.fold_session(ctx, "s") is None
     assert len(st.read_lines("ledger.jsonl")) == 1
+
+
+def test_a_session_resumed_while_its_fold_runs_keeps_what_its_hooks_wrote(env, repo, tmp_path):
+    """The fold reads the session's document when it starts and marks it folded when it ends,
+    seconds later when the proposer runs. A `--resume` of the same session in between writes
+    its own turn and source there; marking the document folded must not put the old copy back."""
+    t = trap_session(str(tmp_path / "s.jsonl"), repo, 0)
+    base = {"session_id": "s", "transcript_path": t, "cwd": repo}
+    call(env, dict(base, hook_event_name="SessionStart", source="startup"))
+    call(env, dict(base, hook_event_name="UserPromptSubmit", prompt_id="p1", prompt="hi"))
+    call(env, dict(base, hook_event_name="Stop", prompt_id="p1"))
+    ctx = LiveContext.build(hosts.HOSTS["claude"](), repo, env)
+    usage = ctx.host.session_usage
+
+    def resumed_meanwhile(transcript):      # the fold's slow part, with the resume's hooks in it
+        call(env, dict(base, hook_event_name="SessionStart", source="resume"))
+        call(env, dict(base, hook_event_name="UserPromptSubmit", prompt_id="p2", prompt="again"))
+        for i in range(3):
+            call(env, dict(base, hook_event_name="PostToolUse", prompt_id="p2", tool_name="Bash",
+                           tool_input={"command": f"ls {i}"},
+                           tool_response={"stdout": "x", "stderr": "", "interrupted": False}))
+        return usage(transcript)
+    ctx.host.session_usage = resumed_meanwhile
+    assert fold.fold_session(ctx, "s") is not None
+    sess = store_for(env, repo).read(os.path.join("sessions", "s.json"))
+    assert sess["folded"] is True
+    assert sess["source"] == "resume"
+    assert (sess["turn"]["turn_key"], sess["turn"]["cum_turns"]) == ("p2", 3)
 
 
 def test_a_session_whose_end_was_missed_is_folded_by_the_next_start(env, repo, tmp_path):
@@ -1054,6 +1216,44 @@ def test_copilot_learns_from_its_own_logs_and_injects_at_top_level(env, repo, tm
     assert len(turns) == 5 and all(t["tool_calls"] == 2 for t in turns)
 
 
+def test_copilot_folds_a_late_transcript_once(env, repo, tmp_path):
+    env["TE_TOOLPRUNE"] = "propose"
+    transcript = str(tmp_path / "late" / "events.jsonl")
+    run_session(env, repo, "late", transcript, "copilot")
+    st = store_for(env, repo, "copilot")
+    assert st.read_lines("ledger.jsonl") == []
+    assert "late" not in (st.read("folded.json") or {})
+
+    copilot_events(transcript, COPILOT_TRAP, cwd=repo, sid="late")
+    call(env, {"hook_event_name": "SessionStart", "session_id": "next", "source": "new",
+               "cwd": repo}, "copilot")
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    assert fold.fold_session(ctx, "late") is None           # the manual fold also de-duplicates
+    (rec,) = st.read_lines("ledger.jsonl")
+    assert rec["session_id"] == "late" and "error" not in rec
+    assert rec["requests"] == 4 and rec["output_tokens"] == 80
+    assert st.read("injection.json")["sessions"] == 1
+    assert st.read("untool.json")["sessions"] == 1
+
+
+def test_copilot_records_an_unreadable_transcript_after_the_retry_window(env, repo, tmp_path):
+    transcript = str(tmp_path / "missing" / "events.jsonl")
+    run_session(env, repo, "missing", transcript, "copilot")
+    st = store_for(env, repo, "copilot")
+    assert st.read_lines("ledger.jsonl") == []
+
+    name = "sessions/missing.json"
+    session = st.read(name)
+    session["ended"] -= hosts.Copilot.FOLD_RETRY_S + 1
+    st.write(name, session)
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    assert fold.fold_session(ctx, "missing")["error"] == "transcript unreadable"
+    assert "missing" in st.read("folded.json")
+    assert "missing" not in fold.pending_sessions(ctx)
+    assert fold.fold_session(ctx, "missing") is None
+    assert len(st.read_lines("ledger.jsonl")) == 1
+
+
 SIGNED_OUT = ("Error: No authentication information found. Copilot can be authenticated with "
               "GitHub using an OAuth Token or a Fine-Grained Personal Access Token. To "
               "authenticate, you can use any of the following methods: Start 'copilot' and run "
@@ -1099,6 +1299,25 @@ def test_only_a_signed_out_answer_pauses_the_model_calls(env, monkeypatch):
                                                                     "run /login", ""))
     assert sidecall.paused("claude") and sidecall.paused("pi") is None
     assert sidecall.resume("claude") and sidecall.paused("claude") is None
+
+
+PI_NO_PROVIDER = ("No API key found for the selected model.\n\nUse /login to log into a provider "
+                  "via OAuth or API key. See:\n  /pi/docs/providers.md\n  /pi/docs/models.md")
+
+
+def test_a_paused_pi_names_the_settings_for_a_provider_from_an_extension(env, repo, tmp_path,
+                                                                        monkeypatch):
+    """Pi answers with `/login` when it is not signed in, and also when the model's provider
+    comes from an extension, which the plugin's calls do not load. The notice at the next start
+    names the settings for the second."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", env["TOKENECONOMIZER_HOME"])
+    sidecall._no_reply("pi", subprocess.CompletedProcess([], 1, "", PI_NO_PROVIDER))
+    start = run_session(env, repo, "pi0", pi_trap_session(str(tmp_path / "p0.jsonl"), repo, 0),
+                        host="pi")
+    notice = start["systemMessage"]
+    assert "not signed in" in notice and "`pi_extensions`" in notice and "`pi_cli`" in notice
 
 
 def test_a_failed_copilot_tool_reaches_the_guard(env, repo, tmp_path, monkeypatch):
@@ -1256,6 +1475,41 @@ def test_codex_proposes_capabilities_it_never_saw_used(env, repo, tmp_path):
     assert not os.path.exists(denylist.settings_path(repo, "codex"))      # nothing written yet
 
 
+def test_codex_never_proposes_a_protected_capability(env, repo, tmp_path):
+    """`toolprune_protect` covers Codex's capability packages too, by
+    name or pattern, as it covers single tools on the other agents, from the next fold on."""
+    env = dict(env, TE_TOOLPRUNE="propose")
+    for i in range(5):                   # thirty prompts: enough for image_media as well
+        t = codex_rollout(str(tmp_path / f"rollout-{i}.jsonl"), repo, i, prompts=6)
+        run_session(env, repo, f"cx{i}", t, host="codex")
+    unt = store_for(env, repo, "codex").read
+    assert unt("untool.json")["proposal"] == ["collaboration", "goals", "image_media"]
+    env = dict(env, TE_TOOLPRUNE_PROTECT="collab*,image_media")
+    run_session(env, repo, "cx5", codex_rollout(str(tmp_path / "rollout-5.jsonl"), repo, 5),
+                host="codex")
+    assert unt("untool.json")["proposal"] == ["goals"]
+
+
+def test_a_codex_package_applied_before_it_was_protected_comes_back(env, repo, tmp_path,
+                                                                     codex_accepts):
+    """The plugin's own line for a newly protected package is removed at
+    the next fold; the other packages it wrote stay."""
+    st = store_for(env, repo, "codex")
+    assert denylist.apply(repo, ["collaboration", "goals"], st, host="codex") == [
+        "collaboration", "goals"]
+    env = dict(env, TE_TOOLPRUNE="propose", TE_TOOLPRUNE_PROTECT="collab*")
+    run_session(env, repo, "cx0", codex_rollout(str(tmp_path / "rollout-0.jsonl"), repo, 0),
+                host="codex")
+    assert denylist.applied_for(st, repo, "codex") == ["goals"]
+    text = open(denylist.settings_path(repo, "codex")).read()
+    assert "[agents]" not in text and "include_collaboration_mode_instructions" not in text
+    assert "goals = false  # tokeneconomizer:goals" in text
+    # The session ran with it switched off, so it is no evidence that the package went unused.
+    caps = st.read("untool.json")["capabilities"]
+    assert caps["collaboration"]["loaded_sessions"] == 0
+    assert caps["image_media"]["loaded_sessions"] == 1
+
+
 def test_codex_needs_the_full_evidence_before_proposing(env, repo, tmp_path):
     """The experiments' controller demotes collaboration after ONE unused task; a person's
     sessions need `toolprune_evidence` prompts of it, however they split into sessions."""
@@ -1394,6 +1648,20 @@ def test_codex_never_overrides_a_key_the_user_set(tmp_path):
     assert kept == "[agents]  # t\nmax_threads = 4\n"
 
 
+def test_codex_apply_does_not_record_a_capability_the_user_already_set(repo, tmp_path,
+                                                                     codex_accepts):
+    st = Store(str(tmp_path / "st"))
+    path = denylist.settings_path(repo, "codex")
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("[features]\ngoals = true\n")
+    assert denylist.apply(repo, ["goals"], st, host="codex") == []
+    assert denylist.applied(st) == []
+    assert open(path, encoding="utf-8").read() == "[features]\ngoals = true\n"
+    assert denylist.apply(repo, ["goals", "image_media"], st, host="codex") == ["image_media"]
+    assert denylist.applied(st) == ["image_media"]
+
+
 def test_codex_trust_is_read_from_the_users_config(tmp_path, repo):
     home = tmp_path / "codex-home"
     home.mkdir()
@@ -1404,6 +1672,29 @@ def test_codex_trust_is_read_from_the_users_config(tmp_path, repo):
     (home / "config.toml").write_text(f'[projects."{repo}/sub"]\ntrust_level = "trusted"\n'
                                       f'[projects."{repo}"]\ntrust_level = "untrusted"\n')
     assert denylist.codex_project_trusted(repo, env) is False
+
+
+def test_codex_trust_of_a_linked_worktree_is_its_clones(tmp_path, repo):
+    # Codex looks a linked worktree's trust up under the clone it was made from, unless the
+    # worktree has an entry of its own.
+    wt_git = os.path.join(repo, ".git", "worktrees", "feature")
+    os.makedirs(wt_git)
+    with open(os.path.join(wt_git, "commondir"), "w") as fh:
+        fh.write("../..")
+    wt = str(tmp_path / "feature")
+    os.makedirs(wt)
+    with open(os.path.join(wt, ".git"), "w") as fh:
+        fh.write(f"gitdir: {wt_git}\n")
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    env = {"CODEX_HOME": str(home)}
+    (home / "config.toml").write_text(f"[projects.'{repo}']\ntrust_level = \"trusted\"\n")
+    assert denylist.codex_project_trusted(wt, env) is True
+    (home / "config.toml").write_text(f"[projects.'{repo}']\ntrust_level = \"trusted\"\n"
+                                      f"[projects.'{wt}']\ntrust_level = \"untrusted\"\n")
+    assert denylist.codex_project_trusted(wt, env) is False
+    (home / "config.toml").write_text(f"[projects.'{tmp_path}']\ntrust_level = \"trusted\"\n")
+    assert denylist.codex_project_trusted(wt, env) is False
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths are case-insensitive")
@@ -1441,6 +1732,31 @@ def test_copilot_trust_is_read_from_its_config(tmp_path, repo):
     (home / "config.json").write_text(json.dumps({"trustedFolders": [repo + "-other"]}))
     assert denylist.copilot_folder_trusted(repo, env) is False
 
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths are case-insensitive")
+def test_copilot_trust_matches_paths_with_different_case_on_windows(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "copilot-home"
+    home.mkdir()
+    env = {"COPILOT_HOME": str(home)}
+
+    repo = tmp_path / "MixedCaseRepo"
+    repo.mkdir()
+
+    configured_path = str(repo).lower()
+    assert configured_path != str(repo)
+
+    (home / "config.json").write_text(
+        json.dumps({"trustedFolders": [configured_path]})
+    )
+
+    # Preserve the input casing so the test exercises normcase().
+    monkeypatch.setattr(
+        denylist.os.path, "realpath", lambda path: os.fspath(path)
+    )
+
+    assert denylist.copilot_folder_trusted(repo, env) is True
 
 # ---- a failed call reaches the guard on Claude Code -------------------------------------------
 # Claude Code 2.1.299 reports a failed call -- a non-zero exit, a refused command -- only as

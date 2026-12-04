@@ -13,7 +13,8 @@ import shlex
 
 from .state import basename
 
-_HEREDOC_START = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+# `<<<` is a here-string: its word is the input itself, so no body follows on the next lines.
+_HEREDOC_START = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 _OPS = {"&&", "||", ";", ";;", "|", "|&", "&", "\n", "(", ")"}
 _OUT = {">", ">>", ">|", "&>", "&>>"}                  # redirects that write their operand
 _SKIP_OPERAND = {"<", "<<", "<<<", "<&", ">&", "<>"}   # input, heredoc tags, fd duplication
@@ -106,7 +107,9 @@ def _commands(shell):
 
 
 def _inplace_files(tokens, inplace_flag, script_flag):
-    """File operands of an in-place editor (`sed -i`, `perl -pi`), or [] if not in place."""
+    """File operands of an in-place editor (`sed -i`, `perl -pi`), or [] if not in place.
+    `script_flag(t)` says where an option puts the script: "next" for the following word
+    (`-e`, `--file`), "inline" for the option itself (`-e's/a/b/'`, `--expression=...`)."""
     if not any(inplace_flag(t) for t in tokens[1:]):
         return []
     files, have_script, skip = [], False, False
@@ -115,14 +118,60 @@ def _inplace_files(tokens, inplace_flag, script_flag):
             skip, have_script = False, True
             continue
         if not t or t.startswith("-"):
-            if t and script_flag(t):
+            where = script_flag(t) if t else None
+            if where == "next":
                 skip = True                     # the next token is the script
+            elif where == "inline":
+                have_script = True
             continue
         if not have_script:
             have_script = True                  # the first operand is the script
             continue
         files.append(t)
     return files
+
+
+def _short_script_flag(t, script_letters, stop_letters):
+    """Where a short-option cluster such as `-ne`, `-pe's/a/b/'` or `-i.bak` puts the script.
+    A letter in `stop_letters` takes the rest of the word as its own value (`-i.bak`)."""
+    if t.startswith("--") or len(t) < 2:
+        return None
+    for k, c in enumerate(t[1:], start=2):
+        if c in stop_letters:
+            return None
+        if c in script_letters:
+            return "inline" if t[k:] else "next"
+    return None
+
+
+def _sed_script_flag(t):
+    if t in ("--expression", "--file"):
+        return "next"
+    if t.startswith(("--expression=", "--file=")):
+        return "inline"
+    return _short_script_flag(t, "ef", "i")
+
+
+# perl options whose value is the rest of the word: `-Ilib`, `-Mwarnings`, `-CSD`, `-F/,/` ...
+_PERL_VALUE_LETTERS = "IMmxdDCF"
+
+
+def _perl_script_flag(t):
+    return _short_script_flag(t, "eE", "i" + _PERL_VALUE_LETTERS)   # `-i.bak`, `-Mmod` ...
+
+
+def _perl_inplace_flag(t):
+    """Whether a perl option cluster turns on `-i`: `-pi`, `-0pi`, `-0777pi`, `-i.bak`. The
+    `i` in `-Ilib`, `-Mwarnings` or `-e'...'` belongs to that option's value, and the digits
+    in `-0777` or `-l0` are the value of `-0` or `-l`, not the end of the cluster."""
+    if not t.startswith("-") or t.startswith("--"):
+        return False
+    for c in t[1:]:
+        if c == "i":
+            return True
+        if c in "eE" + _PERL_VALUE_LETTERS:
+            return False
+    return False
 
 
 def _py_writes(text):
@@ -146,6 +195,103 @@ def _py_writes(text):
     return out
 
 
+# git's own options that take the next word as their value (`git -C repo apply x.diff`).
+_GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                   "--attr-source"}
+
+
+def _git_args(tokens):
+    """The words of a git command from its subcommand on, past git's own options such as
+    `-C <dir>`, `-c <name>=<value>` or `--no-pager`; [] for any other command."""
+    if tokens[0].rsplit("/", 1)[-1] != "git":
+        return []
+    i = 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in _GIT_VALUE_OPTS else 1
+    return tokens[i:]
+
+
+def _restored(tokens):
+    """The paths a `git checkout -- <path>` or `git restore <path>` puts back; [] for any other
+    command."""
+    args = _git_args(tokens)
+    if len(args) < 2 or args[0] not in ("checkout", "restore"):
+        return []
+    rest = (args[args.index("--") + 1:] if "--" in args
+            else args[1:] if args[0] == "restore" else [])
+    return [t for t in rest if not t.startswith("-")]
+
+
+# The commands that run another one, and which of their own options take the next word as a
+# value: `sudo -u bob sed -i ...`, `env -u VAR ...`, `timeout -s KILL 60 ...`, `nice -n 10 ...`.
+_WRAPPERS = {
+    "sudo": {"-u", "-g", "-p", "-C", "-D", "-R", "-r", "-t", "-T", "-U", "--user", "--group",
+             "--prompt", "--close-from", "--chdir", "--chroot", "--role", "--type",
+             "--command-timeout", "--other-user"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "time": {"-f", "-o", "--format", "--output"},
+    "command": set(),
+    "nohup": set(),
+}
+
+
+def _past_wrapper(tokens):
+    """The words after a wrapper such as `sudo` or `timeout`, its own options and, for
+    `timeout`, the duration."""
+    takes_value = _WRAPPERS[tokens[0]]
+    i = 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        t = tokens[i]
+        i += 1
+        if t == "--":
+            break
+        if t.startswith("--"):
+            if t in takes_value:                      # `--user bob`, not `--user=bob`
+                i += 1
+            continue
+        for n, letter in enumerate(t[1:], 2):         # `-Eu bob`, `-ubob`, `-n10`, `-10`
+            if "-" + letter in takes_value:
+                if n == len(t):                       # the value is the next word
+                    i += 1
+                break
+    if tokens[0] == "timeout":
+        i += 1
+    return tokens[i:]
+
+
+def _bare(cmds):
+    """Each command with the `sudo -u bob`, `env -u VAR`, `timeout 60`, `VAR=1` ... before it
+    dropped; empty ones left out."""
+    out = []
+    for tokens in cmds:
+        while tokens:
+            if tokens[0] in _WRAPPERS:
+                tokens = _past_wrapper(tokens)
+            elif tokens[0] == "rtk" and len(tokens) > 1:          # trace.strip_rtk_prefix
+                tokens = tokens[2:] if tokens[1] == "proxy" and len(tokens) > 2 else tokens[1:]
+            elif re.match(r"^\w+=", tokens[0]):
+                tokens = tokens[1:]
+            else:
+                break
+        if tokens:
+            out.append(tokens)
+    return out
+
+
+def shell_revert_targets(cmd):
+    """Basenames of the files a shell command puts back with `git checkout --` or `git
+    restore`: `shell_edit_targets` counts them as written, which they are; the loop guard counts
+    them as edits only for a file the turn edited."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return []
+    shell, _ = _split_heredocs(cmd)
+    cmds, _ = _commands(shell)
+    names = [basename(p) for tokens in _bare(cmds) for p in _restored(tokens) if _not_scratch(p)]
+    return list(dict.fromkeys(n for n in names if n))
+
+
 def shell_edit_targets(cmd):
     """Basenames of the files a shell command writes, in order, without repeats."""
     if not isinstance(cmd, str) or not cmd.strip():
@@ -153,30 +299,22 @@ def shell_edit_targets(cmd):
     shell, bodies = _split_heredocs(cmd)
     cmds, writes = _commands(shell)
     found = [w for w in writes if _SOURCE_FILE.search(w)]
-    for tokens in cmds:
-        while tokens and (tokens[0] in ("sudo", "command", "env", "time", "nohup")
-                          or re.match(r"^\w+=", tokens[0])):
-            tokens = tokens[1:]
-        if not tokens:
-            continue
+    for tokens in _bare(cmds):
         head = tokens[0].rsplit("/", 1)[-1]
         if head == "sed":
             found += _inplace_files(
                 tokens, lambda t: bool(re.match(r"^(?:-[a-zA-Z]*i|--in-place)", t)),
-                lambda t: t in ("-e", "-f", "--expression", "--file"))
+                _sed_script_flag)
         elif head == "perl":
-            found += _inplace_files(tokens, lambda t: bool(re.match(r"^-[a-zA-Z]*i", t)),
-                                    lambda t: bool(re.match(r"^-[a-zA-Z]*e$", t)))
+            found += _inplace_files(tokens, _perl_inplace_flag, _perl_script_flag)
         elif head == "tee":
             found += [t for t in tokens[1:] if not t.startswith("-") and _SOURCE_FILE.search(t)]
         elif head == "apply_patch":
             found += _PATCH_FILE.findall("\n".join(bodies + [" ".join(tokens[1:])])) or ["(patch)"]
-        elif head == "patch" or (head == "git" and len(tokens) > 1 and tokens[1] == "apply"):
+        elif head == "patch" or _git_args(tokens)[:1] == ["apply"]:
             found.append("(patch)")
-        elif head == "git" and len(tokens) > 2 and tokens[1] in ("checkout", "restore"):
-            rest = (tokens[tokens.index("--") + 1:] if "--" in tokens
-                    else tokens[2:] if tokens[1] == "restore" else [])
-            found += [t for t in rest if not t.startswith("-")]
+        else:
+            found += _restored(tokens)
     if _PYTHON.search(shell):
         found += _py_writes("\n".join([shell] + bodies))
     names = [p if p.startswith("(") else basename(p)

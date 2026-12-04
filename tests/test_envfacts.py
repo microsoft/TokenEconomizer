@@ -71,6 +71,9 @@ def test_classify_forms_and_intents():
     # heredoc bodies never become commands
     assert observe.classify_command("python - <<'PY'\npytest_is_a_word = 1\nPY")[0].intent == \
         "run_interpreter"
+    # a here-string (`<<<`) has no body: the commands after it are still read
+    assert [o.intent for o in observe.classify_command("read -r x <<< x\npytest -q\nx=1")] == \
+        ["run_tests"]
 
 
 def test_error_classes_are_environmental_only():
@@ -222,6 +225,23 @@ def d_text(d):
     return d.render().strip().splitlines()[-1]
 
 
+def test_two_forms_that_work_equally_often_name_the_one_that_ran_first(tmp_path):
+    """A tie between working forms goes to the one counted first, so they are counted in the
+    order they ran, not in a set's order, which the hash seed decides: otherwise two hook
+    processes learning from the same sessions could name different forms."""
+    for first, second in (("python3", "python"), ("python", "python3")):
+        def tie(tmp_path, i):
+            return _task(tmp_path / first, i, [
+                _edit(f"pkg/m{i}.py"),
+                _cmd("pytest tests/test_a.py -q", "bash: pytest: command not found", 127),
+                _cmd(f"{first} -m pytest tests/test_a.py -q", "1 passed", 0),
+                _cmd(f"{second} -m pytest tests/test_a.py -q", "1 passed", 0)])
+        (tmp_path / first).mkdir()
+        f = _stream(tmp_path, 4, tie).facts["form_repair:run_tests:pytest"]
+        assert f.params["b_counts"] == {f"{first} -m pytest": 4, f"{second} -m pytest": 4}
+        assert f.working_form() == f"{first} -m pytest"
+
+
 def test_an_environment_fact_forms_in_a_repository_where_every_session_edits_one_file(tmp_path):
     """Whether `pytest` is missing does not depend on which file a session edits: in a small
     repository where every session touches the same module, the fact still forms."""
@@ -306,6 +326,44 @@ def test_env_assignments_after_env_are_part_of_how_a_command_was_typed():
     assert (o.form, o.env) == ("python -m pytest", True)
     (o,) = observe.classify_command("python -m pytest -q")
     assert o.env is False
+
+
+def test_a_wrappers_own_options_are_not_the_command():
+    for cmd in ("sudo -u bob pytest -q", "sudo -Eu bob pytest", "nice -n 10 pytest",
+                "nice -n5 pytest", "nice -10 pytest", "timeout -s KILL 60 pytest",
+                "timeout --kill-after 5 2m pytest", "time -o t.txt pytest", "exec -a x pytest",
+                "sudo -- pytest"):
+        (o,) = observe.classify_command(cmd)
+        assert (o.intent, o.form, o.env) == ("run_tests", "pytest", False), cmd
+    for cmd in ("env -u CURSOR_AGENT python -m pytest -q", "env -i PATH=/bin python -m pytest",
+                "env -C sub python -m pytest", "sudo env --unset=X timeout 60 python -m pytest"):
+        (o,) = observe.classify_command(cmd)
+        assert (o.intent, o.form, o.env) == ("run_tests", "python -m pytest", True), cmd
+
+
+def test_a_form_typed_behind_a_wrapper_with_options_is_evidence(tmp_path):
+    """`nice -n 10 python -m pytest` is the same repair as `python -m pytest`; one that only
+    worked with `env -u VAR` in front is not named, as with `VAR=value` (see above)."""
+    def niced(tmp_path, i):
+        return _task(tmp_path, i, [
+            _edit(f"pkg/n{i}.py"),
+            _cmd("pytest -q", "bash: pytest: command not found", 127),
+            _cmd("nice -n 10 python -m pytest -q", "4 passed in 0.01s", 0)])
+    d = _stream(tmp_path, 4, niced)
+    f = d.facts["form_repair:run_tests:pytest"]
+    assert f.params["b_counts"] == {"python -m pytest": 4}
+    assert "`python -m pytest …` works" in d.render()
+
+    def unset(tmp_path, i):
+        return _task(tmp_path, i, [
+            _edit(f"pkg/u{i}.py"),
+            _cmd("pytest -q", "bash: pytest: command not found", 127),
+            _cmd(f"env -u PYTHONHOME {PROJ} -m pytest -q", "4 passed in 0.01s", 0)])
+    d = _stream(tmp_path, 3, _clean)
+    for i in range(3, 6):
+        d.render()
+        d.update(unset(tmp_path, i), iid=f"u-{i}", resolved=True)
+    assert PROJ + " -m pytest" not in d.facts["form_repair:run_tests:pytest"].params["b_counts"]
 
 
 # ---- persistence, other transcript schemas, stage wiring ---------------------------------

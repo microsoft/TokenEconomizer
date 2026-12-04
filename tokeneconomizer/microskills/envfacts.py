@@ -26,6 +26,10 @@ The families:
   EnvValue     code fails asking for an environment variable by name, and a later run that sets
                it succeeds. Fact: "Code that imports the project needs `V` set here: `V=x`
                works." Retires when that value fails the same way.
+  AbsentTool   a bare tool fails with command not found, the error naming that tool, and no
+               way of running it works here. Fact: "`T ...` fails here with command not found,
+               and no other way to run it has worked." Retires when `T` runs or a working form
+               of it is found.
 
 Each fact goes through the shared `lifecycle`. No LLM is involved: `opt_tokens` is 0. The block
 is capped at MAX_FACTS and MAX_TOKENS, and a lint refuses any fact that reads as completion or
@@ -37,7 +41,7 @@ import re
 from collections import Counter
 
 from ..names import repo_filename
-from .lifecycle import Lifecycle
+from .lifecycle import Forgetting, Lifecycle, write_json_atomic
 from .observe import (DEFAULT_VOCAB, NETWORK_ERRORS, form_failed, form_worked, is_bare,
                       label_rule, observe_task)
 
@@ -112,6 +116,10 @@ class EnvFact:
             bad = [v for v in sorted(p.get("bad") or {}) if v != good][:1]
             return (f"Code that imports the project needs `{p['var']}` set here: "
                     f"`{p['var']}={good}` works" + (f", `{bad[0]}` does not." if bad else "."))
+        if self.family == "absent_tool":
+            t = p["tool"]
+            return (f"`{t} …` fails here with command not found, and no other way to run it has "
+                    f"worked.")
         if self.family == "empty_probe":
             return ("This checkout has no git remote and no branches, tags or unreachable "
                     "objects beyond HEAD; its history ends at the checked-out commit.")
@@ -175,11 +183,26 @@ def typed_ok(o):
     return form_worked(o) and not o.env
 
 
+_RUN_WORDS = frozenset({"run", "exec", "npx", "uv", "uvx", "pipx", "poetry", "pipenv", "conda",
+                        "micromamba", "pixi", "-m", "python", "python3"})
+
+
 def _repairs(form, a_form, intent):
     """Can `form` stand in for the failing `a_form`? Another form -- and, outside test runs
     and builds, not a bare one: only a fuller spelling repairs a bare interpreter or package
-    tool."""
-    return form != a_form and (intent in ("run_tests", "run_build") or not is_bare(form))
+    tool. A build or check is repaired only by the same tool spelled another way: `make build`
+    does not repair a missing `ruff`."""
+    if form == a_form:
+        return False
+    if intent == "run_build":
+        return bool((set(form.split()) & set(a_form.split())) - _RUN_WORDS)
+    return intent == "run_tests" or not is_bare(form)
+
+
+def _tool_of(form):
+    """The executable a form runs, by its last word: `ruff`, `npx ruff`, `uv run ruff`,
+    `.venv/bin/ruff` all name `ruff`."""
+    return form.split()[-1].rsplit("/", 1)[-1] if form and form.split() else ""
 
 
 def _moves_shell(form):
@@ -220,7 +243,7 @@ def lint_ok(text):
 # --------------------------------------------------------------------------------------
 # the distiller
 # --------------------------------------------------------------------------------------
-class EnvFactsDistiller:
+class EnvFactsDistiller(Forgetting):
     """Learns and injects environment facts over a repository's task stream.
 
     Interface parity with `injection.Distiller`, so `PrefixStage` drives both the same way:
@@ -233,6 +256,8 @@ class EnvFactsDistiller:
     on top is told not to restate. `max_facts` / `max_tokens` cap the rendered block
     (default MAX_FACTS / MAX_TOKENS).
     """
+    FACT_CLS = EnvFact
+
     def __init__(self, repo, runner=None, model="agent", vocab=None, max_facts=None,
                  max_tokens=None):
         self.max_facts = int(max_facts or MAX_FACTS)
@@ -241,6 +266,7 @@ class EnvFactsDistiller:
         self.vocab = vocab or DEFAULT_VOCAB
         self.now = 0
         self.facts = {}                 # id -> EnvFact
+        self.forgotten = {}             # id -> {claim, record}: never learned again
         self.opt_tokens = 0.0           # invariant: LLM-free
         self.last_injected = set()      # fact ids rendered for the task now running
         self.last_digest = None         # the most recent per-task verdicts (telemetry)
@@ -276,8 +302,8 @@ class EnvFactsDistiller:
     def _select(self):
         cands = [f for f in self.facts.values()
                  if f.injectable() and f.claim() and lint_ok(f.claim())]
-        prio = {"form_repair": 0, "arg_repair": 1, "env_value": 2, "empty_probe": 3,
-                "boundary": 4}
+        prio = {"form_repair": 0, "arg_repair": 1, "env_value": 2, "absent_tool": 3,
+                "empty_probe": 4, "boundary": 5}
         cands.sort(key=lambda f: (prio.get(f.family, 9),
                                   0 if f.params.get("intent") == "run_interpreter" else 1,
                                   -f.firing_rate()))
@@ -356,9 +382,11 @@ class EnvFactsDistiller:
             # A session is one piece of evidence per form: every form that worked as typed adds
             # one, and a known working form that failed as typed (and never worked) takes one
             # back -- so one messy session cannot outvote several clean ones, and a form that
-            # stops working here stops being named.
-            ok = {o.form for o in seq if typed_ok(o)}
-            failed = {o.form for o in seq if form_failed(o) and not o.env} - ok
+            # stops working here stops being named. The forms are taken in the order they ran:
+            # `working_form` breaks a tie by which form was counted first, and a set's order
+            # would leave that to the hash seed, so two runs would name different forms.
+            ok = list(dict.fromkeys(o.form for o in seq if typed_ok(o)))
+            failed = {o.form for o in seq if form_failed(o) and not o.env} - set(ok)
             for f in self.facts.values():
                 if f.family != "form_repair" or f.params["intent"] != intent:
                     continue
@@ -375,12 +403,14 @@ class EnvFactsDistiller:
             a_failed = any(o.form == a_form and form_failed(o) for o in seq)
             b_forms = set(f.params["b_counts"])
             b_ran = any(o.form in b_forms and form_worked(o) for o in seq) or \
-                any(form_worked(o) and not is_bare(o.form) for o in seq)
-            # Contradiction: the bare form ran the TEST RUNNER without an environment error.
-            # A bare interpreter one-liner succeeding is not evidence (pure-Python packages
-            # import from the working tree under any interpreter).
+                any(form_worked(o) and not is_bare(o.form) and _repairs(o.form, a_form, intent)
+                    for o in seq)
+            # Contradiction: the bare form ran the TEST RUNNER or build tool without an
+            # environment error. A bare interpreter one-liner succeeding is not evidence
+            # (pure-Python packages import from the working tree under any interpreter).
             a_runner_ok = any(o.form == a_form and form_worked(o)
-                              for o in by_intent.get("run_tests", []))
+                              for o in by_intent.get(
+                                  "run_build" if intent == "run_build" else "run_tests", []))
             fired = a_failed or (f.id in injected and b_ran and not a_failed)
             if a_failed or (b_ran and not a_runner_ok):
                 verdict = "confirm"
@@ -390,6 +420,40 @@ class EnvFactsDistiller:
                 verdict = None
             fold(f, self.now, verdict, fired, exercised, files)
             verdicts[f.id] = (verdict, fired, exercised)
+
+        # ---- AbsentTool: a bare tool that is not installed and has no working form here ----
+        if self.vocab.generic:
+            repaired = {f.params["a"] for f in self.facts.values()
+                        if f.family == "form_repair" and f.working_form() is not None}
+            missing = {}
+            for o in obs:
+                if (o.intent in ("run_build", "run_tests", "package_tool")
+                        and o.outcome == "command_missing" and o.not_found
+                        and is_bare(o.form) and " " not in o.form and o.form not in repaired):
+                    missing.setdefault(o.form, o.intent)
+            worked = {_tool_of(o.form) for o in obs if form_worked(o)}
+            for tool, intent in missing.items():
+                if tool in worked:
+                    continue
+                fid = f"absent_tool:{tool}"
+                if fid not in self.facts:
+                    self.facts[fid] = EnvFact(fid, "absent_tool", high=True,
+                                              params={"tool": tool, "intent": intent})
+            for f in [x for x in self.facts.values() if x.family == "absent_tool"]:
+                tool = f.params["tool"]
+                seen = [o for o in obs if _tool_of(o.form) == tool]
+                contradicted = tool in repaired or any(form_worked(o) for o in seen)
+                missing_now = any(o.outcome == "command_missing" and o.not_found
+                                  and o.form == tool and is_bare(o.form) for o in seen)
+                # Injected, it counts a session only when that session ran another check of
+                # the same kind: one that never needed the tool says nothing about it.
+                prevented = (f.id in injected and not contradicted
+                             and any(o.intent == f.params.get("intent") for o in obs))
+                fired = missing_now or prevented
+                exercised = fired or contradicted
+                verdict = "contradict" if contradicted else ("confirm" if fired else None)
+                fold(f, self.now, verdict, fired, exercised, files)
+                verdicts[f.id] = (verdict, fired, exercised)
 
         # ---- ArgRepair: labels the runner loads only in another shape ----
         runs = [o for o in by_intent.get("run_tests", []) if o.labels]
@@ -518,6 +582,7 @@ class EnvFactsDistiller:
 
         self.last_digest = {"iid": iid, "resolved": resolved, "injected": sorted(injected),
                             "verdicts": verdicts, "n_calls": digest["n_calls"]}
+        self.drop_forgotten()
         self.last_injected = set()
         self.now += 1
 
@@ -529,10 +594,10 @@ class EnvFactsDistiller:
         return os.path.join(d, repo_filename(repo) + ".json")
 
     def save(self, root):
-        with open(self._path(root, self.repo), "w", encoding="utf-8") as fh:
-            json.dump({"repo": self.repo, "now": self.now, "opt_tokens": 0.0,
-                       "vocab": self.vocab.name,
-                       "facts": {k: f.to_dict() for k, f in self.facts.items()}}, fh, indent=2)
+        write_json_atomic(self._path(root, self.repo), {
+            "repo": self.repo, "now": self.now, "opt_tokens": 0.0, "vocab": self.vocab.name,
+            "facts": {k: f.to_dict() for k, f in self.facts.items()},
+            "forgotten": self.forgotten})
 
     @classmethod
     def load(cls, repo, root, runner=None, model="agent", vocab=None, max_facts=None,
@@ -545,6 +610,8 @@ class EnvFactsDistiller:
             d = json.load(fh)
         self.now = d.get("now", 0)
         self.facts = {k: EnvFact.from_dict(v) for k, v in d.get("facts", {}).items()}
+        self.forgotten = dict(d.get("forgotten") or {})
+        self.drop_forgotten()
         return self
 
     # ---- telemetry ---------------------------------------------------------------

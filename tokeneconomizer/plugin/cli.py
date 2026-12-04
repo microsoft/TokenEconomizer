@@ -3,6 +3,10 @@
     te status                         what it has learned for this repository, and what it did
     te status --explain               explain the current settings and saved learning state
     te microskills                    the facts it injects, and the ones still forming
+    te microskills forget ID ...      stop injecting the facts with these ids (as listed by
+                                      `te microskills`); they are not learned again
+                                      under that id or from the same evidence
+    te microskills unforget ID ...    bring forgotten facts back, as they were
     te toolprune show                 the proposed deny list, and the evidence behind it
     te toolprune apply [ITEM ...]     write the proposal (or the named items) to the repository's
                                       settings: tools (Claude Code), capabilities (Codex) or
@@ -19,8 +23,15 @@
     te config unset KEY ...           back to the next source down (the global file, then default)
     te repomap [show | refresh]       the repository map (`repomap=on`): what is cached, or
                                       make it now
+    te history import [--dry-run]     fold this repository's sessions from before the plugin,
+                                      from the agent's own logs (no model calls,
+                                      no deny list written; only before any session is folded;
+                                      with `history_import=on`, the first session start runs
+                                      it by itself)
+    te history [import --status]      what that import did here
     te repos                          every repository with state here: how it was identified,
-                                      its agents and sessions, the checkouts seen
+                                      its agents and sessions, the checkouts seen, and the
+                                      tools left out of each one's settings
     te repos migrate                  send state recorded under earlier keys where it belongs
                                       now (runs by itself, once, after an upgrade)
     te repos merge KEY [INTO]         merge the state directory KEY into INTO (default: this
@@ -39,11 +50,13 @@ import argparse
 import glob
 import json
 import os
+import shlex
 import sys
 import time
 
 from .. import loopguard
-from . import accounting, denylist, fold, hosts, paths, repomap, repos, sidecall, toolcheck
+from . import (accounting, denylist, fold, history, hosts, paths, repomap, repos, sidecall,
+               toolcheck)
 from .config import canonical, unset_config, write_config
 from .context import LiveContext
 from .paths import state_root
@@ -206,19 +219,28 @@ def cmd_status(args):
     env_tracker = loopguard.load_envelope(ctx.store, cfg.loopguard_aggr,
                                           cfg.loopguard_thresholds)
     ledger = accounting.summarize(ctx.store.read_lines("ledger.jsonl"))
+    # Sessions imported from the agent's history are counted apart from the plugin's own.
+    inj_imported = int(inj.get("imported_sessions", 0) or 0)
+    unt_imported = int(unt.get("imported_sessions", 0) or 0)
     out.update({
         "microskills": {"profile": cfg.microskills,
                         "injected_lines": sum(1 for ln in (inj.get("rendered") or "").splitlines()
                                               if ln.startswith("- ")),
-                        "sessions_folded": inj.get("sessions", 0)},
-        "toolprune": {"mode": cfg.toolprune, "sessions": unt.get("sessions", 0),
-                      "prompts": unt.get("prompts", 0),
+                        "sessions_folded": int(inj.get("sessions", 0) or 0) - inj_imported,
+                        "imported_sessions": inj_imported},
+        "toolprune": {"mode": cfg.toolprune,
+                      "sessions": int(unt.get("sessions", 0) or 0) - unt_imported,
+                      "prompts": (int(unt.get("prompts", 0) or 0)
+                                  - int(unt.get("imported_prompts", 0) or 0)),
+                      "imported_sessions": unt_imported,
+                      "imported_prompts": int(unt.get("imported_prompts", 0) or 0),
                       "catalog_source": unt.get("catalog_source"),
                       "proposal": unt.get("proposal", []),
                       "applied": denylist.applied_for(ctx.store, ctx.repo.root,
                                                       ctx.host.name)},
         "loopguard": {"mode": cfg.loopguard, "envelope": env_tracker.envelope,
                       "ended_green_turns": len(env_tracker.resolved_turns)},
+        "history": history.summary(ctx),
         "ledger": ledger})
     if getattr(args, "explain", False):
         out["explanations"] = _status_explanations(ctx, inj, unt, env_tracker,
@@ -242,20 +264,33 @@ def cmd_status(args):
         print(f"  warning      {w}")
     if out["session_note"]:
         print(f"  note         {out['session_note']}")
-    print(f"  sessions     {ledger['sessions']} folded, "
+    def earlier(n):
+        return f" (+{n} from earlier history)" if n else ""
+    print(f"  sessions     {ledger['sessions']} folded{earlier(ledger['imported_sessions'])}, "
           f"{accounting.fmt_tokens(ledger['effective_tokens'])} effective tokens, plugin "
           f"overhead {accounting.fmt_tokens(ledger['overhead_tokens'])} "
           f"({ledger['overhead_frac']:.1%})")
+    if ledger["fallback_sessions"]:
+        print(f"  pricing      {ledger['fallback_sessions']} of {ledger['priced_sessions']} "
+              "priced sessions use the fallback curve (model not in the price table), so the "
+              "total is approximate")
+    hist = history.describe(out["history"], ctx.host.name)
+    if hist:
+        print(f"  history      {hist}")
     i = out["microskills"]
     print(f"  microskills  {i['injected_lines']} fact(s) injected at session start "
-          f"({i['sessions_folded']} sessions learned from)")
+          f"({i['sessions_folded']} sessions learned from"
+          + (f", +{i['imported_sessions']} from earlier history" if i["imported_sessions"]
+             else "") + ")")
     u = out["toolprune"]
     if not denylist.supports(ctx.host.name):
         print("  toolprune    not available on this host")
     else:
         src = u["catalog_source"] or "none yet"
-        print(f"  toolprune    {u['sessions']} sessions ({u['prompts']} prompts) observed, "
-              f"catalog: {src}; "
+        print(f"  toolprune    {u['sessions']} sessions ({u['prompts']} prompts) observed"
+              + (f" (+{u['imported_sessions']} from earlier history, {u['imported_prompts']} "
+                 f"prompts)" if u["imported_sessions"] else "")
+              + f", catalog: {src}; "
               f"proposed {denylist.unit(ctx.host.name, plural=True)}: "
               f"{', '.join(u['proposal']) or '-'}; applied: {', '.join(u['applied']) or '-'}")
     sp = out["loopguard"]
@@ -269,6 +304,12 @@ def cmd_status(args):
 
 
 def cmd_microskills(args):
+    if args.action in ("forget", "unforget"):
+        return _microskills_forget(args)
+    if args.ids:
+        print(f"`microskills {args.action}` takes no ids; did you mean `microskills forget "
+              f"{' '.join(args.ids)}`?")
+        return 2
     ctx = _ctx(args)
     inj = ctx.store.read("injection.json") or {}
     if ctx.config.microskills == "off":
@@ -286,6 +327,55 @@ def cmd_microskills(args):
         for k, v in sorted(rows):
             print(f"  {v.get('state', '?'):9s} fire={v.get('fire', '?'):>5s} "
                   f"{'INJECTED' if v.get('inject') else '        '} {k}")
+    from tokeneconomizer.microskills import forgotten_facts
+    gone = forgotten_facts(ctx.repo.label, os.path.join(ctx.store.base, "mechanisms"))
+    if gone:
+        print("\nforgotten (`microskills unforget ID` brings one back):")
+        for k, claim in sorted(gone.items()):
+            print(f"  {k}" + (f"  ({_short(claim)})" if claim else ""))
+    return 0
+
+
+def _short(text, n=80):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1] + "\u2026"
+
+
+def _microskills_forget(args):
+    from tokeneconomizer.microskills.lifecycle import NO_RECORD
+    undo = args.action == "unforget"
+    if not args.ids:
+        print(f"`microskills {args.action}` needs the id of at least one fact; "
+              f"`microskills` lists them")
+        return 2
+    ctx = _ctx(args)
+    refused = _refuse_unwritable(ctx.root)
+    if refused:
+        return refused
+    try:
+        done = fold.forget_microskills(ctx, args.ids, undo=undo)
+    except KeyError as e:
+        unknown = e.args[0] if e.args and isinstance(e.args[0], list) else list(e.args)
+        print(f"not changed: no learned fact here has the id {', '.join(unknown)} "
+              f"({ctx.host.name}, {ctx.repo.label}); `microskills` lists the ids")
+        return 1
+    except fold.Busy as e:
+        print(f"not changed: {e}; try again in a moment")
+        return 1
+    for fid, changed, claim in done:
+        if changed == NO_RECORD:
+            print(f"no longer forgotten, but nothing to bring back: {fid} had no saved record; "
+                  f"a later fold may learn it again")
+            continue
+        what = (("brought back" if changed else "not forgotten, nothing to bring back") if undo
+                else ("forgotten" if changed else "already forgotten"))
+        print(f"{what}: {fid}" + (f"  ({_short(claim)})" if claim else ""))
+    if any(changed for _, changed, _ in done):
+        print("from the next session, " + (
+            "these facts are kept and injected under the same rules as any other fact" if undo
+            else "these facts are not injected, and are not learned again under the same id "
+                 "or from the same evidence "
+                 "(`microskills unforget ID` undoes this)"))
     return 0
 
 
@@ -298,6 +388,13 @@ def _toolprune_show(ctx, unt):
           f"{denylist.settings_path(ctx.repo.root, host)}): "
           f"{', '.join(denylist.applied_for(ctx.store, ctx.repo.root, host)) or '-'}")
     print(f"proposed: {', '.join(_proposal(ctx, unt)) or '-'}")
+    if unt.get("imported_sessions"):
+        print(f"of which {unt['imported_sessions']} from before the plugin "
+              f"({unt.get('imported_prompts', 0)} prompts), read from the agent's history")
+    waiting = [t for t in unt.get("needs_apply") or [] if t in _proposal(ctx, unt)]
+    if waiting and ctx.config.toolprune == "auto":
+        print(f"waiting for `toolprune apply`: {', '.join(waiting)} (the evidence for them "
+              f"includes sessions from before the plugin, so `auto` does not write them)")
     pending = [t for t in (unt.get("auto_pending") or {}).get("items") or []
                if t in _proposal(ctx, unt)]
     if pending and ctx.config.toolprune == "auto":
@@ -387,7 +484,7 @@ def _proposal(ctx, unt):
     repository share its evidence, and one of them may have applied the list before another."""
     mine = set(denylist.applied_for(ctx.store, ctx.repo.root, ctx.host.name))
     mine |= set(denylist.kept_for(ctx.store, ctx.repo.root, ctx.host.name))
-    return [t for t in unt.get("proposal", []) if t not in mine]
+    return fold.unprotected(ctx, [t for t in unt.get("proposal", []) if t not in mine])
 
 
 def cmd_toolprune(args):
@@ -546,6 +643,13 @@ def _config_view(cfg):
             "loopguard_nudges": d.pop("loopguard_nudges"),
             "thresholds": loopguard.base_thresholds(cfg.loopguard_aggr, pinned),
             "pinned": sorted(pinned)},
+        "history": {"state": "on" if cfg.history_import else "off",
+                    "history_import": d.pop("history_import"),
+                    "history_max_sessions": d.pop("history_max_sessions"),
+                    "history_days": d.pop("history_days"),
+                    "history_dirs": d.pop("history_dirs")},
+        "droid": {"state": "on" if cfg.droid_sidecall else "off",
+                  "droid_sidecall": d.pop("droid_sidecall")},
         "other": d,
         "warnings": cfg.warnings,
     }
@@ -586,7 +690,7 @@ def cmd_config(args):
     print(f"{path}: {json.dumps(cur, sort_keys=True)}")
     print("applies from the next hook call; a new fact-size cap applies once the next session "
           "has been folded")
-    if {canonical(k) for k in updates} & {"microskills", "loopguard"} and sidecall.resume(
+    if {canonical(k) for k in updates} & {"microskills", "loopguard", "droid_sidecall"} and sidecall.resume(
             ctx.host.name, ctx.root):
         print(f"the plugin's model calls through `{sidecall.call_name(ctx.host.name)}` will be "
               f"tried again")
@@ -609,6 +713,58 @@ def cmd_fold(args):
         rec = fold.fold_session(ctx, sid)
         if rec is not None and args.verbose:
             print(json.dumps(rec, default=str))
+    return 0
+
+
+def _print_history(ctx, doc):
+    if not doc:
+        print(f"no import of earlier sessions recorded for {ctx.repo.label}"
+              + ("" if ctx.config.history_import else " (history_import is off)"))
+        return
+    print(f"{ctx.repo.label}: {history.describe(doc, ctx.host.name) or doc.get('state')}")
+    skipped = doc.get("skipped") if isinstance(doc.get("skipped"), dict) else {}
+    if doc.get("over_limit"):
+        skipped = dict(skipped, older_than_the_newest=doc["over_limit"])
+    if skipped:
+        print("left out: " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))
+
+
+def cmd_history(args):
+    """`te history [import]`: a repository's sessions from before the plugin."""
+    ctx = _ctx(args)
+    if args.action == "status" or args.status:
+        _print_history(ctx, history.summary(ctx))
+        return 0
+    if not ctx.host.keeps_history:
+        print(f"{ctx.host.name}: no session history the plugin reads")
+        return 1
+    if args.dry_run:
+        p = history.plan(ctx)
+        print(f"{len(p['sessions'])} earlier session(s) of {ctx.repo.label} would be read"
+              + (f", oldest {_when(p['sessions'][0]['started'])}, newest "
+                 f"{_when(p['sessions'][-1]['started'])}" if p["sessions"] else ""))
+        skipped = dict(p["skipped"], **({"older_than_the_newest": p["over_limit"]}
+                                        if p["over_limit"] else {}))
+        if skipped:
+            print("left out: " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))
+        why = history._refusal(ctx, False)
+        if why:
+            print(f"not importable now: {why}")
+        return 0
+    if _refuse_unwritable(ctx.store.base):
+        return 1
+    res = history.run(ctx, auto=args.auto, log=lambda line: print(line, flush=True))
+    if args.auto:
+        return 0
+    if res["state"] in ("refused", "skipped", "busy", "error"):
+        # "error" is a fatal error inside the import: `run` recorded the reason
+        # and left no `imported` count, so it is reported like the other
+        # failure states rather than read as one.
+        print(f"not imported: {res['reason']}")
+        return 1
+    print(f"imported {res['imported']} earlier session(s) of {ctx.repo.label}"
+          + (f"; stopped at its time budget with {res['left']} to go (`te history import` "
+             f"resumes)" if res["state"] == "partial" else ""))
     return 0
 
 
@@ -653,6 +809,13 @@ def cmd_repos(args):
         if not args.keys or len(args.keys) > 2:
             print("usage: te repos merge KEY [INTO] (keys as `te repos` lists them)")
             return 2
+        # A key names one directory in `repos/`: `.`, `""` or a path would name `repos/`
+        # itself, or somewhere else, and the merge would set all of it aside.
+        bad = [k for k in args.keys if k in ("", ".", "..") or os.path.basename(k) != k
+               or "/" in k or "\\" in k]
+        if bad:
+            print(f"not a state directory key: {bad[0]!r} (keys as `te repos` lists them)")
+            return 2
         src = args.keys[0]
         if not os.path.isdir(os.path.join(repos.repos_dir(root), src)):
             print(f"no state directory {src!r} in {repos.repos_dir(root)}")
@@ -687,15 +850,24 @@ def cmd_repos(args):
                                                   else ""))
         print("  identified   " + (repos.how_words(row["how"], row["remote"]) if row["how"]
                                    else "recorded by an earlier version"))
-        print("  sessions     " + (", ".join(f"{h} {n}" for h, n in row["agents"].items())
-                                   or "none") + f"; last {_when(row['last'])}")
+        imported = row.get("imported") or {}
+        print("  sessions     " + (", ".join(
+            f"{h} {n}" + (f" (+{imported[h]} from earlier history)" if imported.get(h) else "")
+            for h, n in row["agents"].items()) or "none") + f"; last {_when(row['last'])}")
         if row["checkouts"]:
             print("  checkouts    " + ", ".join(row["checkouts"]))
         elif row["cwds"]:
             print("  ran in       " + ", ".join(row["cwds"][:3])
                   + (f" (+{len(row['cwds']) - 3})" if len(row["cwds"]) > 3 else ""))
+        for h, by_path in sorted(row["pruned"].items()):
+            for path, n in by_path.items():
+                print(f"  left out     {h} {n} {denylist.unit(h, plural=n != 1)}"
+                      + (f" in {path}" if path else ""))
         for n in row["notes"]:
             print(f"  note         {n}")
+    if any(row["pruned"] for row in rows):
+        print("\n`te toolprune show` in a checkout lists what was left out there, and "
+              "`te toolprune restore` gives it back")
     if merged:
         print(f"\n{merged} earlier state director{'y' if merged == 1 else 'ies'} merged into "
               f"the above, kept under {os.path.join(root, 'merged')}")
@@ -725,22 +897,28 @@ def cmd_doctor(args):
         ok = False
     import shutil as _sh
     # Only the agents installed here: a Codex-only machine has no Claude Code catalog to probe.
-    agents = [h for h in ("claude", "codex", "copilot", "opencode", "pi")
-              if _sh.which(sidecall.claude_cli() if h == "claude" else h)]
-    print(f"agents      "
-          f"{', '.join(agents) or 'none of claude, codex, copilot, opencode, pi on PATH'}")
+    agents = [h for h in ("antigravity", "claude", "codex", "copilot", "droid", "grok", "hermes",
+                          "opencode", "pi")
+              if _sh.which(sidecall.claude_cli() if h == "claude" else
+                           sidecall.hermes_cli() if h == "hermes" else
+                           "agy" if h == "antigravity" else h)]
+    print("agents      " + (', '.join(agents) or 'none of antigravity (agy), claude, codex, '
+                             'copilot, droid, grok, hermes, opencode, pi on PATH'))
+    ctx = _ctx(args)          # the per-agent lines below read the settings in effect
     for h in agents:
         pause = sidecall.paused(h, root)
         if pause:
             print(f"{h:11s} model calls paused since "
                   f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(pause['at']))}: "
-                  f"`{sidecall.call_name(h)}` said it is not signed in; "
+                  f"`{sidecall.call_name(h)}` said it is not signed in"
+                  + (" (or its model's provider comes from an extension the calls do not load: "
+                     "`pi_extensions`, `pi_cli`)" if h == "pi" else "") + "; "
                   f"`config set microskills=on` (or `loopguard=on`) tries again")
     if "claude" in agents:
         cat = os.path.join(root, "hosts", "claude", "catalog.json")
         print(f"claude      catalog {'present' if os.path.exists(cat) else 'not probed'}")
     if "codex" in agents:
-        trusted = denylist.codex_project_trusted(args.cwd)
+        trusted = denylist.codex_project_trusted(ctx.repo.root)
         if trusted is not None:
             print(f"codex       this project is {'trusted' if trusted else 'NOT trusted'} "
                   f"(an untrusted project's .codex/config.toml is ignored)")
@@ -762,6 +940,21 @@ def cmd_doctor(args):
         if ctrust is not None:
             print(f"copilot     this folder is {'trusted' if ctrust else 'NOT trusted'} (an "
                   f"untrusted folder's .github/copilot settings are ignored)")
+    if "droid" in agents:
+        sessions = os.environ.get("DROID_SESSIONS_DIR") or os.path.join(
+            os.path.expanduser("~"), ".factory", "sessions")
+        if getattr(ctx.config, "droid_sidecall", False):
+            side = "on (the `droid_sidecall` setting)"
+        elif sidecall.droid_enabled():
+            side = "on (TE_DROID_SIDECALL=1)"
+        else:
+            side = ("off (set `droid_sidecall=on` or TE_DROID_SIDECALL=1 to try them)")
+        print(f"droid       sessions {sessions}; side calls {side}; tool pruning is not "
+              f"available in the TUI")
+    if "hermes" in agents:
+        link = os.path.join(sidecall.hermes_home(), "plugins", "tokeneconomizer")
+        print(f"hermes      plugin {'linked at ' + link if os.path.exists(link) else 'not in ' + link}"
+              f" (it also needs `hermes plugins enable tokeneconomizer`)")
     if "pi" in agents:
         settings = os.path.join(os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(
             os.path.expanduser("~"), ".pi", "agent"), "settings.json")
@@ -771,7 +964,6 @@ def cmd_doctor(args):
             pkgs = []
         mine = [p for p in pkgs if "tokeneconomizer" in json.dumps(p).lower()]
         print(f"pi          package {'installed: ' + str(mine[0]) if mine else 'not in ' + settings}")
-    ctx = _ctx(args)
     print(f"repository  {ctx.repo.root}: {repos.describe(ctx.repo)}; state {ctx.repo.key}")
     home_git = os.path.join(paths.home_dir(), ".git")
     for path in repos.ignored_git_entries(args.cwd):
@@ -821,7 +1013,12 @@ def build_parser():
     p.add_argument("--explain", action="store_true",
                    help="briefly explain current settings and saved state (no model calls)")
     p.set_defaults(fn=cmd_status)
-    add("microskills", "facts").set_defaults(fn=cmd_microskills)
+    p = add("microskills", "facts")
+    p.add_argument("action", nargs="?", default="show", choices=("show", "forget", "unforget"),
+                   help="show the facts (default); forget: stop injecting them and never learn "
+                        "them again; unforget: bring forgotten facts back")
+    p.add_argument("ids", nargs="*", metavar="ID", help="fact ids, as `te microskills` lists them")
+    p.set_defaults(fn=cmd_microskills)
     p = add("toolprune", "untool")
     p.add_argument("action", nargs="?", default="show",
                    choices=("show", "apply", "restore", "refresh-catalog", "measure",
@@ -848,6 +1045,13 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.add_argument("--quiet", action="store_true")
     p.set_defaults(fn=cmd_repos)
+    p = add("history")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "import"))
+    p.add_argument("--dry-run", action="store_true",
+                   help="say what would be imported, change nothing")
+    p.add_argument("--status", action="store_true", help="what the import did here")
+    p.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(fn=cmd_history)
     p = add("repomap")
     p.add_argument("action", nargs="?", default="show", choices=("show", "refresh"))
     p.set_defaults(fn=cmd_repomap)
@@ -876,7 +1080,35 @@ def _recent_host(cwd):
     return max(seen, key=seen.get) if seen else None
 
 
+def _split_argline(line):
+    """Split on whitespace and quotes as a POSIX shell would, but keep a backslash as typed:
+    on Windows `C:\\Python312\\python.exe` is a path, not two escapes. An unclosed quote
+    raises ValueError."""
+    lex = shlex.shlex(line, posix=True)
+    lex.whitespace_split = True
+    lex.escape = ""
+    lex.commenters = ""
+    return list(lex)
+
+
+def _expand_argline(argv):
+    """`--argline TEXT` stands for TEXT split by `_split_argline`: a host's slash command
+    (Pi's `/te ...`) hands over the line as typed, and a fact id may hold spaces and quotes."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    for i, a in enumerate(argv):
+        if a == "--argline" and i + 1 < len(argv):
+            return argv[:i] + _split_argline(argv[i + 1]) + argv[i + 2:]
+        if a.startswith("--argline="):
+            return argv[:i] + _split_argline(a.split("=", 1)[1]) + argv[i + 1:]
+    return argv
+
+
 def main(argv=None):
+    try:
+        argv = _expand_argline(argv)
+    except ValueError as e:
+        print(f"te: could not read the arguments: {e}")
+        return 2
     args = build_parser().parse_args(argv)
     if args.host is None:
         args.host = hosts.default_host(recent=_recent_host(args.cwd))

@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -155,3 +156,43 @@ def test_the_catalog_probe_starts_claude_where_claude_cli_finds_it(monkeypatch, 
     monkeypatch.setattr(toolcheck, "claude_flags", lambda cli=None: [])
     _, tools = toolcheck.refresh_catalog(str(tmp_path / "state"))
     assert tools == ["Bash"]
+
+
+def _fake_probe(monkeypatch, script):
+    """Run `script` in place of `claude -p`, through the real Popen and its pipes. Only the probe
+    is swapped: `toolcheck.subprocess` is the shared module, and on Windows `_kill_tree` starts
+    `taskkill` through the same `Popen`."""
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(toolcheck, "claude_flags", lambda cli=None: [])
+    monkeypatch.setattr(toolcheck.subprocess, "Popen", lambda cmd, **kw: real_popen(
+        [sys.executable, "-c", script] if cmd[0] == "claude" else cmd, **kw))
+
+
+def test_the_init_probe_gives_up_on_a_cli_that_prints_nothing(monkeypatch):
+    """The deadline has to hold when no line arrives: a probe that hung blocked it for good."""
+    _fake_probe(monkeypatch, "import time; time.sleep(5)")
+    started = time.monotonic()
+    assert toolcheck._init_tools([], cli="claude", timeout=1) == (None, None)
+    assert time.monotonic() - started < 4
+
+
+def test_the_init_probe_returns_the_tools_when_the_init_event_arrives(monkeypatch):
+    init = {"type": "system", "subtype": "init", "tools": ["Bash", "Read"],
+            "claude_code_version": "2.1"}
+    _fake_probe(monkeypatch, f"import time; print({json.dumps(init)!r}, flush=True); time.sleep(5)")
+    started = time.monotonic()
+    assert toolcheck._init_tools([], cli="claude", timeout=30) == (["Bash", "Read"], "2.1")
+    assert time.monotonic() - started < 4
+
+
+def test_the_init_probe_skips_json_lines_that_are_not_objects(monkeypatch):
+    """A line the CLI prints that parses but is not an object (null, a bare string, a number,
+    an array) is skipped, not a crash that loses the whole probe (issue #182)."""
+    init = {"type": "system", "subtype": "init", "tools": ["Bash"], "claude_code_version": "2.1"}
+    script = ("import json, time\n"
+              "for junk in (None, [1, 2], 'text', 42):\n"
+              "    print(json.dumps(junk), flush=True)\n"
+              f"print({json.dumps(init)!r}, flush=True)\n"
+              "time.sleep(5)")
+    _fake_probe(monkeypatch, script)
+    assert toolcheck._init_tools([], cli="claude", timeout=30) == (["Bash"], "2.1")

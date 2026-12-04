@@ -12,6 +12,7 @@ A compressed rollout (`.jsonl.zst`) cannot be read with the standard library; it
 unreadable rather than half-read.
 """
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -46,7 +47,7 @@ def codex_exec_calls(lines):
             ev = json.loads(line)
         except Exception:
             continue
-        if ev.get("type") != "item.completed":
+        if not isinstance(ev, dict) or ev.get("type") != "item.completed":
             continue
         item = ev.get("item") or {}
         kind = item.get("type")
@@ -99,8 +100,55 @@ _ROLLOUT_ITEM_TYPES = {
 
 def _command_text(command):
     if isinstance(command, list):
+        script = _powershell_script(command)
+        if script is not None:
+            # Preserve the script verbatim; POSIX shell quoting hides it from envfacts.
+            return script
         return shlex.join(str(c) for c in command)
     return str(command or "")
+
+
+def _powershell_switch(arg, name, shortest):
+    """Is `arg` PowerShell's `-<name>` switch? PowerShell takes any prefix of the name down to
+    its shortest form (`-nop`, `-NoProf`, `-c`, `-Comm`), case-insensitively, after `-`, `--`
+    or `/` (CommandLineParameterParser.MatchSwitch)."""
+    key = arg.lower()
+    if key.startswith("--"):
+        key = key[2:]
+    elif key[:1] in ("-", "/"):
+        key = key[1:]
+    else:
+        return False
+    return len(key) >= len(shortest) and name.startswith(key)
+
+
+def _powershell_script(command):
+    """The inline script of `pwsh`/`powershell [startup switches] -Command <script>`, else None.
+
+    Only -NoLogo, -NoProfile, -NonInteractive and -ExecutionPolicy <policy> may come first: any
+    other switch can start another mode (-File, -EncodedCommand), and that argv is left as it
+    is. As PowerShell does, the words after -Command are joined with spaces, and `-Command -`
+    (read the script from stdin) has no inline script."""
+    if not command or ntpath.basename(str(command[0])).lower() not in {
+            "pwsh", "pwsh.exe", "powershell", "powershell.exe"}:
+        return None
+    args = [str(a) for a in command[1:]]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if _powershell_switch(arg, "command", "c"):
+            rest = args[i + 1:]
+            return " ".join(rest) if rest and rest[0] != "-" else None
+        if any(_powershell_switch(arg, name, shortest) for name, shortest in (
+                ("nologo", "nol"), ("noprofile", "nop"), ("noninteractive", "noni"))):
+            i += 1
+        elif (_powershell_switch(arg, "executionpolicy", "ex")
+              or _powershell_switch(arg, "ep", "ep")) and (
+                i + 1 < len(args) and args[i + 1][:1] not in ("-", "/", "")):
+            i += 2
+        else:
+            return None
+    return None
 
 
 def rollout_item_to_exec(item):
@@ -148,6 +196,8 @@ def codex_rollout_to_exec(rollout_path, out_path):
                 ev = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(ev, dict):
+                continue
             payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
             if ev.get("type") == "session_meta" and thread is None:
                 thread = payload.get("id") or payload.get("session_id")
@@ -183,6 +233,8 @@ def codex_capability_trace(rollout_path, out_path):
             try:
                 ev = json.loads(line)
             except ValueError:
+                continue
+            if not isinstance(ev, dict):
                 continue
             p = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
             if ev.get("type") != "response_item" or p.get("type") not in (
@@ -226,6 +278,8 @@ def codex_session_meta(rollout_path):
             ev = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(ev, dict):
+            continue
         p = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
         if ev.get("type") == "session_meta":
             meta.setdefault("cwd", p.get("cwd"))
@@ -238,8 +292,10 @@ def codex_session_meta(rollout_path):
 def codex_session_usage(rollout_path):
     """Token breakdown of a Codex session from its last cumulative `token_count`.
 
-    Converted as `te_harness.codex.row_usage` converts the exec stream: fresh input is the grand
-    input total less both cache fields, and reasoning tokens are added to output."""
+    Fresh input is the grand input total less both cache fields. Codex's `output_tokens` already
+    holds the reasoning tokens (its `total_tokens` is input plus output, and its own "tokens used"
+    adds nothing for reasoning), so output is taken as reported; `reasoning_output_tokens` is kept
+    as information only."""
     total = None
     requests = 0
     for line in _lines(rollout_path):
@@ -249,13 +305,18 @@ def codex_session_usage(rollout_path):
             ev = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(ev, dict):
+            continue
         p = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
         if p.get("type") != "token_count":
             continue
         info = p.get("info") or {}
         if info.get("total_token_usage"):
+            # Codex re-sends the totals it has when nothing new was used (a rate-limit snapshot,
+            # the estimate after compaction); a model call always adds to them.
+            if info["total_token_usage"] != total:
+                requests += 1
             total = info["total_token_usage"]
-            requests += 1
     meta = codex_session_meta(rollout_path)
     if not total:
         return {"input_tokens": None, "cache_read_input_tokens": None,
@@ -268,6 +329,6 @@ def codex_session_usage(rollout_path):
     return {"input_tokens": max(0, inp - cached - cw),
             "cache_read_input_tokens": cached,
             "cache_creation_input_tokens": cw,
-            "output_tokens": int(total.get("output_tokens") or 0) + reasoning,
+            "output_tokens": int(total.get("output_tokens") or 0),
             "reasoning_output_tokens": reasoning,
             "requests": requests, "model": meta.get("model")}
