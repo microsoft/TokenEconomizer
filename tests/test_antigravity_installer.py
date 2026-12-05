@@ -65,3 +65,21 @@ def test_install_refuses_to_replace_another_plugin(tmp_path):
         installer._replace_plugin(source, target)
 
     assert (target / "marker.txt").read_text(encoding="utf-8") == "new"
+
+
+def test_antigravity_bundle_includes_native_plugin_components(tmp_path):
+    plugin = installer._build_bundle(tmp_path / "bundle")
+    manifest = json.loads(
+        (plugin / ".antigravity-plugin" / "plugin.json").read_text(encoding="utf-8")
+    )
+
+    assert len(manifest["suggestedPrompts"]) <= 3
+    assert (plugin / manifest["logo"]).is_file()
+    assert (plugin / "hooks.json").is_file()
+    assert (plugin / "agents" / "token-economizer-guide.md").is_file()
+    assert (plugin / "rules" / "token-economizer.md").is_file()
+    assert manifest["skills"] == "./antigravity-skills"
+    for skill in ("te-status", "te-microskills", "te-config"):
+        skill_file = plugin / "antigravity-skills" / skill / "SKILL.md"
+        assert skill_file.is_file()
+        assert f"name: {skill}" in skill_file.read_text(encoding="utf-8")

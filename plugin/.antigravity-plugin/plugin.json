@@ -3,11 +3,19 @@
   "name": "tokeneconomizer",
   "displayName": "TokenEconomizer",
   "version": "0.1.0",
-  "description": "Learn repository facts and redirect coding-agent turns that appear stuck.",
+  "description": "Inspect repository context, manage learned facts, and review TokenEconomizer settings.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Show TokenEconomizer status and settings for this repository.",
+    "List the repository facts TokenEconomizer has recorded.",
+    "Explain which TokenEconomizer features are available in Antigravity."
+  ],
+  "skills": "./antigravity-skills",
   "author": {
     "name": "TokenEconomizer authors"
   },
   "homepage": "https://tokeneconomizer.github.io",
   "repository": "https://github.com/microsoft/TokenEconomizer",
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": ["repository-context", "micro-skills", "coding-agent"]
 }

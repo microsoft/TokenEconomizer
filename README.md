@@ -229,9 +229,10 @@ Windows PowerShell: `irm https://raw.githubusercontent.com/microsoft/TokenEconom
 
 No `agy` CLI is required. The installer places the plugin in Antigravity's global plugin
 directory; enable TokenEconomizer under **Customizations > Installed**, then start a new
-conversation. The IDE documents plugin-level lifecycle hooks, but this adapter has only been
-tested against the Antigravity CLI; transcript parsing and hook output in the IDE still need live
-verification. See [IDE setup and limitations](plugin/README.md#antigravity-ide).
+conversation. The plugin includes Antigravity skills, a guide agent, a contextual rule, starter
+prompts, and lifecycle hooks. The adapter has only been tested against the Antigravity CLI;
+transcript parsing and hook output in the IDE still need live verification. See
+[IDE setup and limitations](plugin/README.md#antigravity-ide).
 
 **Antigravity CLI** (`agy`; experimental; micro-skills' LLM-free facts only)
 
@@ -329,9 +330,9 @@ have not been tested yet.
   macOS, and Linux. It was written against agy's hook contract and transcript format, which are not a
   public interface, and only micro-skills' LLM-free facts are supported: the plugin makes no model call
   through `agy`. See [its limits](plugin/README.md#antigravity-cli).
-- **Antigravity IDE** can load the same native plugin hook layout, but this adapter has not been
-  run in the IDE. Its transcript format and hook injection behavior are therefore unverified.
-  Treat the integration as experimental until tested there; see
+- **Antigravity IDE** loads the native plugin's skills, agent, rule, prompts, and hook layout, but
+  this adapter has not been run in the IDE. Its transcript format and hook injection behavior are
+  therefore unverified. Treat the runtime integration as experimental until tested there; see
   [IDE setup and limitations](plugin/README.md#antigravity-ide).
 - **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
   model and one free real model, on the classic CLI and one-shot runs only. Micro-skills and a

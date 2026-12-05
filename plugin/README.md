@@ -634,12 +634,18 @@ log a warning for the empty section of a session with no facts.
 
 ## Antigravity IDE
 
-Experimental: this uses Antigravity's native plugin hooks. The IDE's
+This package uses Antigravity's native plugin components: lifecycle hooks,
+three task skills (`/te-status`, `/te-microskills`, and `/te-config`), a
+TokenEconomizer guide agent, a context-specific rule, and starter prompts.
+The skills are registered through the Antigravity manifest's additional
+`antigravity-skills/` directory so they do not appear as duplicate skills in
+other agents' plugins. They are also available for automatic invocation when
+relevant. It does not add a custom graphical panel. The IDE's
 [plugin](https://antigravity.google/docs/plugins) and
 [hook](https://antigravity.google/docs/hooks) documentation describes plugin-level hooks and
 supports `SessionStart`, `PreInvocation` and `Stop`, which are the events this plugin registers.
-The host adapter and transcript reader, however, have only been exercised against the Antigravity
-CLI, not the IDE.
+The hook adapter and transcript reader, however, have only been exercised against
+the Antigravity CLI, not the IDE; treat their IDE behavior as experimental.
 
 **1. Install automatically (no `agy` CLI needed).** The installer builds a self-contained
 plugin and places it in Antigravity's global plugin directory. Antigravity discovers plugins in
@@ -671,9 +677,9 @@ conversation.
 Micro-skills is off by default; opt into its LLM-free facts with
 `~/.tokeneconomizer/bin/te --host antigravity config set microskills=envfacts`.
 
-**Known limitations.** This does not add IDE UI or commands; the existing terminal CLI is still
-used for commands. Tool pruning and model-backed side calls are unavailable for the Antigravity
-host. The IDE's real transcript format and the plugin's hook behavior have not been verified, so
+**Known limitations.** The skills provide chat workflows, but configuration and diagnostics use
+the bundled terminal CLI. Tool pruning and model-backed side calls are unavailable for the
+Antigravity host. The IDE's real transcript format and hook behavior have not been verified, so
 micro-skills injection and session learning may not work until tested against an IDE session.
 Use the [CLI setup](#antigravity-cli) for the integration that has been exercised.
 
