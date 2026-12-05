@@ -70,7 +70,7 @@ mechanisms:
 
 TokenEconomizer is a plugin for **Claude Code**, **Codex**, the **GitHub Copilot CLI** and **Pi**,
 with experimental support for **opencode**, **Cursor Agent**, **Grok Build**, **Hermes Agent**,
-the **Antigravity CLI** and **Factory Droid**. Each italic
+the **Antigravity IDE and CLI** and **Factory Droid**. Each italic
 letter above is a setting, shown with its default ([Settings](#settings)), and each mechanism can be turned on or
 off. The plugin announces each action in one line, and if any part of it fails, your session
 carries on as if it were not installed. Its model calls (the fact proposer, and the judge with the
@@ -221,6 +221,19 @@ Confirm `tokeneconomizer` is enabled in `grok plugin list`, start `grok`, and ch
 The learned facts arrive with the session's first tool call, not at its start
 ([its limits](plugin/README.md#grok-build)).
 
+**Antigravity IDE** (experimental; native plugin hooks; IDE runtime not yet verified)
+
+macOS/Linux: `curl -fsSL https://raw.githubusercontent.com/microsoft/TokenEconomizer/main/install.sh | sh`
+
+Windows PowerShell: `irm https://raw.githubusercontent.com/microsoft/TokenEconomizer/main/install.ps1 | iex`
+
+No `agy` CLI is required. The installer places the plugin in Antigravity's global plugin
+directory; enable TokenEconomizer under **Customizations > Installed**, then start a new
+conversation. The plugin includes Antigravity skills, a guide agent, a contextual rule, starter
+prompts, and lifecycle hooks. The adapter has only been tested against the Antigravity CLI;
+transcript parsing and hook output in the IDE still need live verification. See
+[IDE setup and limitations](plugin/README.md#antigravity-ide).
+
 **Antigravity CLI** (`agy`; experimental; micro-skills' LLM-free facts only)
 
 ```sh
@@ -317,6 +330,10 @@ have not been tested yet.
   macOS, and Linux. It was written against agy's hook contract and transcript format, which are not a
   public interface, and only micro-skills' LLM-free facts are supported: the plugin makes no model call
   through `agy`. See [its limits](plugin/README.md#antigravity-cli).
+- **Antigravity IDE** loads the native plugin's skills, agent, rule, prompts, and hook layout, but
+  this adapter has not been run in the IDE. Its transcript format and hook injection behavior are
+  therefore unverified. Treat the runtime integration as experimental until tested there; see
+  [IDE setup and limitations](plugin/README.md#antigravity-ide).
 - **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
   model and one free real model, on the classic CLI and one-shot runs only. Micro-skills and a
   redirect reaching a real model are verified there; the still-stuck notice reaching a person is

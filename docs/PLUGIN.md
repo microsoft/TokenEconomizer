@@ -1,7 +1,8 @@
 # The plugin: design and verified agent behaviour
 
 How the plugin runs the three mechanisms inside your own Claude Code, Codex, Copilot CLI, Pi,
-opencode, Cursor, Grok Build, Hermes Agent, Antigravity CLI and Factory Droid sessions, through the hooks (on Pi, the extension events) each agent
+opencode, Cursor, Grok Build, Hermes Agent, Antigravity IDE/CLI and Factory Droid sessions,
+through the hooks (on Pi, the extension events) each agent
 exposes: what it does at each hook, what differs from the experiments and why, the agent
 behaviour each choice rests on, where its state lives, and its known limitations. The code is `tokeneconomizer/plugin/` (what
 the hooks run) and `plugin/` (the packaging for each agent). To install and use it, see
@@ -882,6 +883,9 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   every result of the previous model call is already written (`trace/antigravity.py`). The reader
   also takes `write_file` and `edit_file` (with `Path`), the names reported from Antigravity
   Desktop's transcripts, as Write and Edit; the plugin has not been run with Antigravity Desktop.
+  Antigravity's IDE documentation lists plugin-level lifecycle hooks and the same events, but
+  this adapter has not been exercised there; its transcript format and runtime behavior remain
+  unverified.
   There is no
   prompt event and no `SessionEnd`: a prompt is the `PreInvocation` with `invocationNum` 0, and a
   conversation is folded by the next session start in its repository once its transcript has been
