@@ -1,10 +1,13 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "tokeneconomizer",
+  "displayName": "TokenEconomizer",
   "version": "0.1.0",
   "description": "Learn repository facts and redirect coding-agent turns that appear stuck.",
   "author": {
     "name": "TokenEconomizer authors"
   },
+  "homepage": "https://tokeneconomizer.github.io",
   "repository": "https://github.com/microsoft/TokenEconomizer",
   "license": "MIT"
 }

@@ -2,14 +2,15 @@
 
 How to install and use TokenEconomizer in Claude Code, Codex, the GitHub Copilot CLI, Pi, Cursor
 (experimental), Grok Build (experimental), opencode (experimental), Hermes Agent (experimental),
-the Antigravity CLI (experimental) and Factory Droid (experimental). What the plugin does and
+the Antigravity IDE and CLI (experimental) and Factory Droid (experimental). What the plugin does and
 why is in the [main README](../README.md); its design and the verified behaviour of each agent are
 in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
 
 - [Before you start](#before-you-start)
 - Install and use it on [Claude Code](#claude-code) · [Codex](#codex) ·
   [Copilot CLI](#copilot-cli) · [Pi](#pi) · [Cursor](#cursor) · [Grok Build](#grok-build) · [opencode](#opencode) ·
-  [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid)
+  [Hermes Agent](#hermes-agent) · [Antigravity IDE](#antigravity-ide) ·
+  [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid)
 - [What to expect](#what-to-expect) · [Commands](#commands) · [Settings](#settings)
 - [Repository map](#repository-map) · [Using with rtk](#using-with-rtk) ·
   [Model calls and API keys](#model-calls-and-api-keys) · [Troubleshooting](#troubleshooting)
@@ -630,6 +631,51 @@ log a warning for the empty section of a session with no facts.
 **Uninstall.** `hermes plugins disable tokeneconomizer`, `rm ~/.hermes/plugins/tokeneconomizer`,
 `hermes gateway restart`. Optional: `rm -rf ~/.tokeneconomizer`.
 
+
+## Antigravity IDE
+
+Experimental: this uses Antigravity's native plugin hooks. The IDE's
+[plugin](https://antigravity.google/docs/plugins) and
+[hook](https://antigravity.google/docs/hooks) documentation describes plugin-level hooks and
+supports `SessionStart`, `PreInvocation` and `Stop`, which are the events this plugin registers.
+The host adapter and transcript reader, however, have only been exercised against the Antigravity
+CLI, not the IDE.
+
+**1. Install automatically (no `agy` CLI needed).** The installer builds a self-contained
+plugin and places it in Antigravity's global plugin directory. Antigravity discovers plugins in
+`~/.gemini/config/plugins/`.
+
+macOS / Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/microsoft/TokenEconomizer/main/install.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/microsoft/TokenEconomizer/main/install.ps1 | iex
+```
+
+To install only for one workspace, clone the repository and run `./install.sh --project
+/path/to/repository` (PowerShell: `.\install.ps1 -Project C:\path\to\repository`). To install
+from an existing clone, run `./install.sh` or `python scripts/install_antigravity.py`.
+
+**2. Enable it.** If `agy` is installed, the installer validates and enables the plugin. Otherwise,
+open **Antigravity > Customizations > Installed**, enable TokenEconomizer, then start a new
+conversation.
+
+**3. Check it.** From a terminal in the workspace, run
+`~/.tokeneconomizer/bin/te --host antigravity status`. On Windows, use the bundled
+`scripts\te.cmd --host antigravity status` launcher from the installed plugin folder.
+Micro-skills is off by default; opt into its LLM-free facts with
+`~/.tokeneconomizer/bin/te --host antigravity config set microskills=envfacts`.
+
+**Known limitations.** This does not add IDE UI or commands; the existing terminal CLI is still
+used for commands. Tool pruning and model-backed side calls are unavailable for the Antigravity
+host. The IDE's real transcript format and the plugin's hook behavior have not been verified, so
+micro-skills injection and session learning may not work until tested against an IDE session.
+Use the [CLI setup](#antigravity-cli) for the integration that has been exercised.
 
 ## Antigravity CLI
 
