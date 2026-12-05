@@ -1661,6 +1661,10 @@ def anthropic_optimizer_call(prompt, *, model="agent", configured_model,
         _log(f"optimizer response hit max_tokens ({max_tokens}) and was "
              f"TRUNCATED -- the caller will fail to parse it and act on nothing. "
              f"Raise TE_OPTIMIZER_MAX_TOKENS.")
+    if d.get("stop_reason") == "refusal":
+        _log(f"optimizer request REFUSED (category: "
+             f"{(d.get('stop_details') or {}).get('category')}) -- the caller reads "
+             f"this as 'no verdict' and takes its LLM-free path.")
     _log_optimizer_call(mid, prompt, text, u, stop_reason=d.get("stop_reason"))
     eff = pricing.effective_tokens({
         "model": mid,

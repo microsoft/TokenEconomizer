@@ -352,3 +352,27 @@ def test_every_runner_preflights_the_mechanism_endpoint():
                          and n.func.attr == "_preflight_optimizer_endpoint"
                          for n in ast.walk(init))
             assert called, f"{fname}:{cls}.__init__ never runs its preflight"
+
+
+def test_a_refusal_is_logged_not_silently_read_as_no_verdict(monkeypatch, tmp_path):
+    """A refusal arrives as HTTP 200 with no text: without a log line it looks like an
+    ordinary "no verdict" and the arm runs its LLM-free path unnoticed."""
+    from te_harness import swebench as S
+    monkeypatch.setenv("TE_OPTIMIZER_LOG", str(tmp_path / "log.jsonl"))
+
+    class _Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self):
+            return json.dumps({"content": [], "stop_reason": "refusal",
+                               "stop_details": {"type": "refusal", "category": "cyber"},
+                               "usage": {"input_tokens": 1, "output_tokens": 0}}).encode()
+
+    logged = []
+    monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout=None: _Resp())
+    monkeypatch.setattr(S, "_log", logged.append)
+    text, _eff = S.anthropic_optimizer_call("hi", model="agent",
+                                            configured_model="claude-opus-5",
+                                            max_tokens=16, api_key="sk-ant-x")
+    assert text == ""
+    assert any("REFUSED" in m and "cyber" in m for m in logged), logged
