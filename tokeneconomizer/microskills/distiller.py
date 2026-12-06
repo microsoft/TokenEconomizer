@@ -37,6 +37,7 @@ RAW_SAMPLE     = 3      # raw excerpts shown to the proposer on an abstaining ti
 ABSTAIN_GATE   = 0.5    # tick is "abstaining" if >= this frac of window cmds are unseen
 STATE_SUBDIR   = "manual_state"
 BLOB_CAP       = 20_000  # characters of a saved digest's raw commands (twice that of output)
+MAX_LINE       = 400    # characters of a fact's claim, and of the line it injects
 
 # ---- regexes ---------------------------------------------------------------
 PYTEST_RE = re.compile(r"-m\s+pytest|\bpytest\b|\bpy\.test\b")
@@ -382,8 +383,9 @@ class Extractor:
 class Fact:
     def __init__(self, spec):
         self.id        = spec["id"]
-        self.claim     = spec.get("claim", spec["id"])
-        self.injection = spec.get("injection", self.claim)
+        # One line each, also for a fact saved before `parse_payload` required it.
+        self.claim     = one_line(spec.get("claim")) or spec["id"]
+        self.injection = one_line(spec.get("injection")) or self.claim
         self.high      = bool(spec.get("high_stakes", False))
         self.detector  = Detector(spec.get("detector", {}))
         self.spec      = spec
@@ -528,6 +530,34 @@ def build_proposer_prompt(repo, window, existing, existing_feats, raw_excerpts,
     return p
 
 
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def one_line(text):
+    """`text` as one line: control characters and line breaks read as spaces, runs of
+    whitespace as one. '' for anything that is not a string."""
+    if not isinstance(text, str):
+        return ""
+    return " ".join(_CONTROL_RE.sub(" ", text).split())
+
+
+def _line_ok(spec, key):
+    """Is `spec[key]` absent, or text that fits one line of MAX_LINE characters? The text is
+    left as that line. A fact's claim and injection are written by a model that read text the
+    repository controls, and the injection goes into every later session as it stands: several
+    lines of it would read as more than the one list item it is, and nothing else bounds it."""
+    value = spec.get(key)
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    line = one_line(value)
+    if len(line) > MAX_LINE:
+        return False
+    spec[key] = line
+    return True
+
+
 def parse_payload(raw):
     m = re.search(r"\{.*\}", raw or "", re.S)
     if not m:
@@ -544,7 +574,8 @@ def parse_payload(raw):
              if isinstance(f, dict) and isinstance(f.get("id"), str) and f.get("id")
              and isinstance(f.get("detector"), dict) and f.get("detector")
              and _detector_fields_ok(f["detector"])
-             and (f.get("cite") is None or isinstance(f.get("cite"), list))]
+             and (f.get("cite") is None or isinstance(f.get("cite"), list))
+             and _line_ok(f, "claim") and _line_ok(f, "injection")]
     return exts, facts
 
 
@@ -755,8 +786,9 @@ class Distiller(Forgetting):
         det = dict(spec.get("detector", {}))
         det.pop("contradict", None)
         return {
-            "claim": spec.get("claim"),
-            "injection": spec.get("injection"),
+            # As one line, so a note saved with line breaks can still be revised.
+            "claim": one_line(spec.get("claim")),
+            "injection": one_line(spec.get("injection")),
             "high_stakes": bool(spec.get("high_stakes", False)),
             "detector": json.dumps(det, sort_keys=True),
         }
