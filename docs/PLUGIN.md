@@ -209,8 +209,10 @@ feature flags):
   changed the rendered prompt input under a `CODEX_HOME` that trusted the checkout, and changed
   nothing in an untrusted one, including a subdirectory of a trusted path. `te --host codex
   toolprune apply` checks trust and runs `codex features list` to confirm.
-* The project-local toggles for `collaboration` (`[agents] enabled`, `[features] multi_agent`,
-  `include_collaboration_mode_instructions`), `goals` and `image_media` take effect. `goals` and
+* The project-local toggles for `collaboration` (`[agents] enabled`,
+  `include_collaboration_mode_instructions`), `goals` and `image_media` take effect. Codex
+  0.174.0 deprecates `[features] multi_agent` and warns at every session start, so the plugin no
+  longer writes it, and the next `apply` drops a line it wrote there earlier. `goals` and
   `view_image` remove declarations inside the code-mode tool description, which the render does
   not show, so `toolprune measure` understates them, and its output says so.
 * `[[skills.config]] enabled = false` hides the bundled skills listing from the user-level

@@ -1561,6 +1561,43 @@ def test_codex_apply_writes_marked_lines_and_restore_leaves_the_users_config(rep
     assert open(path).read() == user.rstrip("\n") + "\n"
 
 
+def test_codex_collaboration_writes_no_deprecated_multi_agent_key(repo, tmp_path,
+                                                                  codex_accepts):
+    """Codex 0.174 deprecates `[features] multi_agent` and warns at every session start;
+    `[agents] enabled = false` switches sub-agents off by itself."""
+    st = Store(str(tmp_path / "st"))
+    path = denylist.settings_path(repo, "codex")
+    assert denylist.apply(repo, ["collaboration"], st, host="codex") == ["collaboration"]
+    text = open(path).read()
+    assert "multi_agent" not in text
+    assert "enabled = false  # tokeneconomizer:collaboration" in text
+    assert denylist.applied_for(st, repo, "codex") == ["collaboration"]
+
+
+def test_codex_drops_the_multi_agent_line_an_earlier_version_wrote(repo, tmp_path,
+                                                                   codex_accepts):
+    """A file written before the key was deprecated loses its marked line at the next apply,
+    and `restore` still gives back the user's file."""
+    st = Store(str(tmp_path / "st"))
+    path = denylist.settings_path(repo, "codex")
+    os.makedirs(os.path.dirname(path))
+    user = 'model = "gpt-5.6-sol"\n'
+    tag = "  # tokeneconomizer:collaboration"
+    open(path, "w").write(
+        f"include_collaboration_mode_instructions = false{tag}\n{user}\n"
+        f"[agents]{tag}\nenabled = false{tag}\n\n"
+        f"[features]{tag}\nmulti_agent = false{tag}\n")
+    denylist.write_applied(st, {os.path.realpath(path): ["collaboration"]})
+    assert denylist.applied_for(st, repo, "codex") == ["collaboration"]
+    denylist.apply(repo, ["collaboration", "goals"], st, host="codex")
+    text = open(path).read()
+    assert "multi_agent" not in text
+    assert "enabled = false" + tag in text and "goals = false" in text
+    assert denylist.applied_for(st, repo, "codex") == ["collaboration", "goals"]
+    assert denylist.restore(repo, st, host="codex") == ["collaboration", "goals"]
+    assert open(path).read() == user
+
+
 def test_a_config_codex_rejects_is_put_back(repo, tmp_path, codex_accepts):
     st = Store(str(tmp_path / "st"))
     path = denylist.settings_path(repo, "codex")
