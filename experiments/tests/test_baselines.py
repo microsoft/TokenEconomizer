@@ -24,7 +24,13 @@ Three properties matter more than the rest, because each fails QUIETLY:
 """
 import json
 import os
+import shlex
+import signal
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
 
 import builtins
 import sys
@@ -86,14 +92,100 @@ class FakeCtx(scaffolds.ScaffoldContext):
         return None
 
     def written_prefix(self, prefix):
-        """The one file copied to a path starting with `prefix`.
-
-        `merge_json_file` names its helper uniquely per run (a fixed /tmp name would race
-        between two host-side lanes sharing /tmp), so a test cannot pin the exact path.
-        """
+        """The one file copied to a container path starting with `prefix`."""
         hits = [(d, b) for d, b in self.copies if d.startswith(prefix)]
         assert len(hits) == 1, f"expected one copy under {prefix!r}, got {[d for d, _ in hits]}"
         return hits[0][1]
+
+
+def test_webbench_parallel_merges_use_separate_temporary_directories(tmp_path):
+    from te_harness.webbench import WebBenchRunner
+
+    runner = object.__new__(WebBenchRunner)
+    run_dir = tmp_path / "shared run directory"
+    run_dir.mkdir()
+    both_ready = Barrier(2, timeout=10)
+
+    def merge(task_id):
+        ctx = runner._scaffold_context(str(tmp_path), str(tmp_path), {}, str(run_dir))
+        settings = run_dir / task_id / "settings.json"
+
+        def exec_helper(command, *, timeout):
+            interpreter, script = shlex.split(command)
+            assert interpreter == "python3"
+            helper = Path(script)
+            assert helper.is_file()
+            assert helper.parent.parent == run_dir
+            both_ready.wait()
+            assert len(list(run_dir.glob("scaffold-merge-*"))) == 2
+            both_ready.wait()
+            return subprocess.run([sys.executable, str(helper)], capture_output=True,
+                                  text=True, timeout=timeout, check=True)
+
+        ctx.exec_ = exec_helper
+        assert ctx.merge_json_file(str(settings), {"task": task_id})
+        assert json.loads(settings.read_text(encoding="utf-8")) == {"task": task_id}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(merge, ("first", "second")))
+
+    assert not list(run_dir.glob("scaffold-merge-*"))
+
+
+def test_webbench_merge_removes_temporary_directory_on_timeout(tmp_path):
+    from te_harness.webbench import WebBenchRunner
+
+    runner = object.__new__(WebBenchRunner)
+    ctx = runner._scaffold_context(str(tmp_path), str(tmp_path), {}, str(tmp_path))
+
+    def time_out(command, *, timeout):
+        assert Path(shlex.split(command)[1]).is_file()
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    ctx.exec_ = time_out
+    with pytest.raises(subprocess.TimeoutExpired):
+        ctx.merge_json_file(str(tmp_path / "settings.json"), {})
+
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX SIGKILL and process groups")
+def test_webbench_merge_removes_temporary_directory_after_sigkill(tmp_path):
+    script = """
+import shlex
+import sys
+import time
+from pathlib import Path
+from te_harness.webbench import WebBenchRunner
+
+root = sys.argv[1]
+runner = object.__new__(WebBenchRunner)
+ctx = runner._scaffold_context(root, root, {}, root)
+def wait_to_be_killed(command, *, timeout):
+    Path(root, 'ready').write_text(shlex.split(command)[1], encoding='utf-8')
+    time.sleep(30)
+ctx.exec_ = wait_to_be_killed
+ctx.merge_json_file(str(Path(root, 'settings.json')), {})
+"""
+    ready = tmp_path / "ready"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    with subprocess.Popen([sys.executable, "-c", script, str(tmp_path)], env=env,
+                          start_new_session=True) as worker:
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and worker.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            helper, = tmp_path.glob("scaffold-merge-*/merge.py")
+            assert ready.exists() and worker.poll() is None
+            os.killpg(worker.pid, signal.SIGKILL)
+            assert worker.wait(timeout=5) == -signal.SIGKILL
+            deadline = time.monotonic() + 10
+            while helper.parent.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not helper.parent.exists()
+        finally:
+            if worker.poll() is None:
+                worker.kill()
 
 
 # ---- the package boundary ---------------------------------------------------------------

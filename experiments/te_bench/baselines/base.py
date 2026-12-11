@@ -29,6 +29,77 @@ import hashlib
 import json
 import os
 import shlex
+import subprocess
+import sys
+from contextlib import contextmanager
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+
+_LOCKED_MERGE_PREFIX = "scaffold-merge-locked-"
+_HOST_MERGE_DIRECTORY = """
+import json
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory(prefix=sys.argv[2], dir=sys.argv[1]) as path:
+    print(json.dumps(path), flush=True)
+    sys.stdin.buffer.read(1)
+"""
+
+
+@contextmanager
+def _host_run_lock(run_dir, *, exclusive=False):
+    if fcntl is None:
+        yield ()
+        return
+    fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        mode = fcntl.LOCK_EX | fcntl.LOCK_NB if exclusive else fcntl.LOCK_SH
+        fcntl.flock(fd, mode)
+        yield (fd,)
+    finally:
+        # The keeper can inherit this open file description. Closing our copy must
+        # leave the lock in place until the keeper has also finished with it.
+        os.close(fd)
+
+
+def clean_host_merge_directories(results_root, log):
+    """Sweep stale merge helpers in this cell, leaving locked and legacy runs alone."""
+    if fcntl is None:
+        return
+    try:
+        with os.scandir(results_root) as entries:
+            run_dirs = [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+    except FileNotFoundError:
+        return
+    for run_dir in run_dirs:
+        try:
+            with _host_run_lock(run_dir, exclusive=True) as (run_fd,):
+                with os.scandir(run_fd) as entries:
+                    names = [entry.name for entry in entries
+                             if entry.name.startswith(_LOCKED_MERGE_PREFIX)
+                             and entry.is_dir(follow_symlinks=False)]
+                for name in names:
+                    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                    scratch_fd = os.open(name, flags, dir_fd=run_fd)
+                    try:
+                        contents = os.listdir(scratch_fd)
+                        if contents and contents != ["merge.py"]:
+                            log(f"leaving unexpected files in {os.path.join(run_dir, name)}")
+                            continue
+                        if contents:
+                            os.unlink("merge.py", dir_fd=scratch_fd)
+                        os.rmdir(name, dir_fd=run_fd)
+                    finally:
+                        os.close(scratch_fd)
+        except (BlockingIOError, FileNotFoundError):
+            continue
+        except OSError as exc:
+            log(f"could not clean stale RTK merge files in {run_dir}: {exc}")
 
 
 class ScaffoldError(RuntimeError):
@@ -158,10 +229,29 @@ class ScaffoldContext:
             "        cur[k] = v\n"
             "json.dump(cur, open(p, 'w'), indent=2)\n"
             "print('merged')\n")
-        # A UNIQUE name, not a fixed one. In a task container /tmp is private, but a
-        # harness that runs the agent on the HOST (Web-Bench) shares /tmp across lanes, and
-        # two concurrent runs on one fixed path would race: whichever wrote last decides
-        # what both merge, and the loser silently registers the wrong settings.
+        if self.container is None:
+            # The directory owner survives even if the run's process group is killed.
+            # Closing the parent's pipe, including on SIGKILL, lets it clean up.
+            run_dir = os.path.abspath(self.run_dir)
+            prefix = _LOCKED_MERGE_PREFIX if fcntl is not None else "scaffold-merge-"
+            with _host_run_lock(run_dir) as lock_fds, subprocess.Popen(
+                [sys.executable, "-I", "-c", _HOST_MERGE_DIRECTORY, run_dir, prefix],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+                pass_fds=lock_fds,
+            ) as keeper:
+                path_line = keeper.stdout.readline()
+                if not path_line:
+                    raise ScaffoldError("could not create the temporary RTK merge directory")
+                scratch_dir = json.loads(path_line)
+                script_path = os.path.join(scratch_dir, "merge.py")
+                with open(script_path, "w", encoding="utf-8") as fh:
+                    fh.write(prog)
+                result = self.exec_(f"python3 {shlex.quote(script_path)}", timeout=60)
+            if keeper.returncode:
+                raise ScaffoldError("could not remove the temporary RTK merge directory")
+            return result.returncode == 0 and "merged" in (result.stdout or "")
+
+        # SWE-bench stages the helper inside the task container.
         stamp = hashlib.sha1(
             f"{self.run_dir}|{path}|{os.getpid()}".encode()).hexdigest()[:12]
         remote = f"/tmp/_scaffold_merge_{stamp}.py"

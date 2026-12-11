@@ -80,6 +80,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from te_bench import baselines as scaffolds_pkg
+from te_bench.baselines.base import clean_host_merge_directories
 from tokeneconomizer import pricing
 from te_bench.nudge_guard import NudgeGuard
 
@@ -724,6 +725,8 @@ class WebBenchRunner:
         built on. Doing it here rather than lazily also means a misconfigured checkout
         fails before any task has been billed.
         """
+        if results_root is not None:
+            clean_host_merge_directories(results_root, _log)
         self._stream = list(tasks or [])
         project = ((repo or "").split("/")[-1]
                    or (self._stream[0].get("repo", "") if self._stream else ""))
