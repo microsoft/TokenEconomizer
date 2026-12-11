@@ -664,6 +664,22 @@ was not.)
   portable Agent Plugin carries no hooks. `llm_request` middleware did remove a tool from the wire
   (20 to 19), and `sessions.tool_names` records each session's list, so it is a possible route.
 
+**Hermes Agent 1.0.2 -- verified 2026-12-11**, the terminal UI only, from the source at its tag and
+from a `hermes --tui` run with an isolated `HERMES_HOME` against the scripted endpoint the tests
+use.
+
+* A TUI session's row is `source` `local`, `created_source` `tui`, with the directory it was
+  started in as `cwd`. `HERMES_TUI=1` and `display.interface: tui` start the same TUI
+  (`hermes_cli/main.py`). The plugin follows `created_source` `tui` as it does `cli`.
+* Hooks run as for the classic CLI: in a two-turn session the guard saw the first turn's three
+  tool calls, and `/exit` folded it once, as one two-turn session.
+* Closing a TUI session through the gateway fires `on_session_finalize`, then for `/new`
+  `on_session_reset` with `old_session_id` (`gateway/session_viewer_close.py`). The TUI's sidecar
+  (`tui_gateway/`) also fires `on_session_reset` with only the id of the session it opens or
+  rebuilds (`tui_gateway/session_registry.py`), and finalizes that session when it closes.
+* A TUI chat can be moved to another folder by the `desktop_project` tool at the end of a turn
+  (`gateway/local_desktop_ui.py`), which a CLI chat cannot.
+
 **Grok Build 1.0.70 -- verified 2026-11-05**, from its docs (`user-guide/10-hooks.md`, `09-plugins.md`,
 `14-headless-mode.md`) and from hook payloads and session files of live `grok -p` runs:
 
@@ -865,8 +881,9 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   never gets it), and the ledger counts it as injected from `SessionStart`. A turn interrupted
   with Ctrl+C is closed by the next prompt, not by an event. Side calls leave a session under
   `~/.grok/sessions/`; xAI models are priced on the fallback curve.
-* **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, one-shot
-  runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`; verified with a scripted model and one free real model. Its limits are listed in
+* **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, the terminal
+  UI, one-shot runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`;
+  verified with a scripted model and one free real model. Its limits are listed in
   `plugin/README.md`.
 * **Antigravity CLI (`agy`, experimental)** — micro-skills' LLM-free facts, tested against
   `agy` 1.5.1 and 1.5.2 on Windows 11, macOS, and Linux, using its installed hook documentation;
