@@ -32,6 +32,8 @@ import pathlib
 import re
 import sqlite3
 
+from .usage import FIELDS, split_by_model
+
 # Hermes's tool -> the name the mechanisms read. `patch` also has a mode that takes a whole V4A
 # patch, the format of Codex's `apply_patch` (below).
 _TOOL_NAMES = {"terminal": "bash", "read_file": "read", "write_file": "write", "patch": "edit",
@@ -198,9 +200,10 @@ def hermes_session_usage(path):
     own cost estimate. `model` is the one that served the most calls."""
     totals = {"input_tokens": 0, "cache_read_input_tokens": 0,
               "cache_creation_input_tokens": 0, "output_tokens": 0}
-    cost, requests, models = 0.0, 0, {}
+    cost, requests, models, rows = 0.0, 0, {}, []
     for row in _load(path)[2]:
         usage = hermes_row_usage(row)
+        rows.append(usage)
         calls = _int(row, "api_call_count")
         requests += calls
         cost += float(row.get("estimated_cost_usd") or 0)
@@ -209,7 +212,8 @@ def hermes_session_usage(path):
         if usage["model"]:
             models[usage["model"]] = models.get(usage["model"], 0) + max(calls, 1)
     totals.update(requests=requests, cost_usd_vendor=round(cost, 6),
-                  model=max(models, key=models.get) if models else None)
+                  model=max(models, key=models.get) if models else None,
+                  by_model=split_by_model(rows, FIELDS))
     return totals
 
 

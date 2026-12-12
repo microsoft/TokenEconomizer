@@ -14,6 +14,7 @@ import json
 import os
 
 from .jsonl import records
+from .usage import split_by_model
 
 
 def _pi_entries(path):
@@ -146,15 +147,15 @@ def pi_session_usage(path):
     totals = {"input_tokens": 0, "cache_read_input_tokens": 0,
               "cache_creation_input_tokens": 0, "output_tokens": 0,
               "cache_creation_1h_input_tokens": 0}
-    cost, requests, models = 0.0, 0, {}
+    cost, requests, models, rows = 0.0, 0, {}, []
     for e in pi_active_branch(_pi_entries(path)):
-        u = None
+        u, model = None, None
         role = (e.get("message") or {}).get("role") if e.get("type") == "message" else None
         if role == "assistant":
             m = e["message"]
-            u = _pi_usage(m.get("usage"))
-            if m.get("model"):
-                models[m["model"]] = models.get(m["model"], 0) + 1
+            u, model = _pi_usage(m.get("usage")), m.get("model")
+            if model:
+                models[model] = models.get(model, 0) + 1
         elif role == "toolResult":
             u = _pi_usage(e["message"].get("usage"))
         elif e.get("type") in ("usage", "compaction", "branch_summary"):
@@ -162,8 +163,10 @@ def pi_session_usage(path):
         if u:
             requests += 1
             cost += u.pop("cost_usd")
+            rows.append(dict(u, model=model))
             for k in totals:
                 totals[k] += u[k]
+    by_model = split_by_model(rows, tuple(totals))
     totals.update(requests=requests, cost_usd_vendor=round(cost, 6),
-                  model=max(models, key=models.get) if models else None)
+                  model=max(models, key=models.get) if models else None, by_model=by_model)
     return totals
