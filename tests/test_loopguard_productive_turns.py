@@ -161,3 +161,118 @@ def test_successful_claude_edits_of_files_containing_assert_or_failed_are_not_er
     name, args, text, code = h.tool_call(failure)
     g.fold(name, args, text, code)
     assert g.whole.error_outputs == 1
+
+
+# Codex can deliver the entire shell result as a string, without an exit code.
+PASSING_CASE = "failed login OK, retries 0"
+
+
+@pytest.mark.parametrize("line", [
+    PASSING_CASE, "failed lookup OK", "failed login ... ok",
+    "error recovery ... PASSED", "ok 4 - rejects a failed login",
+    "test_failed_login (example.Case) ... ok", "Tests: 18 passed, 0 failed",
+    "0 failed, 2 passed in 0.10s", "failed: 0, passed: 10",
+    "\x1b[32mfailed lookup OK\x1b[0m, duration 10ms",
+])
+def test_passing_case_names_and_zero_counts_are_not_failures(line):
+    from tokeneconomizer.loopguard.state import _failure_sig
+    assert _failure_sig(line) is None
+    g = TurnGuard()
+    for cmd in ("node smoke.mjs", "make test", "npm test | tail -5"):
+        g.fold("bash", {"command": cmd}, line)
+        assert g.resolved_proxy()
+    assert g.whole.error_outputs == g.st.error_outputs == 0
+
+
+@pytest.mark.parametrize("line", [
+    "not ok 4 - rejects failed login", "10 failed, 2 passed in 0.12s",
+    "Failed: 1", "FAILED tests/test_api.py::test_ok", "AssertionError: expected OK",
+    "Assertion failed: status == OK", "Error: expected PASS", "0 failed, 1 error",
+    "failed login OK, 2 failed", "failed auth: not ok", "Traceback (most recent call last):",
+])
+def test_a_real_failure_after_a_passing_case_keeps_its_own_signature(line):
+    from tokeneconomizer.loopguard.state import _failure_sig
+    sig = _failure_sig(line)
+    assert sig and _failure_sig(PASSING_CASE + "\n" + line) == sig
+    for code in (None, 1):
+        g = TurnGuard()
+        g.fold("bash", {"command": "make test"}, PASSING_CASE + "\n" + line, code)
+        assert g.whole.fail_sigs == {sig: 1} and not g.resolved_proxy()
+
+
+def test_plain_codex_reads_and_success_logs_cannot_trip_the_cumulative_backstop():
+    h, g = hosts.Codex(), TurnGuard()
+    calls = [
+        ("cat > probe.js <<'EOF'\n// explore\nEOF", ""),
+        ("date -u; tail -24 smoke.log; head -15 unit.log", PASSING_CASE),
+        ("sed -n '1,12p' src.js; rg assert src | head", "  assert.equal(x, y);"),
+        ("git diff -- src", "+    throw new TypeError('x');"),
+        ("node verify.js", PASSING_CASE),
+    ]
+    for i in range(100):
+        cmd, out = calls[i % len(calls)]
+        payload = {"tool_name": "exec_command", "tool_input": {"cmd": cmd}, "tool_response": out}
+        assert g.fold(*h.tool_call(payload), envelope=36.0, judge=lambda _: None) is None
+    assert g.whole.edit_churn == 20
+    assert g.whole.error_outputs == g.whole.repeated_fail_sigs == 0
+
+
+def test_plain_shell_reads_are_distinct_from_executing_or_piping_code():
+    g = TurnGuard()
+    for cmd in ("cat log", "grep -n assert tests.py | head", "git show HEAD:src.py",
+                "bash -lc 'cd src && sed -n 1,20p example.py'", "tail -5 report"):
+        g.fold("bash", {"command": cmd}, "AssertionError: stale log")
+    assert g.whole.error_outputs == 0
+    executions = ("cat input | python3", "python repro.py | tail", "cat log; npm test",
+                  "find . -exec python3 {} \\;", "echo $(python3 repro.py)",
+                  "source check.sh", ". check.sh | tail")
+    for cmd in executions:
+        g.fold("bash", {"command": cmd}, "AssertionError: actual failure")
+    assert g.whole.error_outputs == len(executions)
+    g.fold("bash", {"command": "cat log"}, "Error: permission denied", 1)
+    assert g.whole.error_outputs == len(executions) + 1
+
+
+def test_summary_of_an_unpiped_run_without_status_and_a_real_nonzero_exit():
+    g = TurnGuard()
+    out = LIBUV + "\n  23 passed (2.3s)"
+    g.fold("bash", {"command": "npx playwright test"}, out)
+    assert g.resolved_proxy() and g.whole.error_outputs == 0
+    g.fold("bash", {"command": "npx playwright test"}, out, 1)
+    assert not g.resolved_proxy() and g.whole.error_outputs == 1
+    g.fold("bash", {"command": "npm test"}, "5 passed in 1.0s\nTypeError: teardown")
+    assert not g.resolved_proxy() and g.whole.error_outputs == 2
+
+
+def test_generic_error_headings_do_not_turn_different_diagnostics_into_repeats():
+    from tokeneconomizer.loopguard.state import _failure_sig
+    first = "### Error\nlocator.selectOption: Timeout 30000ms exceeded."
+    second = "### Error\nProtocol error: Unknown setting"
+    assert _failure_sig(first) != _failure_sig(second)
+    assert _failure_sig(first) == _failure_sig(first.replace("30000", "5000"))
+    assert _failure_sig("### Error") is not None
+
+
+def test_real_loop_with_successful_cases_in_the_output_still_trips_the_backstop():
+    g = TurnGuard()
+    for _ in range(20):
+        g.fold("edit", {"path": "example.py"}, "", envelope=10, judge=lambda _: None)
+        decision = g.fold("bash", {"command": "make test"},
+                          PASSING_CASE + "\nAssertionError: expected 1, got 0", None,
+                          envelope=10, judge=lambda _: None)
+        if decision:
+            break
+    assert decision and decision[0] == "nudge"
+    assert g.whole.repeated_fail_sigs > 0 and not g.resolved_proxy()
+
+
+def test_mixed_inspection_only_ignores_source_tokens_without_a_reported_failure():
+    g = TurnGuard()
+    cmd = "cat > check.js <<'EOF'\n$('button')\nEOF\npython generate.py; sed -n '1,50p' src.js"
+    src = "client.on('networkError', log);\nif (!value) throw new TypeError('missing');"
+    g.fold("bash", {"command": cmd}, src)
+    g.fold("bash", {"command": "cat errors.py; ./report"}, "    raise ValueError('missing')")
+    assert g.whole.error_outputs == 0
+    g.fold("bash", {"command": cmd}, src + "\nTypeError: missing")
+    g.fold("bash", {"command": cmd}, src, 1)
+    assert g.whole.error_outputs == 2 and g.whole.repeated_fail_sigs == 0

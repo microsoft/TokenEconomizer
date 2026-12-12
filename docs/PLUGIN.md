@@ -581,6 +581,14 @@ reported. Replayed through the guard, the recorded SWE-bench sessions end well i
 turns on Claude Code (13,312 sessions), 84.5% on Copilot (6,710) and 87.8% on Codex (2,653), and
 the judge's gate opens in 18.1%, 15.8% and 5.8% of them.
 
+**Shell results without exit codes.** When every stage just displays content, the guard
+treats it like a file read. Repeatedly inspecting a test log or an assertion in source code
+does not create new failures. A command that runs code and pipes it to a reader still counts
+as execution. For a test invocation with no status the guard checks the runner summary and
+looks for a subsequent crash. For individual result lines it skips passing case labels and
+zero failure counts, preserving later diagnostics. When a tool returns a generic error heading,
+the failure signature includes the first diagnostic below it. The guard stores only its hash.
+
 **What a successful Claude Code call exited with, 2026-11-04 (#128).** Claude Code gives a
 successful call no exit status and reports a non-zero exit only as a failure (`PostToolUseFailure`
 live, `is_error` in its log: of about 8,100 Bash results in one machine's logs, no success named
