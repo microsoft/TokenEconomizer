@@ -268,6 +268,21 @@ def test_codex_capability_evidence_includes_the_models_own_exec_calls(tmp_path):
     assert cu.inspect_usage(plain)["completed"]["image_media"] == 0
 
 
+def test_codex_capability_evidence_includes_namespaced_exec_calls(tmp_path):
+    """Codex 0.177 names the goal and sub-agent tools with their namespace in code mode."""
+    from tokeneconomizer.toolprune import codex as cu
+    src = _rollout(str(tmp_path / "rollout-x.jsonl"))
+    with open(src, "a") as fh:
+        for i, call in enumerate(("goals__get_goal({})", "multi_agent_v1__spawn_agent({})")):
+            fh.write(json.dumps({"type": "response_item", "payload": {
+                "type": "custom_tool_call", "name": "exec", "call_id": f"call_{i}",
+                "status": "completed", "input": f"await tools.{call};"}}) + "\n")
+    out = str(tmp_path / "cap.jsonl")
+    trace.codex_capability_trace(src, out)
+    usage = cu.inspect_usage(out)
+    assert usage["completed"]["goals"] == 1 and usage["completed"]["collaboration"] == 1
+
+
 def test_a_compressed_rollout_is_reported_unreadable(tmp_path):
     p = str(tmp_path / "rollout-x.jsonl.zst")
     open(p, "wb").write(b"\x28\xb5\x2f\xfd")
