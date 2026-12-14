@@ -74,15 +74,17 @@ person can tune by hand:
   * droid_sidecall              -- on Droid, allow the plugin's own model calls. They run
                                    `droid exec`, which writes a session log of its own, so this
                                    is off by default: `microskills=envfacts` learns without it;
-  * history_import              -- on Claude Code, fold a repository's sessions from before the
-                                   plugin (Claude Code's own logs) once, at its first session
-                                   start, when nothing is folded there yet. Off by default:
+  * history_import              -- on Claude Code, Droid and Pi (omp too), fold a repository's
+                                   sessions from before the plugin (the agent's own logs) once,
+                                   at its first session start, when nothing is folded there yet. Off by default:
                                    the plugin learns only from sessions it sees end, and
                                    `te history import` reads them by hand;
   * history_max_sessions, history_days -- the newest sessions that import takes, and how far
                                    back it reads;
-  * history_dirs                -- further Claude Code `projects` folders to read, beside
-                                   `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`).
+  * history_dirs                -- further folders of logs to read: Claude Code `projects`
+                                   folders, beside `$CLAUDE_CONFIG_DIR/projects` (else
+                                   `~/.claude/projects`), or Pi and omp `sessions` folders,
+                                   beside `~/.pi/agent/sessions` and `~/.omp/agent/sessions`.
 
 The names before the mechanisms were renamed are read too, so an existing config file keeps
 working: `inject` (microskills), `untool` (toolprune), `spiral` (loopguard), with their

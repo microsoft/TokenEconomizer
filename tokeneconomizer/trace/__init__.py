@@ -43,8 +43,9 @@ from .hermes import (hermes_export, hermes_find_session, hermes_prompt_count, he
                      hermes_session_to_claude, hermes_session_usage, hermes_tool)
 from .opencode import (opencode_prompt_count, opencode_run_reply, opencode_session_info,
                        opencode_session_to_claude, opencode_session_usage)
-from .pi import (pi_active_branch, pi_json_reply, pi_prompt_count, pi_session_header,
-                 pi_session_to_claude, pi_session_usage)
+from .pi import (pi_active_branch, pi_json_reply, pi_log_head, pi_log_session_id,
+                 pi_prompt_count, pi_prompt_turns, pi_session_header, pi_session_to_claude,
+                 pi_session_usage)
 
 __all__ = [
     "RTK_PREFIX_RE", "RTK_WORDS", "SHELL_TOOLS", "TOOL_ROLES", "call_cwds", "load_trajectory",
@@ -72,6 +73,6 @@ __all__ = [
     "hermes_session_usage", "hermes_tool",
     "opencode_prompt_count", "opencode_run_reply", "opencode_session_info",
     "opencode_session_to_claude", "opencode_session_usage",
-    "pi_active_branch", "pi_json_reply", "pi_prompt_count", "pi_session_header",
-    "pi_session_to_claude", "pi_session_usage",
+    "pi_active_branch", "pi_json_reply", "pi_log_head", "pi_log_session_id", "pi_prompt_count",
+    "pi_prompt_turns", "pi_session_header", "pi_session_to_claude", "pi_session_usage",
 ]
