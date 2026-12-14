@@ -122,6 +122,10 @@ class Host:
     end_run = "Press Ctrl+C to end the run."
     # Whether context returned from UserPromptSubmit reaches the model (verified per host).
     prompt_context = False
+    # Whether a host's hook set has no SessionEnd, so a session it ran is never marked `ended`
+    # and would wait `fold.STALE_S` before folding: its Stop folds the conversations that ended
+    # before this one started instead (see `controller._fold_earlier_sessions`).
+    folds_earlier_sessions = False
 
     def session_id(self, p):
         return str(p.get("session_id") or "")
@@ -835,8 +839,11 @@ class Antigravity(Host):
       * Output is `injectSteps`: a persistent `systemMessage` step at `SessionStart`, an
         `ephemeralMessage` (dropped after the turn) at `PreInvocation`. Nothing reaches the
         person from a hook, so a notice goes through the model (`relay`), as on Cursor.
-      * There is no `SessionEnd`: a conversation is folded by the next session start in its
-        repository once its transcript has been quiet for `fold.STALE_S`.
+      * There is no `SessionEnd`: a conversation would otherwise be folded only by the next
+        session start in its repository, once its transcript had been quiet for `fold.STALE_S`.
+        Instead, `Stop` folds the earlier conversations here that went quiet before this one
+        started (`folds_earlier_sessions`), so what a finished conversation cost shows up at the
+        next turn's end rather than ten minutes later.
 
     The cursor into the transcript, the turn counter and nothing else are kept per conversation
     in `<state root>/antigravity-sessions/`. Tool pruning is not supported, and subagents' calls
@@ -846,6 +853,9 @@ class Antigravity(Host):
     # The only prompt-time channel is the ephemeral message, which agy drops after the turn: the
     # repository map goes in at SessionStart, where it persists.
     prompt_context = False
+    # agy registers no SessionEnd hook (its binary has no such event), so its Stop folds the
+    # conversations that ended before this one began.
+    folds_earlier_sessions = True
     relays_notices = True
     interrupt = "Press Esc to cancel the turn."
     end_run = "Press Ctrl+C to end the run."

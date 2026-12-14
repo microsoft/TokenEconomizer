@@ -333,6 +333,7 @@ class LiveController:
         return merge_outputs(*outputs) if outputs else {}
 
     def stop(self):
+        self._fold_earlier_sessions()
         if self.cfg.loopguard == "off" or self.p.get("stop_hook_active"):
             return {}
         s = self._session()
@@ -346,6 +347,21 @@ class LiveController:
             self._log("turn", **summary)
         self._save(s)
         return {}
+
+    def _fold_earlier_sessions(self):
+        """Fold the conversations that ended before this one started, on a host whose hooks have
+        no SessionEnd (agy). With no `ended` mark they would wait `fold.STALE_S` after their last
+        write, and `te status` would read empty until then. A conversation still running is left
+        alone: only those whose transcript last moved before this session began are folded."""
+        if not self.host.folds_earlier_sessions:
+            return
+        s = self.store.read(self._sess_name()) or {}
+        started = s.get("started") if isinstance(s, dict) else None
+        if not isinstance(started, (int, float)) or isinstance(started, bool):
+            return
+        quiet = max(0.0, time.time() - float(started))
+        fold.spawn_fold(self.ctx, fold.pending_sessions(
+            self.ctx, exclude=(self.sid,), stale_s=quiet))
 
     def _droid_log(self, s):
         """This Droid session's log -- the payload's transcript, else the one the session
