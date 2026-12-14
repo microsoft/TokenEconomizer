@@ -130,6 +130,19 @@ def bridge(home, tmp_path, monkeypatch):
     return b
 
 
+@pytest.mark.parametrize("source", ["gui", "local"])
+def test_desktop_follows_multiple_turns(home, bridge, tmp_path, source):
+    home.session("desk", source=source, created="desktop", cwd=str(tmp_path))
+    for turn in ("a", "b"):
+        bridge.pre_llm_call(session_id="desk", turn_id=turn)
+        bridge.on_session_end(session_id="desk", turn_id=turn, completed=True)
+    turns = ["SessionStart", "UserPromptSubmit", "Stop", "UserPromptSubmit", "Stop"]
+    assert bridge.fake.events() == turns
+    bridge.on_session_finalize(session_id="desk")
+    assert bridge.fake.events() == turns + ["SessionEnd"]
+    assert {(c["_cwd"], c["_mode"]) for c in bridge.fake.calls} == {(str(tmp_path), "cli")}
+
+
 def _redirect(text):
     return {"hookSpecificOutput": {"additionalContext": text}}
 
@@ -1068,13 +1081,30 @@ def test_te_with_no_directory_for_its_session_says_so_and_runs_nothing(bridge, h
                                                   "pass --cwd PATH"
     assert not seen
 
-def test_a_reset_ends_the_session_it_left_and_only_once(bridge, home, tmp_path):
-    home.session("old", cwd=str(tmp_path))
+@pytest.mark.parametrize("created", ["cli", "desktop"])
+def test_a_reset_ends_the_session_it_left_and_only_once(bridge, home, tmp_path, created):
+    home.session("old", created=created, cwd=str(tmp_path))
     bridge.section({"session_id": "old"})
     bridge.on_session_reset(session_id="new", old_session_id="old", reason="new_session")
     bridge.on_session_reset(session_id="new", old_session_id="old", reason="new_session")
     assert bridge.fake.events() == ["SessionStart", "SessionEnd"]
     assert bridge.fake.calls[1]["reason"] == "new_session"
+
+
+@pytest.mark.parametrize("source", ["gui", "local"])
+def test_desktop_agent_rebuild_does_not_end_the_session(bridge, home, tmp_path, source):
+    """On open and on agent rebuild, the sidecar resets the current session, not an old one."""
+    home.session("desk", source=source, created="desktop", cwd=str(tmp_path))
+    for turn in ("a", "b"):
+        bridge.on_session_reset(session_id="desk", platform="desktop")
+        bridge.pre_llm_call(session_id="desk", turn_id=turn)
+        bridge.on_session_end(session_id="desk", turn_id=turn, completed=True)
+    turns = ["SessionStart", "UserPromptSubmit", "Stop", "UserPromptSubmit", "Stop"]
+    assert bridge.fake.events() == turns
+    bridge.on_session_finalize(session_id="desk")
+    bridge.on_session_reset(session_id=None, old_session_id="desk", reason="new_session")
+    assert bridge.fake.events() == turns + ["SessionEnd"]
+
 
 def test_the_plugin_registers_what_its_manifest_declares():
     text = open(os.path.join(REPO, "plugin", "hermes", "plugin.yaml"), encoding="utf-8").read()

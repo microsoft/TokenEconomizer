@@ -248,8 +248,8 @@ Start `opencode` and send a prompt, then check in the repository with
 `~/.tokeneconomizer/bin/te --host opencode status`. opencode has no plugin commands, so the
 plugin's commands run from a terminal.
 
-**Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI and one-shot
-runs)
+**Hermes Agent** (experimental; micro-skills and the loop guard for the classic CLI, the Desktop
+app, one-shot runs, gateway sessions and `cron`)
 
 ```sh
 git clone https://github.com/microsoft/TokenEconomizer.git
@@ -317,10 +317,10 @@ have not been tested yet.
   macOS, and Linux. It was written against agy's hook contract and transcript format, which are not a
   public interface, and only micro-skills' LLM-free facts are supported: the plugin makes no model call
   through `agy`. See [its limits](plugin/README.md#antigravity-cli).
-- **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
-  model and one free real model, on the classic CLI and one-shot runs only. Micro-skills and a
+- **Hermes Agent** support is experimental. The classic CLI and one-shot runs were tested on
+  0.22.5 with a scripted local model and one free real model. Micro-skills and a
   redirect reaching a real model are verified there; the still-stuck notice reaching a person is
-  not. Its other surfaces (the Ink TUI, the Desktop app, messaging platforms, cron) and
+  not. Desktop, gateway and `cron` sessions have offline coverage only. The Ink TUI, ACP and
   subagents are ignored, and tool pruning is not available. See
   [its limits](plugin/README.md#hermes-agent).
 - **Factory Droid** support is experimental: it was tested on 0.233.0 only, on macOS. Droid

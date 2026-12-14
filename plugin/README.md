@@ -505,8 +505,8 @@ the side call denies only `bash`, `edit`, `webfetch` and `websearch`.
 
 Experimental, and narrower than the other agents: **micro-skills and the loop guard**, on Hermes's
 **classic CLI** (`hermes`, `hermes chat`), **one-shot runs** (`hermes -z`, `hermes chat --oneshot`),
-and gateway sessions (the API server and messaging platforms such as Discord and Telegram) and `cron`
-runs, with `terminal.backend: local`. Tested on 0.22.5 only; the gateway and `cron` sessions have
+the **Desktop app**, gateway sessions (the API server and messaging platforms such as Discord and
+Telegram) and `cron` runs, with `terminal.backend: local`. The gateway and `cron` sessions have
 been exercised against a recorded `state.db` and not against a live platform. Where Hermes has
 `register_command`, `/te` runs the command line below.
 
@@ -536,9 +536,9 @@ the gateway restarts from a shell where it is set. Settings made with `te config
 **How it hands a session over.** When a session is folded, the plugin copies its rows from
 Hermes's `state.db`, read-only, to `~/.tokeneconomizer/hermes-sessions/<id>.json`, which is private
 to you and holds the tool calls and their results; a prompt is kept as a placeholder, and what the
-model replied is not kept. A one-shot run is folded when its turn ends. A session in the classic CLI
-is folded when Hermes finalizes it. One that never reaches an end (a killed terminal, a gateway that
-died in a turn) is folded by the next session's start in that repository, once its hooks have been
+model replied is not kept. A one-shot run is folded when its turn ends. A classic CLI or Desktop
+session is folded when Hermes finalizes it. If the terminal or gateway dies mid-turn, the next
+session in that repository folds the unfinished one once its hooks have been
 quiet for 10 minutes. A session whose rows cannot be read then stays unfolded and is tried again at
 each later start in that repository, for a week after its last hook; after that it is recorded as
 unreadable.
@@ -607,7 +607,9 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
 * A session resumed after it was folded: its later turns are neither learned from nor priced, since
   a session folds once. That rule is shared by every agent. It matters more here, because a one-shot
   run folds as soon as its turn ends, so `hermes -c` after `hermes -z` always lands on it.
-* The Ink TUI (`--tui`), Desktop and ACP are ignored, on purpose: nothing has been verified there.
+* Desktop is tested offline only, using the `gui` and `local` rows seen on Hermes 1.0.3. Both have
+  `created_source` set to `desktop`. Rebuilding the agent does not end the conversation.
+* The Ink TUI (`--tui`) and ACP are ignored, on purpose: nothing has been verified there.
   So are subagents, whose tokens are counted with their session and whose tool calls are not.
 * Remote terminal backends, named profiles and `plugins.isolation: host`.
 * Tool pruning. Hermes has no per-repository tool setting. `llm_request` middleware removed a tool
