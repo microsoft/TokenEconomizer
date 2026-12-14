@@ -884,12 +884,17 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   Desktop's transcripts, as Write and Edit; the plugin has not been run with Antigravity Desktop.
   There is no
   prompt event and no `SessionEnd`: a prompt is the `PreInvocation` with `invocationNum` 0, and a
-  conversation is folded by the next session start in its repository once its transcript has been
-  quiet for ten minutes. Context goes back as `injectSteps`: a persistent `systemMessage` at
+  conversation is folded by the `Stop` of the next conversation in its repository once its
+  transcript has gone quiet before that conversation began (a host with no `SessionEnd` would
+  otherwise wait ten minutes, `fold.STALE_S`), or by the next session start once it has. Context
+  goes back as `injectSteps`: a persistent `systemMessage` at
   `SessionStart`, an `ephemeralMessage` (dropped after the turn) at `PreInvocation`. Calls a subagent
   makes are not in the transcript and are not seen. Transcript token fields are absent from older
-  agy versions (unknown, not zero), and the transcript names no model, so session cost is priced
-  on the ledger's labelled fallback. Works across Windows, macOS, and Linux (tested on `agy` 1.5.1
+  agy versions (unknown, not zero). On versions that write the billed model per model call, the
+  session is priced by it with the effort suffix off (`gemini-4-carbon-high` is
+  `gemini-4-carbon`; effort is a per-session setting, not a price); a conversation that names
+  none records `antigravity` and is priced on the ledger's labelled fallback, as is a billed id
+  in no price table. Works across Windows, macOS, and Linux (tested on `agy` 1.5.1
   and 1.5.2 on Windows 11, macOS, and Linux; on Windows, terminal commands run through the plugin's
   `scripts\te.cmd`, in the repository).
 * **Factory Droid (experimental)** — micro-skills, the loop guard and session cost, on 0.233.0

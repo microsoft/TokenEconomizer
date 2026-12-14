@@ -35,6 +35,8 @@ _EXIT_RE = re.compile(r"Command exited with code (-?\d+)")
 _PREFIX_RE = re.compile(r"(?:Created At|Completed At):|A pre-tool hook changed the arguments")
 _TOKENS = (("input_tokens", "input_tokens"), ("cache_read_tokens", "cache_read_input_tokens"),
            ("output_tokens", "output_tokens"))
+# The effort suffix agy puts on a model id (`gemini-4-neon-high`); the longest wins.
+_EFFORTS = ("-xhigh", "-high", "-medium", "-low")
 _ARG_CAP = 2000          # characters of an unmapped tool's string argument that are kept
 
 # agy tool -> (name the mechanisms read, {their argument: agy's argument names, first found})
@@ -205,11 +207,15 @@ def antigravity_session_to_claude(path, out_path):
 def antigravity_session_usage(path):
     """Token breakdown over the planner rows that report usage; {} when none does. `input_tokens`
     is fresh input only, as agy writes it, so cached re-reads are `cache_read_input_tokens`.
-    The transcript names no model, so `model` is "antigravity": an id no price table has, which
-    the ledger prices on its labelled fallback curve (with none it would be the Claude curve)."""
+
+    `model` is the id agy bills, without its effort suffix (`gemini-4-neon-high` is
+    `gemini-4-neon`: the effort is a per-session setting, not a different price). Rows that name
+    no model -- older agy -- keep the old `antigravity` label, an id no price table has, which the
+    ledger prices on its labelled fallback curve (with none it would be the Claude curve)."""
     totals = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
               "output_tokens": 0}
     requests = 0
+    models = {}
     for row in _records(path):
         if row.get("type") != "PLANNER_RESPONSE":
             continue
@@ -220,9 +226,23 @@ def antigravity_session_usage(path):
                 totals[dst] += v
                 seen = True
         requests += seen
+        name = row.get("model")
+        if isinstance(name, str) and name.strip():
+            billed = _billed_model(name)
+            models[billed] = models.get(billed, 0) + 1
     if not requests:
         return {}
-    return dict(totals, requests=requests, model="antigravity")
+    model = max(sorted(models), key=models.get) if models else "antigravity"
+    return dict(totals, requests=requests, model=model)
+
+
+def _billed_model(name):
+    """The model id a price table would know: an effort suffix off, and lower case."""
+    key = name.strip().lower()
+    for suffix in _EFFORTS:
+        if key.endswith(suffix) and len(key) > len(suffix):
+            return key[:-len(suffix)]
+    return key
 
 
 def antigravity_prompt_count(path):

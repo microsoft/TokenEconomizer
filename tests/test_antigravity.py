@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -305,6 +306,27 @@ def test_usage_sums_the_rows_that_report_it_and_skips_the_rest(tp):
         None, "no_usage")
 
 
+def test_usage_names_the_model_agy_billed_and_drops_its_effort_suffix(tp):
+    t = Transcript(tp)
+    t.prompt("go")
+    t.call([sh("a")], [out(0)])
+    t._add(source="MODEL", type="PLANNER_RESPONSE", model="gemini-4-carbon-medium",
+           input_tokens=1, output_tokens=2)
+    t._add(source="MODEL", type="PLANNER_RESPONSE", model="gemini-4-carbon-high",
+           input_tokens=1, output_tokens=2)
+    u = trace.antigravity_session_usage(str(tp))
+    assert u["model"] == "gemini-4-carbon"          # the most common id, effort off
+    from tokeneconomizer.plugin import accounting
+    assert accounting.effective(u)[1] == "model"    # priced by its model, not the fallback
+
+    neon = Transcript(tp.parent / "neon.jsonl")
+    neon._add(source="MODEL", type="PLANNER_RESPONSE", model="gemini-4-neon-xhigh",
+              input_tokens=1)
+    nu = trace.antigravity_session_usage(str(neon.path))
+    assert nu["model"] == "gemini-4-neon"           # no effort suffix in the record
+    assert accounting.effective(nu)[1] == "fallback"  # neon is in no price table yet
+
+
 def test_the_trace_conversion_feeds_the_mechanisms_and_prompts_are_counted(tp, tmp_path):
     t = Transcript(tp)
     t.prompt("first")
@@ -425,9 +447,50 @@ def test_a_stuck_turn_is_redirected_through_an_ephemeral_message(tp, tmp_path, e
     assert any("Process check (automated)" in s["ephemeralMessage"] for s in steps)
 
 
+def test_stop_folds_a_conversation_that_ended_before_this_one_started(tmp_path, env):
+    from test_live_hooks import store_for
+    repo = tmp_path / "repo"
+    (repo / ".git" / "info").mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/acme/widget.git\n')
+    ws = str(repo)
+
+    def call(event, cid, path, **extra):
+        buf = io.StringIO()
+        hook.main(["--host", "antigravity", "--event", event], io.StringIO(json.dumps(dict(
+            {"hook_event_name": event, "conversationId": cid, "workspacePaths": [ws],
+             "transcriptPath": str(path), "lastUserInput": "go"}, **extra))), buf, env)
+        return json.loads(buf.getvalue() or "{}")
+
+    def brain(cid):
+        d = tmp_path / "brain" / cid / ".system_generated" / "logs"
+        d.mkdir(parents=True)
+        return d / "transcript_full.jsonl"
+
+    def folded():
+        return store_for(env, repo, "antigravity").read("folded.json") or {}
+
+    first = brain("cid-first")
+    t = Transcript(first)
+    call("SessionStart", "cid-first", first)
+    t.prompt("go")
+    call("PreInvocation", "cid-first", first, invocationNum=0)
+    t.call([sh("a")], [out(0)])
+    call("Stop", "cid-first", first, terminationReason="NO_TOOL_CALL", executionNum=1)
+    old = time.time() - 60
+    os.utime(first, (old, old))     # a minute quiet: over, but inside fold.STALE_S
+
+    second = brain("cid-second")
+    call("SessionStart", "cid-second", second)
+    assert "cid-first" not in folded()      # 60s is under STALE_S: nothing folds yet
+    call("Stop", "cid-second", second, terminationReason="NO_TOOL_CALL", executionNum=1)
+    assert "cid-first" in folded()          # it ended before this conversation began
+    assert "cid-second" not in folded()     # this one has not ended
+
+
 # ---- the side call -------------------------------------------------------------------------
-def test_antigravity_makes_no_side_call(monkeypatch):
-    # agy has no option that runs a turn with every tool off, and a side call's prompt holds
+def test_antigravity_makes_no_side_call(monkeypatch):    # agy has no option that runs a turn with every tool off, and a side call's prompt holds
     # text a repository controls: the proposer and the judge get no runner.
     started = []
     monkeypatch.setattr(sidecall.subprocess, "run", lambda *a, **k: started.append(a))
