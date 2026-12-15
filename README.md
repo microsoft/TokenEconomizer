@@ -75,7 +75,9 @@ letter above is a setting, shown with its default ([Settings](#settings)), and e
 off. The plugin announces each action in one line, and if any part of it fails, your session
 carries on as if it were not installed. Its model calls (the fact proposer, and the judge with the
 redirect it writes) run through your own agent, on the same plan or login, and their cost is
-included in its reports. What it learns stays on your machine, in `~/.tokeneconomizer`.
+included in its reports. What it learns stays on your machine, in `~/.tokeneconomizer`. You can
+choose to [export test runner repairs](plugin/README.md#sharing-test-runner-repairs) to a file
+in the checkout for review and sharing.
 
 ## Results
 

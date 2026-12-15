@@ -777,6 +777,8 @@ repository is not used by Codex there), while settings are shared by every agent
 | `microskills` | the facts it injects at session start, and those still forming |
 | `microskills forget ID …` | stop injecting the facts with these ids (as `microskills` lists them), and never learn them again under that id or from the same evidence; an unknown id changes nothing |
 | `microskills unforget ID …` | bring forgotten facts back, with the evidence they had |
+| `microskills export` | write selected test runner repairs to [`.tokeneconomizer/facts.json`](#sharing-test-runner-repairs) |
+| `microskills import` | read that file once and add new candidates for this agent |
 | `toolprune` | the deny list: what it left out, what it would leave out next, and the evidence |
 | `toolprune apply [ITEM …]` | apply a waiting proposal (with `toolprune=propose`), or the named items; from the next session |
 | `toolprune restore [ITEM …]` | give back the plugin's entries (all, or the named ones); they are not removed again |
@@ -806,7 +808,7 @@ How to run them:
 | Antigravity CLI | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host antigravity <command>` (on Windows: `<plugin>\scripts\te.cmd --host antigravity <command>`, in the repository) |
 | Factory Droid | `/tokeneconomizer-<command>` | `~/.tokeneconomizer/bin/te --host droid <command>` |
 
-`doctor`, `history`, `repomap` and `microskills forget`/`unforget` run from a terminal (or as `/te …` on
+`doctor`, `history`, `repomap` and the `microskills` actions run from a terminal (or as `/te …` on
 Pi); there is no slash command or Codex skill for them. Quote a fact id that holds spaces or shell
 characters: `te microskills forget 'form_repair:run_tests:pytest -q'`.
 
@@ -818,6 +820,62 @@ its interactive mode only and asks before each: choose **Yes**.
 The launcher in `~/.tokeneconomizer/bin` is written by the first session; before that, use
 `/path/to/TokenEconomizer/plugin/scripts/te`. From a plain terminal, `--host` defaults to the
 agent that last worked in the repository.
+
+### Sharing test runner repairs
+
+From a Git checkout, export the repairs this agent would include in its environment facts.
+Review the file before committing it. On another machine, review it and import it once.
+
+```sh
+te --host claude microskills export
+cat .tokeneconomizer/facts.json
+
+# In the other checkout, after pulling the file
+te --host claude microskills import
+te --host claude microskills
+```
+
+Hooks never read or write this file. Import leaves the settings alone. With micro-skills off
+(the default), the candidates wait until you enable environment learning, for example with
+`te config set microskills=envfacts`. They start with no evidence. Only local sessions can
+confirm a repair, even if the failing and working commands ran in different sessions.
+Existing, retired and forgotten ids are left alone. Use `microskills forget ID` to suppress
+a seed locally. A repair needs three local confirmations to become active and has to pass the
+normal firing gate, which requires at least four exercised test sessions and a 40% firing rate.
+Plan on at least four sessions on the receiving machine before a seeded repair can be injected.
+
+Version 1 accepts only specific test runner commands for pytest, tox, nox, Jest, Vitest,
+RSpec and PHPUnit, and only a missing command or module. For example, a missing `pytest`
+repaired by `python -m pytest` can be shared. The file contains no free text, environment
+values, absolute paths, hosts, tool preferences, transcripts or counters. Its records name
+the fact fields explicitly, so consumers do not need to parse them out of the fact ID:
+
+```json
+{
+  "facts": {
+    "form_repair:run_tests:pytest": {
+      "error": "command_missing",
+      "family": "form_repair",
+      "failing_form": "pytest",
+      "intent": "run_tests",
+      "working_form": "python -m pytest"
+    }
+  },
+  "version": 1
+}
+```
+
+To track just this file, add these lines to the checkout's `.gitignore`:
+
+```gitignore
+/.tokeneconomizer/*
+!/.tokeneconomizer/facts.json
+```
+
+Each export compares this agent's selection with its last export in this checkout. It removes
+previously exported repairs that no longer qualify and keeps independent edits by teammates.
+If both sides changed the same id differently, the command reports the id and leaves the
+file alone. Review that entry and resolve the difference before exporting again.
 
 ## Settings
 

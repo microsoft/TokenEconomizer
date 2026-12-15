@@ -46,7 +46,7 @@ MIGRATE_RESPAWN_S = 600     # a background migration started this recently is st
 _FIELDS = ("root", "key", "label", "remote", "how")
 # A fold derives these from session logs, so a merge keeps one side's and folds the other
 # side's sessions again; the guard's envelope comes from Stop hooks instead and is concatenated.
-LEARNED = ("injection.json", "untool.json", "mechanisms")
+LEARNED = ("injection.json", "untool.json", "mechanisms", "portable")
 
 
 def repos_dir(root):

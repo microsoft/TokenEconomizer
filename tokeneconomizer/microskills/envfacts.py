@@ -84,7 +84,8 @@ class EnvFact:
         return self.life.state
 
     def injectable(self):
-        return self.life.injectable()
+        return self.life.injectable() and ("suggested" not in self.params
+                                           or self.working_form() is not None)
 
     def firing_rate(self):
         return self.life.firing_rate()
@@ -97,8 +98,7 @@ class EnvFact:
             if b is None:
                 return ""
             e = self._best("error_counts") or "module_missing"
-            return (f"{_usage(p['a'])} fails here with {_ERROR_PHRASE.get(e, e)}; "
-                    f"{_usage(b)} works.")
+            return repair_claim(p["a"], b, e)
         if self.family == "boundary":
             hosts = [h for h, _ in Counter(p.get("hosts", {})).most_common(3)]
             return ("Outbound connections to " + _join(hosts) +
@@ -135,6 +135,10 @@ class EnvFact:
         (`python tests/runtests.py`, not `cd tests && python runtests.py`) whenever one of them
         has a good record at all. None when no form has: then the fact makes no claim."""
         c = self.params.get("b_counts") or {}
+        # A suggested command can run on a machine where the bare one also works.
+        # It cannot displace an AbsentTool fact or make a claim until both sides ran here.
+        if "suggested" in self.params and not any(self.params["error_counts"].values()):
+            return None
         bad = self.params.get("b_fails") or {}
         net = {k: v - bad.get(k, 0) for k, v in c.items() if v > bad.get(k, 0)}
         pool = {k: n for k, n in net.items() if not _moves_shell(k)} or net
@@ -214,6 +218,11 @@ def _usage(form, args=" …"):
     agent whose shell keeps its directory between calls (Claude Code) that typed the bare
     `cd` would run every later command in DIR, where the next `cd DIR` fails."""
     return f"`({form}{args})`" if _moves_shell(form) else f"`{form}{args}`"
+
+
+def repair_claim(a, b, error):
+    return (f"{_usage(a)} fails here with {_ERROR_PHRASE.get(error, error)}; "
+            f"{_usage(b)} works.")
 
 
 def _root(form):
@@ -324,19 +333,21 @@ class EnvFactsDistiller(Forgetting):
         lines, groups = [], {}
         for f in facts:
             if f.family == "form_repair":
-                groups.setdefault(_root(f.working_form() or ""), []).append(f)
+                key = (_root(f.working_form() or ""), f.params.get("source"))
+                groups.setdefault(key, []).append(f)
             else:
                 lines.append(f.claim())
-        for _root_key, fs in groups.items():
+        for (_, source), fs in groups.items():
+            note = " (seeded from .tokeneconomizer/facts.json)" if source == "portable" else ""
             if len(fs) == 1:
-                lines.insert(0, fs[0].claim())
+                lines.insert(0, fs[0].claim() + note)
                 continue
             a_forms = _join([_usage(f.params["a"]) for f in fs])
             errs = sorted({_ERROR_PHRASE.get(f._best("error_counts") or "", "") for f in fs}
                           - {""})
             bs = sorted({_usage(f.working_form()) for f in fs})
             lines.insert(0, f"{a_forms} fail here ({', '.join(errs) or 'environment error'}); "
-                            f"{_join(bs)} {'works' if len(bs) == 1 else 'work'}.")
+                            f"{_join(bs)} {'works' if len(bs) == 1 else 'work'}." + note)
         return lines
 
     # ---- update --------------------------------------------------------------------
@@ -368,16 +379,19 @@ class EnvFactsDistiller(Forgetting):
                 # resolution problem; only a bare form can be "repaired" by a fuller one.
                 fails = [o for o in fails if is_bare(o.form)]
             for a in fails:
-                if not any(typed_ok(o) and o.call > a.call and _repairs(o.form, a.form, intent)
-                           for o in seq):
-                    continue
                 fid = f"form_repair:{intent}:{a.form}"
                 f = self.facts.get(fid)
+                paired = any(typed_ok(o) and o.call > a.call and _repairs(o.form, a.form, intent)
+                             for o in seq)
+                if not paired and not (f and "suggested" in f.params):
+                    continue
                 if f is None:
                     f = EnvFact(fid, "form_repair", high=False,
                                 params={"intent": intent, "a": a.form,
                                         "b_counts": {}, "error_counts": {}})
                     self.facts[fid] = f
+                if paired:
+                    f.params.pop("suggested", None)  # locally discovered, as for an unseeded run
                 f.params["error_counts"][a.outcome] = f.params["error_counts"].get(a.outcome, 0) + 1
             # A session is one piece of evidence per form: every form that worked as typed adds
             # one, and a known working form that failed as typed (and never worked) takes one
@@ -391,6 +405,10 @@ class EnvFactsDistiller(Forgetting):
                 if f.family != "form_repair" or f.params["intent"] != intent:
                     continue
                 for form in ok:
+                    # Until this checkout discovers a pair itself, only the suggested
+                    # alternative can confirm a seed. An unrelated test run cannot.
+                    if "suggested" in f.params and form != f.params["suggested"]:
+                        continue
                     if _repairs(form, f.params["a"], intent):
                         f.params["b_counts"][form] = f.params["b_counts"].get(form, 0) + 1
                 fails_ = f.params.setdefault("b_fails", {})
@@ -402,9 +420,10 @@ class EnvFactsDistiller(Forgetting):
             exercised = bool(seq)
             a_failed = any(o.form == a_form and form_failed(o) for o in seq)
             b_forms = set(f.params["b_counts"])
-            b_ran = any(o.form in b_forms and form_worked(o) for o in seq) or \
-                any(form_worked(o) and not is_bare(o.form) and _repairs(o.form, a_form, intent)
-                    for o in seq)
+            b_ran = any(o.form in b_forms and form_worked(o) for o in seq) or (
+                "suggested" not in f.params and any(
+                    form_worked(o) and not is_bare(o.form) and _repairs(o.form, a_form, intent)
+                    for o in seq))
             # Contradiction: the bare form ran the TEST RUNNER or build tool without an
             # environment error. A bare interpreter one-liner succeeding is not evidence
             # (pure-Python packages import from the working tree under any interpreter).

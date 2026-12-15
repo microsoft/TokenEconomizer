@@ -173,10 +173,19 @@ def forget_facts(repo, root, ids, vocab=None, undo=False):
     return out
 
 
-def forgotten_facts(repo, root, vocab=None):
-    """{id: the claim it made} for every forgotten fact saved under `root`."""
-    out = {}
+def saved_fact_details(repo, root, vocab=None):
+    """Forgotten claims and portable seeds, even before a first fold updates the cache."""
+    from .envfacts import EnvFactsDistiller
+    gone, seeds = {}, {}
     for layer in _saved_layers(repo, root, vocab):
         for fid, rec in layer.forgotten.items():
-            out.setdefault(fid, rec.get("claim", ""))
-    return out
+            gone.setdefault(fid, rec.get("claim", ""))
+        if isinstance(layer, EnvFactsDistiller):
+            seeds.update((fid, fact) for fid, fact in layer.facts.items()
+                         if fact.params.get("source") == "portable")
+    return gone, seeds
+
+
+def forgotten_facts(repo, root, vocab=None):
+    """{id: the claim it made} for every forgotten fact saved under `root`."""
+    return saved_fact_details(repo, root, vocab)[0]

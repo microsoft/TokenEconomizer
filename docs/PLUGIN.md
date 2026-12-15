@@ -748,11 +748,20 @@ was not.)
 
 ## 4. State and privacy
 
-All state is local, under `$TOKENECONOMIZER_HOME` (default `~/.tokeneconomizer`), one directory
+Live state is local, under `$TOKENECONOMIZER_HOME` (default `~/.tokeneconomizer`), one directory
 per repository and host: the mechanisms' own state, `ledger.jsonl` (one priced record per
 session), `events.jsonl` (every injection, redirect and still-stuck notice), and per-session guard state.
 Uninstalling the plugin leaves this directory; delete it to forget. `te repos` lists what it
 holds.
+
+Only an explicit [`te microskills export`](../plugin/README.md#sharing-test-runner-repairs)
+writes a copy of selected test runner repairs to `.tokeneconomizer/facts.json` at the checkout
+root. The file holds versioned, enumerated command pairs and error classes. No hook reads it.
+`te microskills import` validates the entire file and seeds new candidates in this agent's
+environment layer. The local lifecycle owns all evidence, retirement and forgetting. A seed
+lets a failure in one session and a working alternative in another contribute to the same
+repair. The alternative must itself run locally before it can be recommended. Rendered facts
+identify their source, and the normal firing gate, lint and size limits apply.
 
 Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
 

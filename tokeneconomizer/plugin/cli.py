@@ -7,6 +7,8 @@
                                       `te microskills`); they are not learned again
                                       under that id or from the same evidence
     te microskills unforget ID ...    bring forgotten facts back, as they were
+    te microskills export             share selected test runner repairs in .tokeneconomizer/facts.json
+    te microskills import             seed local candidates from that file
     te toolprune show                 the proposed deny list, and the evidence behind it
     te toolprune apply [ITEM ...]     write the proposal (or the named items) to the repository's
                                       settings: tools (Claude Code), capabilities (Codex) or
@@ -310,29 +312,58 @@ def cmd_microskills(args):
         print(f"`microskills {args.action}` takes no ids; did you mean `microskills forget "
               f"{' '.join(args.ids)}`?")
         return 2
+    if args.action in ("export", "import"):
+        return _microskills_transfer(args)
+    from tokeneconomizer.microskills.stage import saved_fact_details
     ctx = _ctx(args)
     inj = ctx.store.read("injection.json") or {}
+    gone, seeds = saved_fact_details(ctx.repo.label, ctx.store.path("mechanisms"))
     if ctx.config.microskills == "off":
         print(f"micro-skills is off here (the default). `config set microskills=on` turns it on: "
               f"facts are then learned from finished sessions, and a model proposes more every "
               f"{ctx.config.microskills_propose_every} sessions, through this agent")
-        if not inj:
+        if not inj and not seeds and not gone:
             return 0
     text = inj.get("rendered") or ""
     print(text.rstrip() or "(nothing injected yet: no fact has cleared its firing gate)")
     facts = inj.get("facts") or {}
-    rows = [(k, v) for k, v in facts.items() if isinstance(v, dict) and "state" in v]
+    rows = {k: v for k, v in facts.items() if isinstance(v, dict) and "state" in v}
+    for fid, seed in seeds.items():
+        rows.setdefault(fid, {"state": seed.state,
+                              "fire": f"{seed.life.fire_num}/{seed.life.fire_den}"})
     if rows:
         print("\nfacts tracked:")
-        for k, v in sorted(rows):
+        for k, v in sorted(rows.items()):
+            note = ""
+            if k in seeds:
+                b = seeds[k].params.get("suggested") or seeds[k].working_form()
+                note = f" (seeded from .tokeneconomizer/facts.json{', ' + b if b else ''})"
             print(f"  {v.get('state', '?'):9s} fire={v.get('fire', '?'):>5s} "
-                  f"{'INJECTED' if v.get('inject') else '        '} {k}")
-    from tokeneconomizer.microskills import forgotten_facts
-    gone = forgotten_facts(ctx.repo.label, os.path.join(ctx.store.base, "mechanisms"))
+                  f"{'INJECTED' if v.get('inject') else '        '} {k}{note}")
     if gone:
         print("\nforgotten (`microskills unforget ID` brings one back):")
         for k, claim in sorted(gone.items()):
             print(f"  {k}" + (f"  ({_short(claim)})" if claim else ""))
+    return 0
+
+
+def _microskills_transfer(args):
+    from . import portable
+    try:
+        ctx = _ctx(args)
+        ids = portable.transfer(ctx, args.action)
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"microskills {args.action} failed (.tokeneconomizer/facts.json): {e}")
+        return 1
+    if args.action == "export":
+        print(f".tokeneconomizer/facts.json contains {len(ids)} repair(s); review before committing")
+    else:
+        print(f"imported {len(ids)} candidate(s) from .tokeneconomizer/facts.json "
+              f"for {ctx.host.name}; only local sessions count as evidence")
+        if "envfacts" not in ctx.config.microskills:
+            print("environment learning is off; `config set microskills=envfacts` enables it")
+    for fid in ids:
+        print(f"  {fid}")
     return 0
 
 
@@ -1014,9 +1045,10 @@ def build_parser():
                    help="briefly explain current settings and saved state (no model calls)")
     p.set_defaults(fn=cmd_status)
     p = add("microskills", "facts")
-    p.add_argument("action", nargs="?", default="show", choices=("show", "forget", "unforget"),
-                   help="show the facts (default); forget: stop injecting them and never learn "
-                        "them again; unforget: bring forgotten facts back")
+    p.add_argument("action", nargs="?", default="show",
+                   choices=("show", "forget", "unforget", "export", "import"),
+                   help="show facts (default), forget or unforget ids, export test runner "
+                        "repairs to .tokeneconomizer/facts.json or import them as candidates")
     p.add_argument("ids", nargs="*", metavar="ID", help="fact ids, as `te microskills` lists them")
     p.set_defaults(fn=cmd_microskills)
     p = add("toolprune", "untool")
