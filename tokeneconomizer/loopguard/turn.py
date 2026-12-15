@@ -606,6 +606,7 @@ class TurnGuard:
         abort, reason = assess_abort(self.st, envelope=envelope, judge=wired, thr=thr)
         if not abort:
             if (thr.get("nudge_on_ambiguous") and reason == "judge-ambiguous-spared"
+                    and envelope is not None and self.cum_turns >= envelope
                     and self.nudges_done < nudge_budget):
                 return self._stop("nudge", "ambiguous-past-envelope", envelope)
             return None
