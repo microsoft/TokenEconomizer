@@ -245,8 +245,10 @@ ln -s "$PWD/TokenEconomizer/plugin/opencode/tokeneconomizer.ts" ~/.config/openco
 
 The one file serves both generations: opencode 1.x reads its `server` entry, 2.x its `setup`.
 Start `opencode` and send a prompt, then check in the repository with
-`~/.tokeneconomizer/bin/te --host opencode status`. opencode has no plugin commands, so the
-plugin's commands run from a terminal.
+`~/.tokeneconomizer/bin/te --host opencode status`, or in an opencode 2.x session with
+`/tokeneconomizer/status` (the plugin also registers `/tokeneconomizer/microskills`,
+`/tokeneconomizer/config` and `/tokeneconomizer/repos`). On 1.x the plugin's commands run from a
+terminal.
 
 **Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI and one-shot
 runs)

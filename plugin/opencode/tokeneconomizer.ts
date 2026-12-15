@@ -665,6 +665,60 @@ const setupV2 = async (ctx: any) => {
     });
   } catch { /* no tool.hook("execute.after") on this release */ }
 
+  // Slash commands run `te` in the plugin's own server, so 2.x needs no markdown command file
+  // to install. 1.x has no command transform, so its commands stay on the terminal.
+  if (!disabled()) {
+    try {
+      const commands: [string, string][] = [
+        ["status", "Show what TokenEconomizer has learned for this repository and what it has done"],
+        ["microskills", "Show the repository facts (micro-skills) TokenEconomizer learned and injects at session start"],
+        ["config", "Show or change TokenEconomizer's settings - turn each mechanism on or off, or tune it"],
+        ["repos", "List every repository TokenEconomizer keeps state for, or merge one repository's state into another"],
+      ];
+      await ctx.command.transform((editor: any) => {
+        for (const [name, description] of commands) {
+          editor.add({
+            name: `tokeneconomizer/${name}`,
+            description,
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              const args = String(prompt?.text ?? "").trim();
+              const line = args ? `${name} ${args}` : name;
+              let out = "";
+              try {
+                // `te` splits the line itself (shlex), so a quoted value stays one argument.
+                const [program, argv] = launch("te", [
+                  "--host", "opencode", "--cwd", directory, "--argline", line,
+                ]);
+                const res = spawnSync(program, argv, {
+                  ...HIDDEN,
+                  env: childEnv(),
+                  encoding: "utf8",
+                  timeout: HOOK_TIMEOUT_MS,
+                  maxBuffer: 16 * 1024 * 1024,
+                  stdio: ["ignore", "pipe", "pipe"],
+                });
+                out = `${res.stdout ?? ""}${res.stderr ?? ""}`.trim();
+                if (res.error) out = `te failed: ${res.error.message}`;
+                else if (!out && res.status) out = `te exited with status ${res.status}`;
+              } catch (e) {
+                out = `te failed: ${e instanceof Error ? e.message : String(e)}`;
+              }
+              if (!out) out = "te: no output";
+              let fence = "```";
+              while (out.includes(fence)) fence += "`";
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                delivery,
+                text: `TokenEconomizer ran \`${line}\`. Output:\n\n${fence}\n${out}\n${fence}\n\nShow this output verbatim in a code block. Add nothing unless the output contains a warning or a rejected setting, in which case explain it in one sentence.`,
+              });
+            },
+          });
+        }
+      });
+    } catch { /* no command.transform on this release */ }
+  }
+
   const controller = new AbortController();
   (async () => {
     try {
