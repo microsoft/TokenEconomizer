@@ -287,8 +287,10 @@ class LiveConfig:
                 if not 0.0 <= v <= 1.0:
                     raise ValueError("must be between 0 and 1")
             elif isinstance(cur, bool):
-                v = value if isinstance(value, bool) else str(value).strip().lower() in (
-                    "1", "true", "yes", "on")
+                word = str(value).strip().lower()
+                if not isinstance(value, bool) and word not in _ON + _OFF:
+                    raise ValueError("must be on or off")
+                v = value if isinstance(value, bool) else word in _ON
             elif isinstance(cur, int):
                 if isinstance(value, bool):
                     raise ValueError("not a number")
