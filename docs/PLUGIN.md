@@ -470,6 +470,54 @@ model's part scripted, so whether a real model follows the request is not shown 
   terminal UI reloads the session. Hermes Agent: its turn-end hook cannot continue the turn.
   Cursor, the Antigravity CLI and Factory Droid need an account to run, and were not checked.
 
+The same day, the whole ask with the plugin installed as `plugin/README.md` says, on Codex,
+Copilot CLI, Grok Build and Pi as well (stub model; a stand-in form through
+`TE_FEEDBACK_FORM`; the agent in a network namespace of its own): on each, Share sent the
+summary -- equal to one computed apart from the hooks -- with the answer and the comment as
+typed; Not now and Don't ask again sent nothing; a headless run (`codex exec`, `copilot -p`,
+`grok -p`, `pi -p`, `--mode json`, `--mode rpc`) asked nothing. Found on the way:
+
+* Codex's terminal UI runs hooks, and the model's commands, in a long-lived
+  `codex app-server --managed-daemon`, with the environment the daemon started with: a changed
+  `TOKENECONOMIZER_HOME` or `TE_FEEDBACK_FORM` applies once the daemon restarts.
+* Copilot's `Stop` carries no last reply (the log's last `assistant.message` has it), and its
+  log records the ask that continued a turn as a `user.message` (not counted as a prompt).
+  Declining its `ask_user` form tells the model that the person "is not available" and to
+  "make good decisions"; the request says to run nothing then.
+* Grok's `Stop` carries `last_assistant_message`, and `backgroundTasks` in camelCase. Its
+  `shutdown` `Stop` asks nothing (only a turn that ended with `end_turn` is continued).
+* opencode 2.5.1's terminal UI does not show what the 2.x entry writes to stderr, so the start
+  line would be an ask spent unseen: on 2.x the plugin does not ask.
+
+**The feedback ask with real models, 2026-12-16** (through OpenRouter: Claude Code 2.1.348 with
+Claude Sonnet 5.5 and Haiku 5.5, Codex 0.178.0 with GPT-5.5 and GPT-5.6 Luna, Copilot CLI 1.0.127
+with Claude Sonnet 5.5 and Haiku 5.5, Grok Build 1.0.112 with Grok 4.7; a stand-in form; about
+$0.57 in all). Each ran Share after a small task, a turn ending on a question followed by Not
+now, and Don't ask again; Codex also an unrelated answer, Copilot a declined form.
+
+* Claude Code, Copilot and Grok: one call of the question tool, each question, option and the
+  whole summary word for word; then the one command the answers named, the comment through the
+  here-document as typed and unrun; nothing for Not now, or after Copilot's decline (which tells
+  the model the person "is not available" and to "make good decisions").
+* Changed after the first round, each then checked again with the same model:
+  * Codex's models shortened the questions to a line and left out the summary ("one short
+    message"), and GPT-5.5 answered only "OK" when the person had asked for just that: the
+    request now says to write the questions word for word and to ask regardless. GPT-5.5 also
+    opened the `feedback` skill mid-ask and followed it (output in a code block); the skill no
+    longer claims the ask.
+  * GPT-5.5 sometimes asks in a `commentary` message, which Codex folds away, and ends on a
+    final answer that is no question: the plugin reads the turn's messages in the rollout.
+  * Copilot: after a turn ending on a question, the plugin had recorded its check and did not
+    ask again in that session; the question is now looked at first.
+  * Claude Code's approval prompt warned that the command's `${...}` could not be checked: the
+    launcher is named by its path. Haiku preselected answers in Copilot's form: the request asks
+    for none. Choosing "I'll type one" with nothing typed now has the model ask for the comment.
+  * Grok's `ask_user_question` returns a typed answer as `user notes: <text>. You can now
+    continue ...`, and the comment reached the form with that period: the model is told to
+    leave it out.
+* Grok's auto-review blocks both commands ("not requested by the user"); the person approves
+  them by hand. Every agent shows the person the whole request, commands included.
+
 **The loop guard on every agent and mode, 2026-10-21** (Claude Code 2.1.306, Codex 0.163.0,
 Copilot CLI 1.0.101, Pi 1.3.0; every model through OpenRouter): each agent ran a provoked loop
 (an exercise of twelve failing edit-and-test cycles, with a small seeded envelope and pinned

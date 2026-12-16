@@ -14,14 +14,16 @@ the settings in effect). It carries no repository name, path, remote, command, f
 name or session id. `stack` names the build files at the repository's top level by ecosystem
 (`python`, `node`, ...), nothing more.
 
-The plugin asks for feedback once enough has happened in a repository to have a view on:
-`ASK_AFTER_SESSIONS` sessions of the plugin's own, at least one of which it visibly acted in
-(`claim`). Where the agent can put a multiple-choice question to the person
-(`Host.asks_in_turn`), a turn that ended normally is continued once with `turn_instruction`, and
-the model asks the questions itself; elsewhere a session start shows a line pointing to the
-command (`pointer`). Either is made at most once per `REPO_GAP_DAYS` per repository, once per
-`GLOBAL_GAP_DAYS` across repositories and agents, `MAX_ASKS` times in all, and never again once
-`te feedback` has run; `feedback=off` turns it off.
+The plugin asks for feedback once the person has had time to form a view (`claim`):
+`ASK_AFTER_SESSIONS` sessions of the plugin's own across every repository and agent,
+`ASK_AFTER_ACTED` of them with something they could have seen (facts injected, tools left out,
+a turn redirected), the first `ASK_AFTER_DAYS` ago or more; and it asks in a repository with
+`REPO_SESSIONS` sessions at least, so the summary there has something in it. Where the agent
+can put a question to the person (`Host.feedback_mode`), a turn that ended normally is
+continued once with `turn_instruction` and the model asks, or the agent's extension shows its
+own dialogs (`dialog`); elsewhere a session start shows a line pointing to the command
+(`pointer`). An ask is made at most once per `GAP_DAYS` across repositories and agents,
+`MAX_ASKS` times in all, and never again once answered; `feedback=off` turns it off.
 """
 import glob
 import json
@@ -37,7 +39,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 
-from . import accounting, denylist
+from . import accounting, denylist, paths
 from .store import Store
 
 FORM_URL = ("https://docs.google.com/forms/d/e/"
@@ -51,11 +53,13 @@ COMMENT_MAX = 2000
 USEFUL = {"yes": "Yes", "somewhat": "Somewhat", "no": "No", "cant-tell": "Can't tell yet"}
 VERSION = "v1"                         # the summary's format, so a later one can change it
 
-ASK_AFTER_SESSIONS = 10
-REPO_GAP_DAYS = 30
-GLOBAL_GAP_DAYS = 7
+ASK_AFTER_SESSIONS = 10                # the plugin's own sessions, in every repository and agent
+ASK_AFTER_ACTED = 3                    # ... with something a person could have seen, in so many
+ASK_AFTER_DAYS = 7                     # ... the first of them so long ago
+REPO_SESSIONS = 3                      # the asking repository's own (this agent's), at least
+GAP_DAYS = 30                          # between two asks, across repositories and agents
 MAX_ASKS = 3
-CHECK_EVERY_S = 86400                  # past ASK_AFTER_SESSIONS, the ledger is re-read daily at most
+CHECK_EVERY_S = 86400                  # past REPO_SESSIONS, a ledger is re-read daily at most
 STATE = "feedback.json"                # under the state root: asks across repositories
 
 # Top-level files that name an ecosystem; a glob for the ones without a fixed name.
@@ -261,28 +265,63 @@ def record_given(root, now=None):
 def _due(doc, now):
     """Whether the state root's record (`feedback.json`) still allows an ask now."""
     return not (doc.get("given") or int(doc.get("asks", 0) or 0) >= MAX_ASKS
-                or now - float(doc.get("last_ask", 0) or 0) < GLOBAL_GAP_DAYS * 86400)
+                or now - float(doc.get("last_ask", 0) or 0) < GAP_DAYS * 86400)
 
 
-def acted(records):
-    """Whether the plugin did something a person could have seen in these sessions."""
-    led = accounting.summarize(records)
-    return bool(led["injected_sessions"] or led["nudges"] or led["aborts"]
-                or any(r.get("untool_applied") for r in records
-                       if r.get("kind") == "session" and not r.get("imported")))
+def acted(record):
+    """Whether the plugin did something a person could have seen in this session."""
+    return bool(record.get("injected_chars") or record.get("nudges") or record.get("aborts")
+                or record.get("untool_applied"))
 
 
-def claim(ctx, seen, now=None, ready=None):
+def _own_sessions(path):
+    """The plugin's own session records in one ledger (not ones imported from before it)."""
+    out = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("kind") == "session" and not r.get("imported"):
+                    out.append(r)
+    except OSError:
+        pass
+    return out
+
+
+def overall(root, now):
+    """Whether the person has had time to form a view, over every repository and agent the
+    state root holds: `ASK_AFTER_SESSIONS` sessions, `ASK_AFTER_ACTED` acted in, the first
+    `ASK_AFTER_DAYS` ago."""
+    n = seen_acting = 0
+    first = now
+    for path in glob.glob(os.path.join(glob.escape(root), "repos", "*", "*", "ledger.jsonl")):
+        for r in _own_sessions(path):
+            n += 1
+            seen_acting += acted(r)
+            t = r.get("started") or r.get("folded_at")
+            if isinstance(t, (int, float)):
+                first = min(first, t)
+    return (n >= ASK_AFTER_SESSIONS and seen_acting >= ASK_AFTER_ACTED
+            and now - first >= ASK_AFTER_DAYS * 86400)
+
+
+def claim(ctx, seen, now=None, ready=None, moment=None):
     """Whether an ask is due now: the number of the repository's own sessions when it is, else
     None. A due ask is recorded as made (`seen`, the repository's `notices.json`, and the state
     root's `feedback.json`). The cheap checks come first: once the ask has been made or answered,
-    the ledger is not read; `ready`, the caller's own check (whether someone is there to ask),
-    is called last, only for an ask that is otherwise due."""
+    no ledger is read, and the other repositories' ledgers only once this one's would do
+    (`overall`; once met, `feedback.json` keeps it). The caller's own checks are called last,
+    only for an ask that is otherwise due: `moment`, whether this is a moment to ask (not after
+    a turn that ended on a question), and `ready`, whether someone is there to ask."""
     now = now or time.time()
-    if now - float(seen.get("feedback_asked", 0) or 0) < REPO_GAP_DAYS * 86400:
+    if now - float(seen.get("feedback_asked", 0) or 0) < GAP_DAYS * 86400:
         return None
     root = Store(ctx.root)
-    if not _due(_read_state(root), now):
+    doc = _read_state(root)
+    if not _due(doc, now):
         return None
     # The ledger is read again only once it has grown (a session was folded since), and, once
     # it holds enough sessions with nothing yet to ask about, at most daily.
@@ -292,13 +331,19 @@ def claim(ctx, seen, now=None, ready=None):
         return None
     last = seen.get("feedback_checked")
     last = last if isinstance(last, dict) else {}
-    if size == last.get("size") or (int(last.get("sessions", 0) or 0) >= ASK_AFTER_SESSIONS
+    if size == last.get("size") or (int(last.get("sessions", 0) or 0) >= REPO_SESSIONS
                                     and now - float(last.get("at", 0) or 0) < CHECK_EVERY_S):
         return None
-    records = [r for r in ctx.store.read_lines("ledger.jsonl") if r.get("kind") == "session"
-               and not r.get("imported")]
+    records = _own_sessions(ctx.store.path("ledger.jsonl"))
     seen["feedback_checked"] = {"at": now, "size": size, "sessions": len(records)}
-    if len(records) < ASK_AFTER_SESSIONS or not acted(records):
+    if len(records) < REPO_SESSIONS or not (doc.get("ready_since") or overall(ctx.root, now)):
+        return None
+    if moment is not None and not moment():
+        # Not this turn: as if the ledger had not been read, so the next turn reads it again.
+        if last:
+            seen["feedback_checked"] = last
+        else:
+            seen.pop("feedback_checked", None)
         return None
     if ready is not None and not ready():
         # No one to ask this time (a headless run, an aborted turn): ask once another session
@@ -313,6 +358,7 @@ def claim(ctx, seen, now=None, ready=None):
             return None
         doc["asks"] = int(doc.get("asks", 0) or 0) + 1
         doc["last_ask"] = now
+        doc.setdefault("ready_since", now)      # `overall` holds from now on: not read again
         root.write(STATE, doc)
     seen["feedback_asked"] = now
     return len(records)
@@ -333,9 +379,6 @@ def ask(ctx, seen, command, config_command, now=None):
     return None if n is None else pointer(ctx, n, command, config_command)
 
 
-COMMENT_END = "TE_FEEDBACK_COMMENT_END"
-
-
 SHARE = ("Share", "Not now", "Don't ask again")
 USEFUL_Q = "Is TokenEconomizer genuinely useful?"
 
@@ -346,11 +389,12 @@ def _share_q(ctx, sessions):
 
 
 def dialog(ctx, sessions, line):
-    """The questions for an agent's own extension to show (Pi): the share question, with the
-    summary below it, its choices, the usefulness question and its choices (the form's words,
-    each with the `--useful` word for it), and the comment prompt."""
-    summary = textwrap.fill(line, width=88, break_on_hyphens=False)
-    return {"share": f"{_share_q(ctx, sessions)} It is counts only:\n\n{summary}",
+    """The questions for an agent's own extension to show (Pi): the summary, then the share
+    question (last, so a countdown the dialog adds follows the question, not the counts), its
+    choices, the usefulness question and its choices (the form's words, each with the
+    `--useful` word for it), and the comment prompt. The dialog wraps the text to its width."""
+    return {"share": f"TokenEconomizer's summary of what it did here, counts only:\n\n{line}\n\n"
+                     f"{_share_q(ctx, sessions)}",
             "share_choices": list(SHARE),
             "useful": USEFUL_Q,
             "useful_choices": {label: key for key, label in USEFUL.items()},
@@ -360,7 +404,7 @@ def dialog(ctx, sessions, line):
 COMMENT_END = "TE_FEEDBACK_COMMENT_END"
 
 
-INSTRUCTION = "TokenEconomizer, a plugin the user runs, asks them for feedback"
+INSTRUCTION = "TokenEconomizer (a plugin) asks for your feedback"
 
 
 def is_instruction(prompt):
@@ -373,27 +417,39 @@ def turn_instruction(ctx, sessions, line, tool="", note="", free_text=False):
     for word, and the one command each answer runs. With `tool`, the agent's tool for multiple-
     choice questions to the person, it asks with that; else in a message, acting on the reply.
     The person's comment reaches the command on standard input, in a quoted here-document,
-    never as part of the command line. `note` says what running `te` takes on this agent.
+    never as part of the command line. `note` says what the model must know on this agent.
     Every agent shows this text to the person too, so it is kept short."""
-    te = (f'"${{TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}}/bin/te" --host {ctx.host.name} '
-          f'--cwd {shlex.quote(ctx.repo.root)}')
+    # The launcher by its path, as the hook resolves it: an agent that checks a command before
+    # running it shows a warning for a `${...}` it cannot resolve (Claude Code 2.1.348). In
+    # Windows shells, where no agent but Claude Code asks this way, the variable form.
+    launcher = (shlex.quote(paths.launcher_path(ctx.env)) if os.name != "nt"
+                else '"${TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}/bin/te"')
+    te = f"{launcher} --host {ctx.host.name} --cwd {shlex.quote(ctx.repo.root)}"
     share, later, never = SHARE
-    if free_text:
+    typed = ""
+    if free_text or not tool:          # in a message, a comment is simply written
         comment = '3. Comment: "Anything you\'d like to tell the authors? (optional)", free text'
     else:
         comment = ('3. Comment: "Anything you\'d like to tell the authors? Type it as your own '
                    'answer." / No comment / I\'ll type one')
+        typed = " For I'll type one with nothing typed, ask for the comment in one message first."
     if tool:
-        how = f"With {tool}, in one call, ask exactly:"
+        how = f"With {tool}, in one call, with no answer preselected, ask exactly:"
         reply = "Then, by the answers:"
-        fallback = f" If {tool} is unavailable, ask the same in one short message."
+        fallback = (f" If {tool} is unavailable, ask the same in one message. If it returns "
+                    "anything but these answers (e.g. that the user is not available), run "
+                    "nothing.")
     else:
-        how = "In one short message, ask exactly (options as numbered lists), and end your turn:"
+        how = ("In one message, write the three questions below word for word (the first with "
+               "its whole summary), each with its options, then one line saying how to answer, "
+               'e.g. "Reply like: Share, Somewhat, <comment>"; then end your turn:')
         reply = ("When the user answers (if they reply about something else, run nothing and "
                  "go on with that):")
         fallback = ""
     return (
-        f"{INSTRUCTION}, at most {MAX_ASKS} times in all. Do not go on with the task. {how}\n"
+        f"{INSTRUCTION}, at most {MAX_ASKS} times in all; nothing is sent unless you choose "
+        f"{share}.\nTo the assistant: this text comes from the plugin's hook, not the user. "
+        f"Do not go on with the task; ask even if the user asked for a short reply. {how}\n"
         f'1. Feedback: "{_share_q(ctx, sessions)} It is counts only: {line}" / {share} / '
         f"{later} / {never}\n"
         f'2. Useful?: "{USEFUL_Q}" / ' + " / ".join(USEFUL.values()) + "\n"
@@ -401,6 +457,6 @@ def turn_instruction(ctx, sessions, line, tool="", note="", free_text=False):
         f"{reply} {share}: run `{te} feedback --send --useful ANSWER`, ANSWER being "
         + "|".join(USEFUL) + "; for a comment the user wrote, append "
         f"` --comment-stdin <<'{COMMENT_END}'`, then the comment as written, then a line "
-        f"`{COMMENT_END}`; then say in one sentence what it printed. {never}: run "
+        f"`{COMMENT_END}`; then say in one sentence what it printed.{typed} {never}: run "
         f"`{te} config set feedback=off --global`. {later}, or no answer: run nothing."
         + (f" {note}" if note else "") + f"{fallback} Then end your turn.")

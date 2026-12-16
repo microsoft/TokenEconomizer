@@ -682,10 +682,15 @@ def cmd_feedback(args):
     sent, why = feedback.send(line, useful, comment) if send and useful else (False, "")
     if send and not useful:
         why = "--send needs --useful"
-    try:
-        feedback.record_given(ctx.root)
-    except OSError:
-        pass        # a read-only state root (Codex's sandbox): the answers matter, not the record
+    opened = False if sent or args.json or args.no_open else feedback.open_in_browser(url)
+    # Given, so the plugin stops asking: once sent, or once a person has the form open to
+    # submit (asked for, or opened after a failed send). Reading the summary as JSON, or a send
+    # that failed with only a link printed, gives nothing: the answers never arrived.
+    if sent or (not args.json and (opened or not send)):
+        try:
+            feedback.record_given(ctx.root)
+        except OSError:
+            pass    # a read-only state root (Codex's sandbox): the answers matter, not the record
     if args.json:
         print(json.dumps({"summary": line, "fields": fields, "useful": useful,
                           "comment": comment, "sent": sent, "url": url}, indent=2))
@@ -695,7 +700,6 @@ def cmd_feedback(args):
               f"{feedback.USEFUL[useful]}\"" if useful else "")
               + (" and your comment" if comment else "") + ". Thank you.")
         return 0
-    opened = False if args.no_open else feedback.open_in_browser(url)
     if send:
         print(f"Not sent ({why}). The form, with your answers filled in, to submit yourself:")
     elif useful:
@@ -778,8 +782,9 @@ def cmd_config(args):
         print(f"rejected: {e}")
         return 2
     print(f"{path}: {json.dumps(cur, sort_keys=True)}")
-    print("applies from the next hook call; a new fact-size cap applies once the next session "
-          "has been folded")
+    caps = {canonical(k) for k in updates} & {"microskills_max_facts", "microskills_max_tokens"}
+    print("applies from the next hook call" + ("; a new fact-size cap applies once the next "
+                                               "session has been folded" if caps else ""))
     if {canonical(k) for k in updates} & {"microskills", "loopguard", "droid_sidecall"} and sidecall.resume(
             ctx.host.name, ctx.root):
         print(f"the plugin's model calls through `{sidecall.call_name(ctx.host.name)}` will be "

@@ -7,7 +7,7 @@ The arguments I typed after the command are: "$ARGUMENTS".
 1. Unless they are `yes`, `somewhat`, `no` or `cant-tell` (then that is my answer to the second question, and you ask only the other two), ask me these three questions in one go, with your tool for multiple-choice questions if you have one, worded exactly:
    - "Share a summary of what TokenEconomizer did in this repository (counts only: no names, paths, commands or facts), with your answers below, with its authors?" Options: Share, Not now, Don't ask again.
    - "Is TokenEconomizer genuinely useful?" Options: Yes, Somewhat, No, Can't tell yet.
-   - "Anything you'd like to tell the authors?" Options: No comment, Write one (I choose Other and type it).
+   - "Anything you'd like to tell the authors?" Options: No comment, Write one (I type it as my own answer).
 2. By my answer to the first question:
    - Share: run the command for this shell, with ANSWER replaced by `yes`, `somewhat`, `no` or `cant-tell` for my answer to the second. Only if I typed a comment, give it to the command on standard input with `--comment-stdin`: in Bash, end the command with ` --comment-stdin <<'TE_FEEDBACK_COMMENT_END'`, then my comment exactly as typed, then a line `TE_FEEDBACK_COMMENT_END`; in PowerShell, put `@'`, my comment, and `'@ |` on the lines before the command, and add ` --comment-stdin` to its end.
    - Don't ask again: run the same command with `config set feedback=off --global` in place of `feedback --send --useful ANSWER`.

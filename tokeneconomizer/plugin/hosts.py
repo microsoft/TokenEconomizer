@@ -168,6 +168,11 @@ class Host:
     # worth a word of the model's context.
     start_notice_seen = False
 
+    def start_notice_shown(self, env):
+        """Whether a start notice reaches the person on this run (`start_notice_seen`, unless
+        the run says otherwise)."""
+        return self.start_notice_seen
+
     # How the feedback ask is made at the end of a turn (`feedback`): "model", the turn is
     # continued once (`continue_turn`) for the model to put the questions to the person, with
     # `question_tool` if it names one; "dialog", the Stop answer carries the questions for the
@@ -176,7 +181,7 @@ class Host:
     feedback_ask = ""
     question_tool = ""
     question_text = False              # whether `question_tool` takes a free-text answer
-    command_note = ""                  # what the model must know to run `te` on this agent
+    command_note = ""                  # what the model must know on this agent to act on it
 
     def feedback_mode(self):
         return self.feedback_ask
@@ -184,6 +189,11 @@ class Host:
     def can_ask(self, p):
         """Whether the turn this Stop ends is one to ask at the end of."""
         return self.stopped_normally(p)
+
+    def awaits_reply(self, p):
+        """Whether the turn ended on a question to the person, or with work still running
+        (`awaits_reply`): no moment to ask them something else."""
+        return awaits_reply(p)
 
     def continue_turn(self, text):
         """The Stop answer that has the model go on with `text` before the turn ends."""
@@ -450,6 +460,13 @@ class Codex(Host):
     def feedback_mode(self):
         return "" if os.name == "nt" else self.feedback_ask    # the command is POSIX sh
 
+    def awaits_reply(self, p):
+        # The model may ask in a `commentary` message, which the terminal UI folds away, and end
+        # on a `final_answer` that is no question ("I'll wait for the new name ..."; gpt-5.5).
+        return super().awaits_reply(p) or any(
+            awaits_reply({"last_assistant_message": text})
+            for text in _codex_turn_replies(self.transcript(p)))
+
     def turn_key(self, p):
         return str(p.get("turn_id") or "")
 
@@ -567,6 +584,10 @@ class OpenCode(Host):
 
     def headless(self, env, transcript=None):
         return str(env.get("TE_OPENCODE_MODE", "")).strip() == "run"
+
+    def start_notice_shown(self, env):
+        # 2.x's entry writes notices to its service's stderr, which the TUI does not show (2.5.1).
+        return self.start_notice_seen and env.get("TE_OPENCODE_NOTICES") != "stderr"
 
     def mechanism_trace(self, transcript_path, workdir):
         out = os.path.join(workdir, "opencode_trace.jsonl")
@@ -1090,6 +1111,9 @@ class Grok(Host):
     # `ask_user_question` tool shows a picker (`send_feedback`, a different tool, writes to xAI).
     feedback_ask = "model"
     question_tool = "ask_user_question"
+    # 1.0.112 hands back a typed answer as `user notes: <text>. You can now continue ...`.
+    command_note = ("ask_user_question ends a typed answer with a period of its own: leave that "
+                    "period out of the comment.")
 
     def feedback_mode(self):
         return "" if os.name == "nt" else self.feedback_ask    # the command is POSIX sh
@@ -1119,7 +1143,8 @@ class Grok(Host):
         for alias, own in (("session_id", "sessionId"), ("transcript_path", "transcriptPath"),
                            ("tool_name", "toolName"), ("tool_input", "toolInput"),
                            ("tool_response", "toolResult"), ("prompt_id", "promptId"),
-                           ("stop_hook_active", "stopHookActive")):
+                           ("stop_hook_active", "stopHookActive"),
+                           ("background_tasks", "backgroundTasks")):
             if p.get(alias) in (None, ""):
                 p[alias] = p.get(own)
         if not p.get("session_id"):
@@ -1260,7 +1285,12 @@ class Copilot(Host):
         return "" if self._vscode_chat or os.name == "nt" else self.feedback_ask
 
     def can_ask(self, p):
-        return self.stopped_normally(p) and _copilot_agent_mode(self.transcript(p)) != "autopilot"
+        return self.stopped_normally(p) and _copilot_turn(self.transcript(p))[0] != "autopilot"
+
+    def awaits_reply(self, p):
+        # Its Stop carries no last reply (1.0.127): the log has it.
+        return super().awaits_reply(p) or awaits_reply(
+            {"last_assistant_message": _copilot_turn(self.transcript(p))[1]})
 
     def transcript(self, p):
         # Only Stop carries `transcript_path`; the log's location is fixed by the session id.
@@ -1306,7 +1336,8 @@ class Copilot(Host):
         return trace.copilot_session_usage(transcript_path)
 
     def prompt_count(self, transcript_path):
-        return trace.copilot_prompt_count(transcript_path)
+        from .feedback import INSTRUCTION       # the feedback ask, logged as a prompt
+        return trace.copilot_prompt_count(transcript_path, skip=INSTRUCTION)
 
     def settle(self, transcript_path, wait_s=15.0, fresh_s=60.0):
         # Copilot writes `session.shutdown` -- the event that carries usage -- just AFTER the
@@ -1332,24 +1363,71 @@ class Copilot(Host):
 _PROMPT_FLAG = re.compile(r"\s(?:-p|--prompt)(?:[\s=]|$)")
 
 
-def _copilot_agent_mode(path, tail=262144):
-    """The mode of the session's latest turn (`interactive`, `autopilot`, ...) as its log
-    records it (`assistant.turn_start`, 1.0.127), or "" if the log says nothing."""
+def awaits_reply(p):
+    """Whether a turn ended on a question to the person (its last reply, as the Stop payload
+    carries it, ends with "?"), or with work of its own still running in the background: not a
+    moment to ask them something else. Claude Code 2.1.348 and Codex send
+    `last_assistant_message`; the Pi extension sends it too."""
+    p = p or {}
+    text = str(p.get("last_assistant_message") or "").rstrip().rstrip("*_`'\")]").rstrip()
+    return text.endswith("?") or bool(p.get("background_tasks"))
+
+
+def _codex_turn_replies(path, tail=262144):
+    """The texts of the assistant's messages in a Codex rollout since its last user message
+    (0.178.0: `response_item` records of a `message`), latest first."""
     try:
         with open(path, "rb") as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - tail))
             lines = fh.read().decode("utf-8", "replace").splitlines()
     except (OSError, TypeError):
-        return ""
+        return []
+    out = []
     for line in reversed(lines):
-        if '"assistant.turn_start"' not in line:
+        if '"response_item"' not in line or '"message"' not in line:
             continue
         try:
-            return str(((json.loads(line) or {}).get("data") or {}).get("agentMode") or "")
+            item = (json.loads(line) or {}).get("payload") or {}
         except (ValueError, AttributeError):
-            return ""
-    return ""
+            continue
+        if item.get("type") != "message":
+            continue
+        if item.get("role") != "assistant":
+            break
+        out.append(" ".join(str(c.get("text") or "") for c in item.get("content") or []
+                            if isinstance(c, dict)))
+    return out
+
+
+def _copilot_turn(path, tail=262144):
+    """The mode of the session's latest turn (`interactive`, `autopilot`, ...) as its log
+    records it (`assistant.turn_start`, 1.0.127), and the text of its last reply (the last
+    `assistant.message` with any): "" for what the log does not say."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - tail))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return "", ""
+    mode = reply = None
+    for line in reversed(lines):
+        kind = ("mode" if mode is None and '"assistant.turn_start"' in line else
+                "reply" if reply is None and '"assistant.message"' in line else "")
+        if not kind:
+            continue
+        try:
+            data = (json.loads(line) or {}).get("data") or {}
+        except (ValueError, AttributeError):
+            continue
+        if kind == "mode":
+            mode = str(data.get("agentMode") or "")
+        elif str(data.get("content") or "").strip():
+            reply = str(data["content"])
+        if mode is not None and reply is not None:
+            break
+    return mode or "", reply or ""
 
 
 def _ancestor_args(limit=4):
@@ -1488,7 +1566,8 @@ def command_name(host, name):
         return f"/te {name}"             # registered by the Pi extension
     if host == "codex":
         return f"$tokeneconomizer:{name}"    # the plugin's Codex skills
-    return f"te --host {host} {name}"
+    # No command inside the agent: the launcher the first session wrote, from a terminal.
+    return f"~/.tokeneconomizer/bin/te --host {host} {name}"
 
 
 def default_host(env=None, recent=None):

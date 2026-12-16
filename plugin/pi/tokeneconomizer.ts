@@ -110,9 +110,9 @@ async function hook(payload: Record<string, unknown>, mode: string): Promise<any
 
 /** A notice in the UI; on stderr in print and JSON modes, which have no UI and keep stdout for
  * the reply and the event stream -- so a headless stop, too, says why it happened. */
-function notify(ctx: ExtensionContext, text: unknown) {
+function notify(ctx: ExtensionContext, text: unknown, level: "info" | "warning" = "info") {
   if (typeof text !== "string" || !text) return;
-  if (ctx.hasUI) ctx.ui.notify(text, "info");
+  if (ctx.hasUI) ctx.ui.notify(text, level);
   else console.error(text);
 }
 
@@ -128,17 +128,28 @@ async function askFeedback(q: any, ctx: ExtensionContext) {
     const [share, , never] = q.share_choices;
     const choice = await ctx.ui.select(q.share, q.share_choices, { timeout: ASK_TIMEOUT_MS });
     if (choice === never) {
-      notify(ctx, (await run_te(["config", "set", "feedback=off", "--global"])).trim());
+      const out = await run_te(["config", "set", "feedback=off", "--global"]);
+      if (out.includes('"feedback": "off"')) {
+        notify(ctx, "TokenEconomizer will not ask for feedback again (feedback=off, in every repository).");
+      } else {
+        notify(ctx, out.trim() || "te: no output (is Python 3.10+ on PATH?)", "warning");
+      }
       return;
     }
     if (choice !== share) return;
     const useful = await ctx.ui.select(q.useful, Object.keys(q.useful_choices), { timeout: ASK_TIMEOUT_MS });
-    if (useful === undefined) return;
-    const comment = await ctx.ui.input(q.comment, undefined, { timeout: ASK_TIMEOUT_MS });
-    if (comment === undefined) return;
+    const comment = useful === undefined
+      ? undefined
+      : await ctx.ui.input(q.comment, undefined, { timeout: ASK_TIMEOUT_MS });
+    if (comment === undefined) {
+      notify(ctx, "TokenEconomizer feedback: nothing sent.");
+      return;
+    }
     const argv = ["feedback", "--send", "--no-open", "--useful", q.useful_choices[useful]];
-    const out = await run_te(comment.trim() ? [...argv, "--comment-stdin"] : argv, comment);
-    notify(ctx, out.trim().split("\n").pop() || "te: no output (is Python 3.10+ on PATH?)");
+    const out = (await run_te(comment.trim() ? [...argv, "--comment-stdin"] : argv, comment)).trim();
+    // The last paragraph: "Sent ..." or "Not sent (why) ..." with the form's link.
+    const last = out.split("\n\n").pop() || "te: no output (is Python 3.10+ on PATH?)";
+    notify(ctx, last, last.startsWith("Sent ") ? "info" : "warning");
   } catch {
     // A dialog this Pi lacks, or one that failed: no feedback, and the turn ends as it would.
   }
@@ -289,8 +300,19 @@ export default function tokeneconomizer(pi: ExtensionAPI) {
     // turn that was aborted or failed.
     const last = [...((event as any)?.messages ?? [])].reverse().find((m: any) => m?.role === "assistant");
     const dialog = ctx.mode === "tui" && ctx.hasUI && !["aborted", "error"].includes(last?.stopReason);
+    const reply = (Array.isArray(last?.content) ? last.content : [])
+      .filter((c: any) => c?.type === "text")
+      .map((c: any) => c.text)
+      .join("\n");
     const out = await hook(
-      { ...base(ctx), hook_event_name: "Stop", prompt_id: turn, stop_hook_active: false, feedback_dialog: dialog },
+      {
+        ...base(ctx),
+        hook_event_name: "Stop",
+        prompt_id: turn,
+        stop_hook_active: false,
+        feedback_dialog: dialog,
+        last_assistant_message: reply,
+      },
       ctx.mode,
     );
     if (dialog && out?.feedback) await askFeedback(out.feedback, ctx);

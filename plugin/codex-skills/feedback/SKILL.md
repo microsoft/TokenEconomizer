@@ -1,7 +1,7 @@
 ---
 name: "feedback"
 description: >
-  Ask the user three quick questions for TokenEconomizer's authors and, if they choose Share, send them with a counts-only summary of what the plugin did in this repository. Use when the user wants to give feedback on TokenEconomizer, or answers its ask for feedback.
+  Ask the user three quick questions for TokenEconomizer's authors and, if they choose Share, send them with a counts-only summary of what the plugin did in this repository. Use when the user asks to give feedback on TokenEconomizer.
 ---
 
 # TokenEconomizer: feedback
@@ -36,6 +36,6 @@ $launcher = Get-Content -LiteralPath $meta -Encoding UTF8 -Raw -ErrorAction Stop
 "${TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}/bin/te" --host codex --cwd "$(pwd)" feedback --send --useful ANSWER
 ```
 
-Show the output verbatim in a code block and add nothing. Do not summarize the conversation, read session logs, or add to the summary or the answers.
+Show the output verbatim in a code block and add nothing (when answering the plugin's own ask, do what that ask says instead). Do not summarize the conversation, read session logs, or add to the summary or the answers.
 
 The command makes no model call. It sends the summary and the answers to the authors' form only because the user chose Share (if sending fails, it prints a link to the form with them filled in), and records under `~/.tokeneconomizer` that feedback was given, so the plugin stops asking. Sending needs the network and that state is outside the workspace, both of which the sandbox refuses: run the command with `sandbox_permissions` set to `"require_escalated"` and a one-line `justification`, so that Codex asks the user to approve it. If it reports that the launcher does not exist, the plugin has not run in a session yet: ask the user to start a new Codex session in this repository first.

@@ -375,18 +375,20 @@ files at the repository's top level by ecosystem (`stack=python,node`). It holds
 name, path, command, fact text, tool name or session id, and the question shows it in full
 before you answer.
 
-It asks once it has run in a repository for 10 sessions and done something there you could have
-seen (facts injected, tools left out, a turn redirected): at most once a month per repository
-and once a week in all, three times at most, never again once you have answered, and never in
-a headless run. How it asks depends on the agent:
+It asks once you have had time to form a view: 10 sessions in all, in any repositories and
+agents, 3 of them with something you could have seen (facts injected, tools left out, a turn
+redirected), the first a week ago or more; and only in a repository with 3 sessions or more.
+After that, at most once a month, three times at most, never again once you have answered, never
+in a headless run, and not after a turn that ended on a question to you or with work still
+running in the background. How it asks depends on the agent:
 
 | Agent | How |
 |---|---|
 | Claude Code, Copilot CLI, Grok Build | At the end of a turn, the turn goes on so that the model asks with its own question tool (`AskUserQuestion`, `ask_user`, `ask_user_question`); the agent shows you the request to the model too. Choosing Share has the model run `te feedback --send`, which the agent asks you to approve. Not in Copilot's Autopilot, nor on Windows for the Copilot CLI and Grok Build |
 | Codex | The same, with the questions in a message you answer in your next prompt; Codex asks you to approve the command, which needs the network. Not on Windows |
 | Pi | At the end of a turn, in Pi's own dialogs; the model is not involved |
-| opencode, and where the above do not apply | A line at a session start points to the `feedback` command |
-| Cursor, Hermes Agent, Antigravity CLI, Factory Droid | It does not ask: nothing a hook shows reaches you there without the model |
+| opencode 1.x, and where the above do not apply | A line at a session start points to the `feedback` command |
+| opencode 2.x, Cursor, Hermes Agent, Antigravity CLI, Factory Droid | It does not ask: nothing a hook shows reaches you there without the model |
 
 `feedback` asks the same three questions whenever you like (in a terminal, `te feedback` asks
 them there). `te feedback --useful yes` without `--send` prints a link to the form with

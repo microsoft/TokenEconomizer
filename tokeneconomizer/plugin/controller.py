@@ -31,7 +31,7 @@ import traceback
 from .. import loopguard
 from ..trace import droid as droid_trace
 from . import denylist, feedback, fold, history, hookqueue, repomap, repos, sidecall
-from .hosts import command_name, merge_outputs
+from .hosts import awaits_reply, command_name, merge_outputs
 from .paths import ensure_launcher
 
 TURN_HISTORY = 200
@@ -210,7 +210,7 @@ class LiveController:
         fold.spawn_fold(self.ctx, fold.pending_sessions(self.ctx, exclude=(self.sid,)))
         return merge_outputs(*outputs)
 
-    def _feedback_due(self, seen, ready=None):
+    def _feedback_due(self, seen, ready=None, moment=None):
         """The number of the repository's sessions when a feedback ask is due here and now
         (`feedback.claim`, which records it as made), else None. Never in `shadow`, a headless
         run, a subagent or a queued event no one reads, nor when `ready` says no. Those checks
@@ -223,7 +223,7 @@ class LiveController:
             return (not self.ctx.is_headless(self.host.transcript(self.p))
                     and (ready is None or ready()))
         try:
-            return feedback.claim(self.ctx, seen, ready=someone_there)
+            return feedback.claim(self.ctx, seen, ready=someone_there, moment=moment)
         except Exception:
             self._record_error()
             return None
@@ -231,7 +231,7 @@ class LiveController:
     def _feedback_ask(self, seen):
         """The session-start line pointing to `te feedback`, when one is due: only where the
         person sees a start notice without the model repeating it."""
-        if not self.host.start_notice_seen:
+        if not self.host.start_notice_shown(self.ctx.env):
             return None
         n = self._feedback_due(seen)
         return None if n is None else feedback.pointer(self.ctx, n, self._cmd("feedback"),
@@ -243,11 +243,13 @@ class LiveController:
         questions to the person (`feedback.turn_instruction`), or the questions for the agent's
         extension to show (`feedback.dialog`), by `Host.feedback_mode`."""
         mode = self.host.feedback_mode()
-        if not mode or not self.host.stopped_normally(self.p):
+        # Cheap checks first, so a turn that is no moment to ask leaves the next one free to.
+        if not mode or not self.host.stopped_normally(self.p) or awaits_reply(self.p):
             return None
         seen = self.store.read("notices.json") or {}
         before = dict(seen)
-        n = self._feedback_due(seen, ready=lambda: self.host.can_ask(self.p))
+        n = self._feedback_due(seen, ready=lambda: self.host.can_ask(self.p),
+                               moment=lambda: not self.host.awaits_reply(self.p))
         if seen != before:              # a check or an ask to record; most turns have neither
             self.store.write("notices.json", seen)
         if n is None:
@@ -260,6 +262,12 @@ class LiveController:
         self._log("feedback_ask", sessions=n, mode=mode)
         if mode == "dialog":
             return {"feedback": feedback.dialog(self.ctx, n, line)}
+        if self.cfg.loopguard != "off":
+            # The calls of the continued turn (the question, the command) are not the task's:
+            # no turn of the guard's, until the person's next prompt.
+            s = self._session()
+            s["feedback_turn"] = True
+            self._save(s)
         return self.host.continue_turn(feedback.turn_instruction(
             self.ctx, n, line, self.host.question_tool, self.host.command_note,
             self.host.question_text))
@@ -362,6 +370,7 @@ class LiveController:
                                              and self.host.prompt_context):
             return {}
         s = self._session()
+        s.pop("feedback_turn", None)        # the person's own prompt: the feedback ask is over
         outputs = []
         if self.cfg.repomap == "on" and self.host.prompt_context and not s.get("repomap_done"):
             # Once per session, on its first prompt: a map ranked toward what the prompt names.
@@ -488,6 +497,8 @@ class LiveController:
         # redirect and notice -- and a stuck turn's calls are mostly failures.
         event = self.p.get("hook_event_name") or "PostToolUse"
         s = self._session()
+        if s.get("feedback_turn"):
+            return {}                       # the feedback ask's own calls (`_feedback_turn`)
         key = self.host.turn_key(self.p)
         data = s.get("turn")
         if data and key and data.get("turn_key") and data["turn_key"] != key:
