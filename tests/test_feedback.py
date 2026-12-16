@@ -402,15 +402,17 @@ def test_claude_code_asks_at_the_end_of_a_turn_once(env, repo):
     assert "yes|somewhat|no|cant-tell" in why
     assert "config set feedback=off --global" in why
     assert f"--cwd {repo}" in why or f"--cwd '{repo}'" in why
-    te = paths.launcher_path(env)
+    # The launcher by its path; in Windows shells, the variable form.
+    te = (paths.launcher_path(env) if POSIX
+          else '"${TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}/bin/te"')
     assert feedback.is_instruction(why) and len(why.replace(te, "").replace(repo, "")) < 1900
     assert why.startswith("TokenEconomizer (a plugin) asks for your feedback, at most 3 times")
     assert "nothing is sent unless you choose Share" in why and "not the user" in why
     assert "e.g. that the user is not available), run nothing" in why
     assert "with no answer preselected" in why and "ask even if the user asked for a short" in why
     assert "For I'll type one with nothing typed, ask for the comment" in why
-    # The launcher by its path: no `${...}` for the agent to warn about before it runs.
-    assert f"`{te} --host claude --cwd" in why and "${" not in why
+    # By its path, no `${...}` for the agent to warn about before it runs.
+    assert f"`{te} --host claude --cwd" in why and ("${" not in why) == POSIX
     assert "systemMessage" not in out
     # The continued turn's own Stop, and every later turn, end as they would have.
     assert call(env, {"hook_event_name": "Stop", "session_id": "a", "cwd": repo,
