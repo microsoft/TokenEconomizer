@@ -37,6 +37,11 @@
     te repos merge KEY [INTO]         merge the state directory KEY into INTO (default: this
                                       repository's), for state whose checkouts are gone
     te doctor                         check the installation
+    te feedback                       feedback for the authors, with a summary of what it did
+                                      here (counts only): in a terminal, three questions, then
+                                      sent if you choose Share; `--send --useful ANSWER
+                                      [--comment-stdin]` sends without asking; otherwise a link
+                                      to the form with everything filled in
     te --host copilot probe           real Copilot sessions in a throwaway repository: does a
                                       learned fact change what the model does, and what does the
                                       deny list save (makes model calls; see plugin/probe.py)
@@ -52,11 +57,12 @@ import json
 import os
 import shlex
 import sys
+import textwrap
 import time
 
 from .. import loopguard
-from . import (accounting, denylist, fold, history, hosts, paths, repomap, repos, sidecall,
-               toolcheck)
+from . import (accounting, denylist, feedback, fold, history, hosts, paths, repomap, repos,
+               sidecall, toolcheck)
 from .config import canonical, unset_config, write_config
 from .context import LiveContext
 from .paths import state_root
@@ -300,6 +306,10 @@ def cmd_status(args):
           f"{ledger['turns']} turns")
     for name, why in out.get("explanations", {}).items():
         print(f"  explain      {name}: {why}")
+    if cfg.feedback != "off":
+        cmd = hosts.command_name(ctx.host.name, "feedback")
+        print(f"  feedback     tell us how it went: `{cmd}` asks three quick questions and "
+              f"sends nothing unless you choose Share")
     return 0
 
 
@@ -617,6 +627,90 @@ def _rtk_hook():
     return found
 
 
+# ---- feedback ------------------------------------------------------------------------------
+def _choose(prompt, choices):
+    """One answer from a person at a terminal: a key of `choices`, or None for none."""
+    keys = list(choices)
+    for i, k in enumerate(keys, 1):
+        print(f"  {i}) {choices[k]}")
+    try:
+        got = input(prompt).strip()
+    except EOFError:
+        return None
+    return keys[int(got) - 1] if got.isdigit() and 1 <= int(got) <= len(keys) else None
+
+
+def _feedback_questions():
+    """The agent's three questions, asked in the terminal: (share, useful, comment)."""
+    share = _choose("Share this summary, with your answers, with the TokenEconomizer authors? ",
+                    {"share": "Share", "later": "Not now", "never": "Don't ask again"})
+    if share != "share":
+        return share, None, None
+    print()
+    useful = _choose("Is TokenEconomizer genuinely useful? ", feedback.USEFUL)
+    try:
+        comment = input("\nAnything you'd like to tell the authors? (Enter for none) ").strip()
+    except EOFError:
+        comment = ""
+    return share, useful, comment or None
+
+
+def cmd_feedback(args):
+    ctx = _ctx(args)
+    fields = feedback.summary(ctx)
+    line = feedback.summary_line(fields)
+    useful, send = args.useful, args.send
+    comment = (sys.stdin.read().strip() or None) if args.comment_stdin else None
+    asked = (not args.json and not useful and not send and not args.comment_stdin
+             and sys.stdin.isatty() and sys.stdout.isatty())
+    if not args.json:
+        print("TokenEconomizer feedback, with this summary of what the plugin did in this\n"
+              "repository: counts only, no repository name, path, command, fact or tool name.\n")
+        print(textwrap.fill(line, width=96, initial_indent="  ", subsequent_indent="  ",
+                            break_on_hyphens=False) + "\n")
+    if asked:                            # a person at a terminal: the agent's questions, here
+        share, useful, comment = _feedback_questions()
+        if share == "never":
+            write_config(os.path.join(ctx.root, "config.json"), {"feedback": "off"})
+            print("\nThe plugin will not ask again (feedback=off, in every repository).")
+            return 0
+        if share != "share" or not useful:
+            print("\nNothing sent.")
+            return 0
+        send = True
+    url = feedback.form_url(line, useful, comment)
+    sent, why = feedback.send(line, useful, comment) if send and useful else (False, "")
+    if send and not useful:
+        why = "--send needs --useful"
+    opened = False if sent or args.json or args.no_open else feedback.open_in_browser(url)
+    # Given, so the plugin stops asking: once sent, or once a person has the form open to
+    # submit (asked for, or opened after a failed send). Reading the summary as JSON, or a send
+    # that failed with only a link printed, gives nothing: the answers never arrived.
+    if sent or (not args.json and (opened or not send)):
+        try:
+            feedback.record_given(ctx.root)
+        except OSError:
+            pass    # a read-only state root (Codex's sandbox): the answers matter, not the record
+    if args.json:
+        print(json.dumps({"summary": line, "fields": fields, "useful": useful,
+                          "comment": comment, "sent": sent, "url": url}, indent=2))
+        return 0 if sent or not send else 1
+    if sent:
+        print("Sent to the TokenEconomizer authors" + (f", with your answer \""
+              f"{feedback.USEFUL[useful]}\"" if useful else "")
+              + (" and your comment" if comment else "") + ". Thank you.")
+        return 0
+    if send:
+        print(f"Not sent ({why}). The form, with your answers filled in, to submit yourself:")
+    elif useful:
+        print(f"Your answer, filled in too: {feedback.USEFUL[useful]}. Nothing is sent unless "
+              f"you submit the form:")
+    else:
+        print("Nothing is sent unless you submit the form. Edit or delete anything there:")
+    print(("(opened in your browser)\n" if opened else "") + url)
+    return 1 if send else 0
+
+
 # ---- config / doctor / fold ----------------------------------------------------------------
 def _config_view(cfg):
     """The settings as a person reads them: each mechanism on or off, its settings, and the
@@ -688,8 +782,9 @@ def cmd_config(args):
         print(f"rejected: {e}")
         return 2
     print(f"{path}: {json.dumps(cur, sort_keys=True)}")
-    print("applies from the next hook call; a new fact-size cap applies once the next session "
-          "has been folded")
+    caps = {canonical(k) for k in updates} & {"microskills_max_facts", "microskills_max_tokens"}
+    print("applies from the next hook call" + ("; a new fact-size cap applies once the next "
+                                               "session has been folded" if caps else ""))
     if {canonical(k) for k in updates} & {"microskills", "loopguard", "droid_sidecall"} and sidecall.resume(
             ctx.host.name, ctx.root):
         print(f"the plugin's model calls through `{sidecall.call_name(ctx.host.name)}` will be "
@@ -1039,6 +1134,17 @@ def build_parser():
     p.add_argument("--job", required=True)
     p.set_defaults(fn=cmd_judge)
     add("doctor").set_defaults(fn=cmd_doctor)
+    p = add("feedback")
+    p.add_argument("--useful", choices=sorted(feedback.USEFUL),
+                   help="your answer to \"Is TokenEconomizer genuinely useful?\"")
+    p.add_argument("--comment-stdin", action="store_true",
+                   help="your comment for the authors, read from standard input")
+    p.add_argument("--send", action="store_true",
+                   help="send the summary and your answers (needs --useful); without it, a "
+                        "link to the form with them filled in")
+    p.add_argument("--no-open", action="store_true", help="print the link, open no browser")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_feedback)
     p = add("repos")
     p.add_argument("action", nargs="?", default="list", choices=("list", "migrate", "merge"))
     p.add_argument("keys", nargs="*")
