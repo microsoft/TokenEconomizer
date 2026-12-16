@@ -77,6 +77,10 @@ carries on as if it were not installed. Its model calls (the fact proposer, and 
 redirect it writes) run through your own agent, on the same plan or login, and their cost is
 included in its reports. What it learns stays on your machine, in `~/.tokeneconomizer`.
 
+**Feedback.** Tell us how it went in [this short form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform), any time,
+with or without the plugin. The plugin also asks now and then, and sends nothing unless you
+choose Share ([Feedback](#feedback)).
+
 ## Results
 
 The paper ran five agent–model combinations on the same 277 SWE-Bench tasks from six repositories.
@@ -390,8 +394,9 @@ running in the background. How it asks depends on the agent:
 | opencode 1.x, and where the above do not apply | A line at a session start points to the `feedback` command |
 | opencode 2.x, Cursor, Hermes Agent, Antigravity CLI, Factory Droid | It does not ask: nothing a hook shows reaches you there without the model |
 
-`feedback` asks the same three questions whenever you like (in a terminal, `te feedback` asks
-them there). `te feedback --useful yes` without `--send` prints a link to the form with
+You can also fill in [the form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform) yourself, any time, with or without
+the plugin. `feedback` asks the same three questions whenever you like (in a terminal,
+`te feedback` asks them there). `te feedback --useful yes` without `--send` prints a link to the form with
 everything filled in, to read and submit yourself. `config set feedback=off --global` stops the
 asks; `status` also mentions the command, unless `feedback` is off.
 
