@@ -163,6 +163,11 @@ class Host:
     # agent does not put hook messages where the person looks.
     relays_notices = False
 
+    # Whether a person sees a `notice` given at SessionStart in the agent's own view, without the
+    # model passing it on. The feedback ask (`feedback`) is made only where they do: it is not
+    # worth a word of the model's context.
+    start_notice_seen = False
+
     # Whether a resumed conversation still carries the context its first SessionStart added, so
     # the plugin need not add it again (Claude Code 2.1.307 and Codex 0.163.0 replay it).
     keeps_start_context = True
@@ -307,9 +312,14 @@ def claude_success_code(name, args, resp=None):
 class ClaudeCode(Host):
     name = "claude"
     interrupt = "Press Esc to interrupt it."       # 2.1.306: the running command is killed too
-    # 2.1.306 shows a hook's `systemMessage` only in the detailed transcript (Ctrl+O), and
-    # `claude -p` prints it not at all; Claude's own reply is in the main view and in the output.
+    # 2.1.306 showed a hook's `systemMessage` only in the detailed transcript (Ctrl+O). 2.1.337
+    # shows a SessionStart, UserPromptSubmit or Stop hook's in the main view ("⎿ SessionStart:
+    # startup says: ..."), and sends none of it to the model (2026-12-06, on a stub endpoint;
+    # 2.1.348 the same with the feedback ask, 2026-12-15); a PostToolUse hook's is not
+    # re-checked there, so the still-stuck notice is still relayed.
+    # `claude -p` prints none; Claude's own reply is in the main view and in the output.
     relays_notices = True
+    start_notice_seen = True
     prompt_context = True
 
     def turn_key(self, p):
@@ -398,6 +408,7 @@ class Codex(Host):
     # 0.163.0: Esc interrupts the turn, but a command it started keeps running as a "background
     # terminal" until `/stop`. (`codex exec` prints no hook messages, so its notice goes unseen.)
     interrupt = "Press Esc to interrupt it, then /stop to end a command it left running."
+    start_notice_seen = True           # the terminal UI shows it ("↳ Hook · ...")
 
     def turn_key(self, p):
         return str(p.get("turn_id") or "")
@@ -455,6 +466,7 @@ class Pi(Host):
     """
     name = "pi"
     prompt_context = True              # the extension appends it to the session's section
+    start_notice_seen = True           # the extension shows it as a notification
     # 1.3.0: Esc aborts the turn and its command; Ctrl+C ends `pi -p`, but a command it started
     # runs on (detached) until it finishes.
     interrupt = "Press Esc to abort it."
@@ -499,6 +511,7 @@ class OpenCode(Host):
     """
     name = "opencode"
     prompt_context = True              # the plugin appends it to the system prompt
+    start_notice_seen = True           # the plugin shows it as a toast
     interrupt = "Press Esc to interrupt it."
     end_run = "Press Ctrl+C to end the run."
 
@@ -1024,6 +1037,7 @@ class Grok(Host):
     name = "grok"
     prompt_context = False             # an allowing UserPromptSubmit hook's output is discarded
     relays_notices = True
+    start_notice_seen = True           # SessionStart's `systemMessage` is the one grok shows
     interrupt = "Press Ctrl+C to cancel the turn (Esc does not cancel it)."
     end_run = "Press Ctrl+C to end the run."
     CONTEXT_CAP = 10000                # grok clips a hook's additionalContext here
@@ -1168,6 +1182,8 @@ class Copilot(Host):
 
     def __init__(self, vscode_chat=False):
         self._vscode_chat = vscode_chat
+        # The terminal UI shows a notice's progress line; VS Code's chat gets a `systemMessage`.
+        self.start_notice_seen = not vscode_chat
 
     def transcript(self, p):
         # Only Stop carries `transcript_path`; the log's location is fixed by the session id.
@@ -1365,6 +1381,17 @@ class Droid(Host):
 HOSTS = {"claude": ClaudeCode, "codex": Codex, "copilot": Copilot, "droid": Droid,
          "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes, "grok": Grok,
          "antigravity": Antigravity}
+
+
+def command_name(host, name):
+    """How a person runs the plugin's command `name` on `host`."""
+    if host in ("claude", "copilot"):    # Copilot's TUI runs plugin commands too
+        return f"/tokeneconomizer:{name}"
+    if host == "pi":
+        return f"/te {name}"             # registered by the Pi extension
+    if host == "codex":
+        return f"$tokeneconomizer:{name}"    # the plugin's Codex skills
+    return f"te --host {host} {name}"
 
 
 def default_host(env=None, recent=None):

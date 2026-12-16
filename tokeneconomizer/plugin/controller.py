@@ -5,7 +5,8 @@
                       the first time in a repository (Claude Code, with `history_import`
                       on), start the import of its sessions from before the plugin
                       (`history`), in the background; with `repomap` on, refresh a stale map
-                      in the background
+                      in the background; now and then, a line pointing to `te feedback`
+                      (`feedback`)
     UserPromptSubmit  open a prompt-turn for the loop guard; on a session's first prompt, add
                       the repository map (`repomap=on`)
     PostToolUse       fold the call into the turn's guard; a redirect when it first says the
@@ -29,8 +30,8 @@ import traceback
 
 from .. import loopguard
 from ..trace import droid as droid_trace
-from . import denylist, fold, history, hookqueue, repomap, repos, sidecall
-from .hosts import merge_outputs
+from . import denylist, feedback, fold, history, hookqueue, repomap, repos, sidecall
+from .hosts import command_name, merge_outputs
 from .paths import ensure_launcher
 
 TURN_HISTORY = 200
@@ -77,13 +78,7 @@ class LiveController:
 
     def _cmd(self, name):
         """How a person runs one of the plugin's commands on this host."""
-        if self.host.name in ("claude", "copilot"):    # Copilot's TUI runs plugin commands too
-            return f"/tokeneconomizer:{name}"
-        if self.host.name == "pi":
-            return f"/te {name}"                 # registered by the Pi extension
-        if self.host.name == "codex":
-            return f"$tokeneconomizer:{name}"    # the plugin's Codex skills
-        return f"te --host {self.host.name} {name}"
+        return command_name(self.host.name, name)
 
     def _log(self, kind, **fields):
         self.store.append("events.jsonl", dict(
@@ -187,6 +182,11 @@ class LiveController:
             if note:
                 outputs.append(self.host.notice(note))
 
+        if source in ("startup", "new") and not self.cfg.shadow:
+            note = self._feedback_ask(seen)
+            if note:
+                outputs.append(self.host.notice(note))
+
         if self.cfg.repomap != "off":
             if repomap.stale(self.ctx):
                 repomap.spawn_refresh(self.ctx)
@@ -209,6 +209,19 @@ class LiveController:
         # Not while an import of earlier sessions runs: it folds these once it is done.
         fold.spawn_fold(self.ctx, fold.pending_sessions(self.ctx, exclude=(self.sid,)))
         return merge_outputs(*outputs)
+
+    def _feedback_ask(self, seen):
+        """The line pointing to `te feedback`, when one is due (`feedback.ask`): only where the
+        person sees a start notice without the model repeating it, and someone is there."""
+        if self.cfg.feedback == "off" or not self.host.start_notice_seen:
+            return None
+        try:
+            if self.ctx.is_headless(self.host.transcript(self.p)):
+                return None
+            return feedback.ask(self.ctx, seen, self._cmd("feedback"), self._cmd("config"))
+        except Exception:
+            self._record_error()
+            return None
 
     def _record_error(self):
         """A traceback in `errors.log` for a step that failed open without failing the hook."""

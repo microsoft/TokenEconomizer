@@ -13,7 +13,7 @@ the hooks run) and `plugin/` (the packaging for each agent). To install and use 
 
 | Hook | What the plugin does | Mechanism it drives |
 |---|---|---|
-| `SessionStart` | Injects the repository's micro-skills (a cached render) as `additionalContext`, at a new start, and on a Copilot resume the text that session started with (§3); announces changed facts, tools the deny list newly left out, or, under `toolprune=propose` (or when `auto` could not write the file), a proposal still waiting, each in one `systemMessage` line; folds any earlier session whose end was never seen; on Claude Code with `history_import` on, the first time in a repository with nothing folded, starts a detached `te history import` of its sessions from before the plugin, and says once when that is done | microskills |
+| `SessionStart` | Injects the repository's micro-skills (a cached render) as `additionalContext`, at a new start, and on a Copilot resume the text that session started with (§3); announces changed facts, tools the deny list newly left out, or, under `toolprune=propose` (or when `auto` could not write the file), a proposal still waiting, each in one `systemMessage` line, and now and then a line pointing to `te feedback` (§4); folds any earlier session whose end was never seen; on Claude Code with `history_import` on, the first time in a repository with nothing folded, starts a detached `te history import` of its sessions from before the plugin, and says once when that is done | microskills |
 | `UserPromptSubmit` | Opens a prompt-turn for the loop guard | loopguard |
 | `PostToolUse` | Folds the call into the turn's guard; delivers a redirect as `additionalContext`, then, if the turn is still stuck, a one-line notice to the person (on Claude Code, also as context asking the model to repeat it); never stops the turn | loopguard |
 | `PostToolUseFailure` | The same, for a call that failed (Claude Code and Copilot report a failed call only here); the answer names this event, as Claude Code requires | loopguard |
@@ -422,6 +422,24 @@ ended and was folded and priced. What the run showed:
 * Pi announced `pi update --extensions` itself when the repository moved on, and `/te` answered
   in its terminal UI with no model call.
 
+**Claude Code 2.1.337 — hook messages, 2026-12-06** (a throwaway config directory, a local stub
+Messages endpoint through `ANTHROPIC_BASE_URL`, the terminal UI read through `tmux
+capture-pane`; no model spend):
+
+* A `systemMessage` from `SessionStart`, `UserPromptSubmit` and `Stop` shows in the conversation
+  itself, as `⎿ SessionStart:startup says: …`, no longer only under Ctrl+O as on 2.1.306 (below).
+  It still does with `hookSpecificOutput.additionalContext` in the same answer.
+* None of it reaches the model: the marker in each `systemMessage` was in none of the 19 requests
+  the stub received, while the `additionalContext` marker was in each.
+* A `Stop` hook that answers with `additionalContext` makes Claude Code continue the turn, up to
+  its cap of 9 blocks in a row. The plugin's `Stop` answers `{}`.
+* Not re-checked: a `PostToolUse` hook's `systemMessage`, so the still-stuck notice is still
+  relayed through the model (`hosts.relay`).
+* Again on 2.1.348 (2026-12-15), with this plugin loaded by `--plugin-dir` and a state directory
+  holding ten sessions it had acted in: the feedback ask showed at the session start, in the
+  conversation; no request to the model held it; the next session start did not ask again; and
+  the link `te feedback` printed opened signed out with the summary and the answer filled in.
+
 **The loop guard on every agent and mode, 2026-10-21** (Claude Code 2.1.306, Codex 0.163.0,
 Copilot CLI 1.0.101, Pi 1.3.0; every model through OpenRouter): each agent ran a provoked loop
 (an exercise of twelve failing edit-and-test cycles, with a small seeded envelope and pinned
@@ -805,7 +823,12 @@ results are kept, and can repeat what a person wrote.
 
 Nothing leaves the machine but the model calls of the loop guard (its judge and nudge writer, on
 by default with the guard), of micro-skills (its proposer, when it is on), and, only when you run
-it, of `toolprune measure` on Claude Code. Those calls send
+it, of `toolprune measure` on Claude Code. `te feedback` sends nothing either: it fills in a
+summary of the repository's ledger and state (counts only: no repository name, path, command,
+fact text, tool name or session id; `plugin/feedback.py`) in a link to the project's form, and
+the person submits that form in their browser, or not. A session start points to the command at
+most three times in all (`feedback=off` never), only where the agent shows the line to the
+person without the model (`Host.start_notice_seen`), and never in a headless run. Those calls send
 **digests** — command templates, edited file basenames, error lines with paths and numbers
 masked, never file contents — through your own agent CLI (`claude -p` / `codex exec` /
 `copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat` / `droid exec`, the last only with

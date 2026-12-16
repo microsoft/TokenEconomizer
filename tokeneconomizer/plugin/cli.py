@@ -37,6 +37,9 @@
     te repos merge KEY [INTO]         merge the state directory KEY into INTO (default: this
                                       repository's), for state whose checkouts are gone
     te doctor                         check the installation
+    te feedback [--useful ANSWER]     a short form about the plugin, with a summary of what it
+                                      did here (counts only) filled in, opened in your browser
+                                      or printed as a link; nothing is sent unless you submit it
     te --host copilot probe           real Copilot sessions in a throwaway repository: does a
                                       learned fact change what the model does, and what does the
                                       deny list save (makes model calls; see plugin/probe.py)
@@ -52,11 +55,12 @@ import json
 import os
 import shlex
 import sys
+import textwrap
 import time
 
 from .. import loopguard
-from . import (accounting, denylist, fold, history, hosts, paths, repomap, repos, sidecall,
-               toolcheck)
+from . import (accounting, denylist, feedback, fold, history, hosts, paths, repomap, repos,
+               sidecall, toolcheck)
 from .config import canonical, unset_config, write_config
 from .context import LiveContext
 from .paths import state_root
@@ -300,6 +304,10 @@ def cmd_status(args):
           f"{ledger['turns']} turns")
     for name, why in out.get("explanations", {}).items():
         print(f"  explain      {name}: {why}")
+    if cfg.feedback != "off":
+        cmd = hosts.command_name(ctx.host.name, "feedback")
+        print(f"  feedback     tell us how it went: `{cmd}` opens a short pre-filled form; "
+              f"nothing is sent unless you submit it")
     return 0
 
 
@@ -615,6 +623,34 @@ def _rtk_hook():
         except OSError:
             pass
     return found
+
+
+# ---- feedback ------------------------------------------------------------------------------
+def cmd_feedback(args):
+    ctx = _ctx(args)
+    fields = feedback.summary(ctx)
+    line = feedback.summary_line(fields)
+    url = feedback.form_url(line, args.useful)
+    opened = False if args.no_open or args.json else feedback.open_in_browser(url)
+    try:
+        feedback.record_given(ctx.root)
+    except OSError:
+        pass        # a read-only state root (Codex's sandbox): the link matters, not the record
+    if args.json:
+        print(json.dumps({"summary": line, "fields": fields, "useful": args.useful, "url": url},
+                         indent=2))
+        return 0
+    print("TokenEconomizer feedback: a short form (one required question), with this summary of\n"
+          "what the plugin did in this repository filled in. It is counts only: no repository\n"
+          "name, path, command, fact or tool name. Edit or delete it there as you like; nothing\n"
+          "is sent unless you submit the form.\n")
+    print(textwrap.fill(line, width=96, initial_indent="  ", subsequent_indent="  ",
+                        break_on_hyphens=False) + "\n")
+    if args.useful:
+        print(f"Your answer, filled in too: {feedback.USEFUL[args.useful]}\n")
+    print(("Opened in your browser. The link, if it did not open:\n" if opened
+           else "Open this link to fill it in:\n") + url)
+    return 0
 
 
 # ---- config / doctor / fold ----------------------------------------------------------------
@@ -1039,6 +1075,12 @@ def build_parser():
     p.add_argument("--job", required=True)
     p.set_defaults(fn=cmd_judge)
     add("doctor").set_defaults(fn=cmd_doctor)
+    p = add("feedback")
+    p.add_argument("--useful", choices=sorted(feedback.USEFUL),
+                   help="your answer to \"Is TokenEconomizer genuinely useful?\", filled in")
+    p.add_argument("--no-open", action="store_true", help="print the link, open no browser")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_feedback)
     p = add("repos")
     p.add_argument("action", nargs="?", default="list", choices=("list", "migrate", "merge"))
     p.add_argument("keys", nargs="*")

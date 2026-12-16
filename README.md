@@ -357,10 +357,32 @@ commands. They have the same names on every agent; only the way you type them di
 | `toolprune restore` | give them back; they will not be removed again |
 | `config` | every setting in effect |
 | `config set microskills=on` | turn a mechanism on (or `=off`) in this repository; add `--global` for every repository |
+| `feedback` | a short form for the authors, with a summary of what the plugin did here filled in ([Feedback](#feedback)) |
 
 Inside an agent, a command costs one model turn; from a terminal it is free. The other commands
 (`repos`, `doctor`, `config unset`, ...) and each agent's permission prompts are listed under
 [Commands](plugin/README.md#commands).
+
+### Feedback
+
+`feedback` opens a three-question form, a Google Form the project keeps, with one line filled
+in: a summary of what the plugin did in this repository. It is counts only (sessions, prompts,
+tokens per session, the plugin's own overhead, facts injected and forgotten, tools left out
+and given back, turns redirected) with the agent, model, operating system and settings in
+effect, and the build files at the repository's top level by ecosystem (`stack=python,node`).
+It holds no repository name, path, command, fact text, tool name or session id. Inside an
+agent, the command first asks you one question, "Is TokenEconomizer genuinely useful?", and
+fills in your answer too. The form opens in your browser, or as a link to click where none can
+open (over SSH); edit or delete anything in it. **Nothing is sent unless you submit the form**:
+the plugin itself sends nothing.
+
+The plugin points to the command now and then at a session start: once it has run in a
+repository for 10 sessions and done something there you could have seen (facts injected, tools
+left out, a turn redirected), at most once a month per repository and once a week in all,
+three times at most, and never again once you have run `feedback`. It does so only where the
+agent shows the line to you without passing it through the model (Claude Code, Codex, the
+Copilot CLI, Pi, opencode and Grok Build), and never in a headless run. `config set
+feedback=off --global` stops it; `status` also mentions the command, unless `feedback` is off.
 
 ## Settings
 
@@ -449,9 +471,9 @@ what it can leave out differs:
 | Factory Droid | nothing (no persistent per-tool setting in the TUI) | — |
 
 Tool pruning adds only its own entries and never touches deny rules you wrote; a settings file it
-creates is kept out of git (`.git/info/exclude`). On Claude Code, the session-start line that says
-what it left out shows only in the detailed transcript (**Ctrl+O**), so check with
-`/tokeneconomizer:toolprune`. `toolprune restore` removes the plugin's entries and nothing else,
+creates is kept out of git (`.git/info/exclude`). On Claude Code 2.1.306, the session-start line
+that says what it left out showed only in the detailed transcript (**Ctrl+O**); 2.1.337 shows it
+in the conversation. Either way, `/tokeneconomizer:toolprune` lists it. `toolprune restore` removes the plugin's entries and nothing else,
 and tools you give back are not removed again. If the plugin cannot edit a file safely (a
 `.codex/config.toml` your repository commits, a settings file that is not valid JSON, a symlink
 that leads out of the repository), the list stays a proposal and the session start says why;
@@ -484,9 +506,10 @@ Where that line appears, and how to stop the turn, in the terminal UI and in a h
 | Hermes Agent | in the model's reply | Ctrl+C | in the final reply | Ctrl+C |
 | Factory Droid | in the model's reply | Interrupt the agent | in the final reply | Ctrl+C |
 
-- **Claude Code** shows a plugin's own lines only in its detailed transcript (Ctrl+O), so the
-  plugin asks Claude to repeat this one in its reply; the model may word it differently or leave
-  it out.
+- **Claude Code** 2.1.306 showed a plugin's own lines only in its detailed transcript (Ctrl+O),
+  so the plugin asks Claude to repeat this one in its reply; the model may word it differently or
+  leave it out. (2.1.337 shows a session start's lines in the conversation; a tool call's, as
+  here, were not re-checked.)
 - **Codex**: Esc interrupts the turn, but a command it started keeps running until `/stop`.
   `codex exec` prints no hook messages.
 - **Pi**: Ctrl+C ends a headless run, but a command it started runs on until it finishes.

@@ -162,6 +162,7 @@ export const TE_COMMANDS: Record<string, { actions: string[]; flags: string[] }>
   },
   config: { actions: ["show", "set", "unset"], flags: ["--global"] },
   doctor: { actions: [], flags: [] },
+  feedback: { actions: [], flags: ["--useful", "--no-open", "--json"] },
   repos: { actions: ["list", "migrate", "merge"], flags: ["--json", "--quiet"] },
   history: { actions: ["status", "import"], flags: ["--dry-run", "--status"] },
   repomap: { actions: ["show", "refresh"], flags: [] },
@@ -263,7 +264,7 @@ export default function tokeneconomizer(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("te", {
-    description: "TokenEconomizer: status | microskills | config | repos (what it learned here, what it did)",
+    description: "TokenEconomizer: status | microskills | config | repos | feedback (what it learned here, what it did)",
     getArgumentCompletions: completeTe,
     handler: async (args, ctx) => {
       // `te` splits the line itself (shlex), so a quoted fact id with spaces stays one argument.

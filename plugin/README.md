@@ -80,12 +80,13 @@ The deny rules go into this repository's `.claude/settings.local.json`, which th
 out of git; deny rules you wrote are never touched. To approve each deny list yourself instead:
 `/tokeneconomizer:config set toolprune=propose`, then `/tokeneconomizer:toolprune apply`.
 
-**Where its messages appear.** Claude Code shows the plugin's one-line messages (facts added,
-tools left out) only in its detailed transcript: press **Ctrl+O**, where they read
-`<event> says: TokenEconomizer: …`. The exception is a turn that still looks stuck: the plugin
-also asks Claude to repeat that line word for word, so it shows in Claude's reply (under
-`claude -p`, in the final reply). Claude may word it differently or leave it out; the detailed
-transcript always has it. Press **Esc** to stop the turn; under `claude -p`, Ctrl+C ends the
+**Where its messages appear.** Claude Code 2.1.306 showed the plugin's one-line messages (facts
+added, tools left out) only in its detailed transcript: press **Ctrl+O**, where they read
+`<event> says: TokenEconomizer: …`. Claude Code 2.1.337 shows the ones from a session start in
+the conversation itself, as `SessionStart:startup says: …`; the versions in between were not
+checked. The exception is a turn that still looks stuck: the plugin also asks Claude to repeat
+that line word for word, so it shows in Claude's reply (under `claude -p`, in the final reply).
+Claude may word it differently or leave it out; the detailed transcript always has it. Press **Esc** to stop the turn; under `claude -p`, Ctrl+C ends the
 run. With `--output-format stream-json --verbose`, every message also arrives as a
 `hook_response` event.
 
@@ -791,13 +792,14 @@ repository is not used by Codex there), while settings are shared by every agent
 | `repos migrate` | file state an earlier version recorded under the repository it belongs to (runs by itself, once, after an upgrade) |
 | `repos merge KEY [INTO]` | merge one repository's state into another's (default: this one), for state whose checkouts are gone |
 | `doctor` | check Python, the state directory, the agents found, how this directory was identified, and the error log |
+| `feedback [--useful ANSWER]` | a short form for the authors, with a summary of what the plugin did in this repository (counts only) filled in, and your answer (`yes`, `somewhat`, `no`, `cant-tell`) if given; opened in your browser, or printed as a link. It sends nothing: you submit the form, or not ([Feedback](../README.md#feedback)) |
 
 How to run them:
 
 | Agent | Inside the agent | From a terminal, in the repository |
 |---|---|---|
 | Claude Code | `/tokeneconomizer:<command>` | `~/.tokeneconomizer/bin/te --host claude <command>` |
-| Codex | `$tokeneconomizer:<command>` (`status`, `microskills`, `toolprune`, `config`, `repos`) | `~/.tokeneconomizer/bin/te --host codex <command>` |
+| Codex | `$tokeneconomizer:<command>` (`status`, `microskills`, `toolprune`, `config`, `repos`, `feedback`) | `~/.tokeneconomizer/bin/te --host codex <command>` |
 | Copilot CLI | `/tokeneconomizer:<command>` (interactive mode) | `~/.tokeneconomizer/bin/te --host copilot <command>` |
 | Pi | `/te <command>` | `~/.tokeneconomizer/bin/te --host pi <command>` |
 | opencode | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host opencode <command>` |
@@ -811,8 +813,8 @@ Pi); there is no slash command or Codex skill for them. Quote a fact id that hol
 characters: `te microskills forget 'form_repair:run_tests:pytest -q'`.
 
 Inside an agent, each command is one model turn; from a terminal it costs nothing. Codex asks
-before a command that changes something (`config set`, `toolprune restore`, ...), since it
-writes outside Codex's sandbox: choose **Yes, proceed**. The Copilot CLI runs these commands in
+before a command that changes something (`config set`, `toolprune restore`, `feedback`, ...),
+since it writes outside Codex's sandbox: choose **Yes, proceed**. The Copilot CLI runs these commands in
 its interactive mode only and asks before each: choose **Yes**.
 
 The launcher in `~/.tokeneconomizer/bin` is written by the first session; before that, use
@@ -941,6 +943,7 @@ first session there ends.
 | `pi_extensions` | `""` | Pi only: extension files (comma-separated paths) the plugin's own calls load, for a model whose provider an extension registers |
 | `pi_cli` | `""` | Pi only: the `pi` the plugin's own calls run; empty: the first on PATH |
 | `tool_roles` | none | tools the mechanisms do not know by name, each given the role of a built-in one: `tool=role` entries separated by commas, a tool by name or pattern, a role `shell`, `edit` or `read` (`mcp__serena__replace_content=edit,mcp__serena__execute_shell_command=shell`). Micro-skills read a shell tool's commands, and an edit tool's file counts as edited; tool pruning still knows each tool by its own name |
+| `feedback` | `ask` | `off`: no session start points to `feedback`, and `status` leaves it out; the command still works ([Feedback](../README.md#feedback)) |
 | `shadow` | `false` | decide and log everything, act on nothing |
 | `mode` | `auto` | `interactive` or `headless` to override what the plugin detects |
 
