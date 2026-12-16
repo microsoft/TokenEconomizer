@@ -412,7 +412,9 @@ grok plugin install tokeneconomizer --trust
 ```
 
 Without `--trust`, grok shows the source, warns that installing activates the plugin's hooks, and
-stops. Grok leaves plugins off until they are enabled: check `grok plugin list` (`grok plugin enable
+stops. Grok (1.0.112) copies the plugin directory without its `lib` link to the package; the
+copy finds the package in the checkout grok's `installed-plugins/registry.json` records, so keep
+that clone where it is. Grok leaves plugins off until they are enabled: check `grok plugin list` (`grok plugin enable
 tokeneconomizer` if it is off), then start a new session. If TokenEconomizer is already installed for Claude Code, grok runs it from `~/.claude/plugins`
 too, and nothing more is needed. Either way the hook file passes no `--host`: the plugin tells grok
 from Claude Code by the fields only grok sends (`hookEventName`) and by its session folder
