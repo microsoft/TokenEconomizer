@@ -22,7 +22,6 @@
   <a href="https://arxiv.org/abs/2610.22732"><img src="https://img.shields.io/badge/arXiv-2610.22732-b31b1b.svg" alt="arXiv"></a>
   <a href="https://tokeneconomizer.github.io"><img src="https://img.shields.io/badge/project-page-2f6fb0.svg" alt="Project page"></a>
   <a href="https://x.com/aaron_jli/status/2114797313613053952"><img src="https://img.shields.io/badge/X-post-000000.svg?logo=x&logoColor=white" alt="X post"></a>
-  <a href="https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform"><img src="https://img.shields.io/badge/feedback-form-673ab7.svg" alt="Feedback form"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776ab.svg" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license">
 </p>
@@ -77,6 +76,10 @@ off. The plugin announces each action in one line, and if any part of it fails, 
 carries on as if it were not installed. Its model calls (the fact proposer, and the judge with the
 redirect it writes) run through your own agent, on the same plan or login, and their cost is
 included in its reports. What it learns stays on your machine, in `~/.tokeneconomizer`.
+
+**Feedback.** Tell us how it went in [this short form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform), any time,
+with or without the plugin. The plugin also asks now and then, and sends nothing unless you
+choose Share ([Feedback](#feedback)).
 
 ## Results
 
