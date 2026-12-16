@@ -34,7 +34,7 @@ permissions:
 engine: claude
 model: copilot/claude-sonnet-5.5
 steps:
-  - uses: actions/setup-python@v6
+  - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
     with:
       python-version: "3.13"
   - run: python -m pip install pytest pytest-xdist
