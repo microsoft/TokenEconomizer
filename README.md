@@ -22,6 +22,7 @@
   <a href="https://arxiv.org/abs/2610.22732"><img src="https://img.shields.io/badge/arXiv-2610.22732-b31b1b.svg" alt="arXiv"></a>
   <a href="https://tokeneconomizer.github.io"><img src="https://img.shields.io/badge/project-page-2f6fb0.svg" alt="Project page"></a>
   <a href="https://x.com/aaron_jli/status/2114797313613053952"><img src="https://img.shields.io/badge/X-post-000000.svg?logo=x&logoColor=white" alt="X post"></a>
+  <a href="https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform"><img src="https://img.shields.io/badge/feedback-form-673ab7.svg" alt="Feedback form"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776ab.svg" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license">
 </p>
@@ -390,8 +391,9 @@ running in the background. How it asks depends on the agent:
 | opencode 1.x, and where the above do not apply | A line at a session start points to the `feedback` command |
 | opencode 2.x, Cursor, Hermes Agent, Antigravity CLI, Factory Droid | It does not ask: nothing a hook shows reaches you there without the model |
 
-`feedback` asks the same three questions whenever you like (in a terminal, `te feedback` asks
-them there). `te feedback --useful yes` without `--send` prints a link to the form with
+You can also fill in [the form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform) yourself, any time, with or without
+the plugin. `feedback` asks the same three questions whenever you like (in a terminal,
+`te feedback` asks them there). `te feedback --useful yes` without `--send` prints a link to the form with
 everything filled in, to read and submit yourself. `config set feedback=off --global` stops the
 asks; `status` also mentions the command, unless `feedback` is off.
 
