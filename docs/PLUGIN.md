@@ -17,7 +17,7 @@ the hooks run) and `plugin/` (the packaging for each agent). To install and use 
 | `UserPromptSubmit` | Opens a prompt-turn for the loop guard | loopguard |
 | `PostToolUse` | Folds the call into the turn's guard; delivers a redirect as `additionalContext`, then, if the turn is still stuck, a one-line notice to the person (on Claude Code, also as context asking the model to repeat it); never stops the turn | loopguard |
 | `PostToolUseFailure` | The same, for a call that failed (Claude Code and Copilot report a failed call only here); the answer names this event, as Claude Code requires | loopguard |
-| `Stop` | Closes the turn; a turn that *ended green* feeds the per-repository envelope | loopguard |
+| `Stop` | Closes the turn; a turn that *ended green* feeds the per-repository envelope; when a feedback ask is due (§4), continues a turn that ended normally once, for the model to ask (Claude Code, Codex, Copilot CLI, Grok Build), or hands Pi's extension the questions for its own dialogs | loopguard |
 | `SessionEnd` | Hands the session to a detached `te fold` and returns at once | microskills, toolprune, ledger |
 
 `te fold` runs the **same classes the experiments ran** over the finished session's log:
@@ -432,13 +432,43 @@ capture-pane`; no model spend):
 * None of it reaches the model: the marker in each `systemMessage` was in none of the 19 requests
   the stub received, while the `additionalContext` marker was in each.
 * A `Stop` hook that answers with `additionalContext` makes Claude Code continue the turn, up to
-  its cap of 9 blocks in a row. The plugin's `Stop` answers `{}`.
+  its cap of 9 blocks in a row.
 * Not re-checked: a `PostToolUse` hook's `systemMessage`, so the still-stuck notice is still
   relayed through the model (`hosts.relay`).
 * Again on 2.1.348 (2026-12-15), with this plugin loaded by `--plugin-dir` and a state directory
   holding ten sessions it had acted in: the feedback ask showed at the session start, in the
   conversation; no request to the model held it; the next session start did not ask again; and
   the link `te feedback` printed opened signed out with the summary and the answer filled in.
+
+**The feedback ask at a turn's end, 2026-12-15** (each agent installed in a scratch directory,
+a local stub model, the terminal UI read through `tmux capture-pane`; no model spend, and the
+model's part scripted, so whether a real model follows the request is not shown here):
+
+* Claude Code 2.1.329 and 2.1.348: a `Stop` answer's `additionalContext` continues the turn,
+  shown as `Stop hook says: …` (a `decision: block` reason shows under "Stop hook reported a
+  problem"); 2.1.348 hands it to the model as a `system` message. On 2.1.348 with this plugin
+  loaded, the turn went on, `AskUserQuestion` showed the three questions with the summary, the
+  command the request names ran after the person approved it, and a stand-in form received the
+  summary, the answer and the comment as typed (its `$(…)` and backticks unrun). The next
+  `Stop` carried `stop_hook_active` and ended the turn; later turns did not ask.
+* Codex 0.178.0: `decision: block` continues the turn (its reason shown under "Blocked by
+  hook"); `request_user_input` answers "unavailable in Default mode" outside Plan mode unless
+  `features.default_mode_request_user_input` is on, and takes 2–3 options, so the model asks
+  in a message.
+* Copilot CLI 1.0.127 (BYOK, no GitHub login): `decision: block` continues the turn; its reason
+  shows as the person's prompt and reaches `UserPromptSubmit` as one (the plugin ignores it
+  there). `ask_user` shows a form; in Autopilot it is answered with a guess, and under `-p` it
+  is not offered. Top-level `additionalContext` on `Stop` does not continue the turn.
+* Grok Build 1.0.112: `decision: block` continues a turn whose `Stop` has reason `end_turn`
+  (shown as "Stop blocked by …, continuing: …"); `ask_user_question` shows a picker; under
+  `grok -p` it answers that no one is there.
+* Pi 1.10.0: an extension's `ctx.ui.select` and `ctx.ui.input` show dialogs from `agent_end`
+  (cancel or a timeout gives `undefined`); `ctx.hasUI` is true under `--mode rpc` too, so the
+  extension asks only when `ctx.mode` is `tui`. Pi offers the model no question tool.
+* opencode 2.5.1 (not built on yet): a `question` tool, on by default, and
+  `session.synthetic` to continue; a form the plugin creates itself shows only once the
+  terminal UI reloads the session. Hermes Agent: its turn-end hook cannot continue the turn.
+  Cursor, the Antigravity CLI and Factory Droid need an account to run, and were not checked.
 
 **The loop guard on every agent and mode, 2026-10-21** (Claude Code 2.1.306, Codex 0.163.0,
 Copilot CLI 1.0.101, Pi 1.3.0; every model through OpenRouter): each agent ran a provoked loop
@@ -823,12 +853,8 @@ results are kept, and can repeat what a person wrote.
 
 Nothing leaves the machine but the model calls of the loop guard (its judge and nudge writer, on
 by default with the guard), of micro-skills (its proposer, when it is on), and, only when you run
-it, of `toolprune measure` on Claude Code. `te feedback` sends nothing either: it fills in a
-summary of the repository's ledger and state (counts only: no repository name, path, command,
-fact text, tool name or session id; `plugin/feedback.py`) in a link to the project's form, and
-the person submits that form in their browser, or not. A session start points to the command at
-most three times in all (`feedback=off` never), only where the agent shows the line to the
-person without the model (`Host.start_notice_seen`), and never in a headless run. Those calls send
+it, of `toolprune measure` on Claude Code; and feedback, only when the person chooses to share it
+(below). Those calls send
 **digests** — command templates, edited file basenames, error lines with paths and numbers
 masked, never file contents — through your own agent CLI (`claude -p` / `codex exec` /
 `copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat` / `droid exec`, the last only with
@@ -837,6 +863,18 @@ sessions with its state, raw commands and output capped, so that each run sees m
 session that just ended. Sessions imported from Claude Code's history call no model, but their
 digests join that window, so the proposer's next call can include digests of sessions from
 before the plugin.
+
+Feedback is sent only after the person chose **Share** in answer to the plugin's question, which
+shows the summary in full, or ran `te feedback --send` themselves: `te feedback --send` posts the
+summary, their answer to "Is TokenEconomizer genuinely useful?" and their comment, if any, to the
+project's Google Form, as the form's own page would (`plugin/feedback.py`). The summary is
+counts only, from the repository's ledger and state: no repository name, path, command, fact
+text, tool name or session id. The comment reaches the command on standard input, never on its
+command line. The plugin asks at most three times in all, never in a headless run, a subagent or
+`shadow`, and never once `feedback=off`; where the model asks (Claude Code, Codex, the Copilot
+CLI, Grok Build), the agent's own approval of the command comes before anything is sent.
+Without `--send`, `te feedback` sends nothing: it prints a link to the form with everything
+filled in.
 
 The deny-list writer adds and removes only deny rules it recorded adding, never one you wrote, and
 adds a `settings.local.json` it creates to `.git/info/exclude`. A repository decides what its

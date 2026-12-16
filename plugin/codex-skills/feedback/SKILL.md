@@ -1,12 +1,19 @@
 ---
 name: "feedback"
 description: >
-  Open TokenEconomizer's short feedback form, pre-filled with a summary of what the plugin did in this repository (counts only). Use when the user wants to give feedback on TokenEconomizer, or answers its ask for feedback.
+  Ask the user three quick questions for TokenEconomizer's authors and, if they choose Share, send them with a counts-only summary of what the plugin did in this repository. Use when the user wants to give feedback on TokenEconomizer, or answers its ask for feedback.
 ---
 
 # TokenEconomizer: feedback
 
-First, unless the user already said, ask them "Is TokenEconomizer genuinely useful?" with the choices Yes, Somewhat, No and Can't tell yet, and wait for the answer. Then run the block for your shell from the repository root, with ANSWER replaced by `yes`, `somewhat`, `no` or `cant-tell`; if they would rather not say, leave out `--useful ANSWER`.
+1. Unless the user already said whether TokenEconomizer is useful (then ask only the other two), ask them these three questions in one message, worded exactly, and wait for the answers:
+   - "Share a summary of what TokenEconomizer did in this repository (counts only: no names, paths, commands or facts), with your answers below, with its authors?" Share, Not now, or Don't ask again.
+   - "Is TokenEconomizer genuinely useful?" Yes, Somewhat, No, or Can't tell yet.
+   - "Anything you'd like to tell the authors?" (optional)
+2. By the answer to the first question:
+   - Share: run the block for your shell from the repository root, with ANSWER replaced by `yes`, `somewhat`, `no` or `cant-tell`. Only if the user gave a comment, pass it on standard input with `--comment-stdin`: in sh, end the command with ` --comment-stdin <<'TE_FEEDBACK_COMMENT_END'`, then the comment exactly as given, then a line `TE_FEEDBACK_COMMENT_END`; in PowerShell, put `@'`, the comment, and `'@ |` on the lines before the command, and add ` --comment-stdin` to its end.
+   - Don't ask again: run the block with `config set feedback=off --global` in place of `feedback --send --useful ANSWER`.
+   - Not now: run nothing.
 
 ## Windows PowerShell
 
@@ -20,15 +27,15 @@ if (-not (Test-Path -LiteralPath $meta -PathType Leaf)) {
 }
 $launcher = Get-Content -LiteralPath $meta -Encoding UTF8 -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-& $launcher.python -X utf8 $launcher.bootstrap cli --host codex --cwd (Get-Location).Path feedback --useful ANSWER
+& $launcher.python -X utf8 $launcher.bootstrap cli --host codex --cwd (Get-Location).Path feedback --send --useful ANSWER
 ```
 
 ## Bash or sh
 
 ```sh
-"${TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}/bin/te" --host codex --cwd "$(pwd)" feedback --useful ANSWER
+"${TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}/bin/te" --host codex --cwd "$(pwd)" feedback --send --useful ANSWER
 ```
 
-Show the output verbatim in a code block, the link included, and add nothing. Do not summarize the conversation, read session logs, or add to the summary or the form: the user writes anything else in the form.
+Show the output verbatim in a code block and add nothing. Do not summarize the conversation, read session logs, or add to the summary or the answers.
 
-The command sends nothing and makes no model call: it prints the summary and a link to the form with it filled in, opens the link in the user's browser when it can, and records under `~/.tokeneconomizer` that feedback was asked for, so the plugin stops asking. That state is outside the workspace, which the sandbox keeps read-only, and opening a browser leaves the sandbox too: run the command with `sandbox_permissions` set to `"require_escalated"` and a one-line `justification`, so that Codex asks the user to approve it. If it reports that the launcher does not exist, the plugin has not run in a session yet: ask the user to start a new Codex session in this repository first.
+The command makes no model call. It sends the summary and the answers to the authors' form only because the user chose Share (if sending fails, it prints a link to the form with them filled in), and records under `~/.tokeneconomizer` that feedback was given, so the plugin stops asking. Sending needs the network and that state is outside the workspace, both of which the sandbox refuses: run the command with `sandbox_permissions` set to `"require_escalated"` and a one-line `justification`, so that Codex asks the user to approve it. If it reports that the launcher does not exist, the plugin has not run in a session yet: ask the user to start a new Codex session in this repository first.

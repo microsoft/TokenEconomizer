@@ -357,7 +357,7 @@ commands. They have the same names on every agent; only the way you type them di
 | `toolprune restore` | give them back; they will not be removed again |
 | `config` | every setting in effect |
 | `config set microskills=on` | turn a mechanism on (or `=off`) in this repository; add `--global` for every repository |
-| `feedback` | a short form for the authors, with a summary of what the plugin did here filled in ([Feedback](#feedback)) |
+| `feedback` | three quick questions for the authors; sent, with a counts-only summary of what the plugin did here, only if you choose Share ([Feedback](#feedback)) |
 
 Inside an agent, a command costs one model turn; from a terminal it is free. The other commands
 (`repos`, `doctor`, `config unset`, ...) and each agent's permission prompts are listed under
@@ -365,24 +365,33 @@ Inside an agent, a command costs one model turn; from a terminal it is free. The
 
 ### Feedback
 
-`feedback` opens a three-question form, a Google Form the project keeps, with one line filled
-in: a summary of what the plugin did in this repository. It is counts only (sessions, prompts,
-tokens per session, the plugin's own overhead, facts injected and forgotten, tools left out
-and given back, turns redirected) with the agent, model, operating system and settings in
-effect, and the build files at the repository's top level by ecosystem (`stack=python,node`).
-It holds no repository name, path, command, fact text, tool name or session id. Inside an
-agent, the command first asks you one question, "Is TokenEconomizer genuinely useful?", and
-fills in your answer too. The form opens in your browser, or as a link to click where none can
-open (over SSH); edit or delete anything in it. **Nothing is sent unless you submit the form**:
-the plugin itself sends nothing.
+Now and then the plugin asks you three questions for its authors: whether to share a summary of
+what it did in this repository, whether it is genuinely useful, and anything you would like to
+tell them. **Nothing is sent unless you choose Share**; then the summary and your answers go to
+a Google Form the project keeps. The summary is counts only (sessions, prompts, tokens per
+session, the plugin's own overhead, facts injected and forgotten, tools left out and given back,
+turns redirected) with the agent, model, operating system and settings in effect, and the build
+files at the repository's top level by ecosystem (`stack=python,node`). It holds no repository
+name, path, command, fact text, tool name or session id, and the question shows it in full
+before you answer.
 
-The plugin points to the command now and then at a session start: once it has run in a
-repository for 10 sessions and done something there you could have seen (facts injected, tools
-left out, a turn redirected), at most once a month per repository and once a week in all,
-three times at most, and never again once you have run `feedback`. It does so only where the
-agent shows the line to you without passing it through the model (Claude Code, Codex, the
-Copilot CLI, Pi, opencode and Grok Build), and never in a headless run. `config set
-feedback=off --global` stops it; `status` also mentions the command, unless `feedback` is off.
+It asks once it has run in a repository for 10 sessions and done something there you could have
+seen (facts injected, tools left out, a turn redirected): at most once a month per repository
+and once a week in all, three times at most, never again once you have answered, and never in
+a headless run. How it asks depends on the agent:
+
+| Agent | How |
+|---|---|
+| Claude Code, Copilot CLI, Grok Build | At the end of a turn, the turn goes on so that the model asks with its own question tool (`AskUserQuestion`, `ask_user`, `ask_user_question`); the agent shows you the request to the model too. Choosing Share has the model run `te feedback --send`, which the agent asks you to approve. Not in Copilot's Autopilot, nor on Windows for the Copilot CLI and Grok Build |
+| Codex | The same, with the questions in a message you answer in your next prompt; Codex asks you to approve the command, which needs the network. Not on Windows |
+| Pi | At the end of a turn, in Pi's own dialogs; the model is not involved |
+| opencode, and where the above do not apply | A line at a session start points to the `feedback` command |
+| Cursor, Hermes Agent, Antigravity CLI, Factory Droid | It does not ask: nothing a hook shows reaches you there without the model |
+
+`feedback` asks the same three questions whenever you like (in a terminal, `te feedback` asks
+them there). `te feedback --useful yes` without `--send` prints a link to the form with
+everything filled in, to read and submit yourself. `config set feedback=off --global` stops the
+asks; `status` also mentions the command, unless `feedback` is off.
 
 ## Settings
 

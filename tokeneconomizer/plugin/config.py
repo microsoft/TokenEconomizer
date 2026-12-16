@@ -84,10 +84,11 @@ person can tune by hand:
   * history_dirs                -- further Claude Code `projects` folders to read, beside
                                    `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`);
   * feedback                    -- "ask" (the default): once the plugin has acted in a
-                                   repository's sessions, a session start now and then points
-                                   to `te feedback`, a pre-filled form (see `feedback.py` for
-                                   when, and how rarely); "off" never asks, and leaves the
-                                   pointer out of `te status`. `te feedback` works either way.
+                                   repository's sessions, it now and then asks for feedback,
+                                   at the end of a turn or with a line at a session start
+                                   (see `feedback.py` for when, how, and how rarely); "off"
+                                   never asks, and leaves the pointer out of `te status`.
+                                   `te feedback` works either way.
 
 The names before the mechanisms were renamed are read too, so an existing config file keeps
 working: `inject` (microskills), `untool` (toolprune), `spiral` (loopguard), with their

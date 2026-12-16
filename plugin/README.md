@@ -88,7 +88,9 @@ checked. The exception is a turn that still looks stuck: the plugin also asks Cl
 that line word for word, so it shows in Claude's reply (under `claude -p`, in the final reply).
 Claude may word it differently or leave it out; the detailed transcript always has it. Press **Esc** to stop the turn; under `claude -p`, Ctrl+C ends the
 run. With `--output-format stream-json --verbose`, every message also arrives as a
-`hook_response` event.
+`hook_response` event. When the plugin asks for feedback ([Feedback](../README.md#feedback)),
+the request it hands Claude at a turn's end shows as `Stop hook says: …` (2.1.329, 2.1.348),
+and Claude asks you with its question picker.
 
 Each slash command costs one model turn; the same commands are free from a terminal, as
 `~/.tokeneconomizer/bin/te --host claude <command>` run inside the repository
@@ -792,7 +794,7 @@ repository is not used by Codex there), while settings are shared by every agent
 | `repos migrate` | file state an earlier version recorded under the repository it belongs to (runs by itself, once, after an upgrade) |
 | `repos merge KEY [INTO]` | merge one repository's state into another's (default: this one), for state whose checkouts are gone |
 | `doctor` | check Python, the state directory, the agents found, how this directory was identified, and the error log |
-| `feedback [--useful ANSWER]` | a short form for the authors, with a summary of what the plugin did in this repository (counts only) filled in, and your answer (`yes`, `somewhat`, `no`, `cant-tell`) if given; opened in your browser, or printed as a link. It sends nothing: you submit the form, or not ([Feedback](../README.md#feedback)) |
+| `feedback` | three questions for the authors (share a counts-only summary of what the plugin did in this repository? is it useful? a comment); sent only if you choose Share. `--send --useful ANSWER [--comment-stdin]` sends without asking (ANSWER: `yes`, `somewhat`, `no`, `cant-tell`); without `--send`, a link to the form with everything filled in, opened in your browser ([Feedback](../README.md#feedback)) |
 
 How to run them:
 
@@ -814,7 +816,7 @@ characters: `te microskills forget 'form_repair:run_tests:pytest -q'`.
 
 Inside an agent, each command is one model turn; from a terminal it costs nothing. Codex asks
 before a command that changes something (`config set`, `toolprune restore`, `feedback`, ...),
-since it writes outside Codex's sandbox: choose **Yes, proceed**. The Copilot CLI runs these commands in
+since it writes outside Codex's sandbox (`feedback` also uses the network): choose **Yes, proceed**. The Copilot CLI runs these commands in
 its interactive mode only and asks before each: choose **Yes**.
 
 The launcher in `~/.tokeneconomizer/bin` is written by the first session; before that, use
@@ -943,7 +945,7 @@ first session there ends.
 | `pi_extensions` | `""` | Pi only: extension files (comma-separated paths) the plugin's own calls load, for a model whose provider an extension registers |
 | `pi_cli` | `""` | Pi only: the `pi` the plugin's own calls run; empty: the first on PATH |
 | `tool_roles` | none | tools the mechanisms do not know by name, each given the role of a built-in one: `tool=role` entries separated by commas, a tool by name or pattern, a role `shell`, `edit` or `read` (`mcp__serena__replace_content=edit,mcp__serena__execute_shell_command=shell`). Micro-skills read a shell tool's commands, and an edit tool's file counts as edited; tool pruning still knows each tool by its own name |
-| `feedback` | `ask` | `off`: no session start points to `feedback`, and `status` leaves it out; the command still works ([Feedback](../README.md#feedback)) |
+| `feedback` | `ask` | `off`: the plugin never asks for feedback, and `status` leaves the command out; the command still works ([Feedback](../README.md#feedback)) |
 | `shadow` | `false` | decide and log everything, act on nothing |
 | `mode` | `auto` | `interactive` or `headless` to override what the plugin detects |
 

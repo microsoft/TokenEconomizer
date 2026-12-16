@@ -1,8 +1,11 @@
-"""`te feedback`: a short form about the plugin, pre-filled with a summary of what it did.
+"""`te feedback`: a short form about the plugin, with a summary of what it did filled in.
 
-Nothing here sends anything. `te feedback` prints the summary and a link to the project's form
-with the summary filled in, and opens the link in a browser where there is one to open; the
-person reads, edits or deletes what is filled in, answers, and submits it there, or does not.
+Nothing is sent unless the person says so. `te feedback --send` posts the summary and the
+person's answers to the project's form (`send`), after they chose to share them: in the
+question the agent puts to them, in the terminal's own questions, or by typing `--send`. Without
+it, `te feedback` prints the summary and a link to the form with everything filled in, and
+opens the link in a browser where there is one to open; the person submits it there, or not.
+A send that fails falls back to that link.
 
 The summary is counts only, built from this repository's state for this agent: sessions,
 prompts, tokens, the plugin's own overhead, what each mechanism did (facts injected, tools left
@@ -11,21 +14,28 @@ the settings in effect). It carries no repository name, path, remote, command, f
 name or session id. `stack` names the build files at the repository's top level by ecosystem
 (`python`, `node`, ...), nothing more.
 
-At a session start (`controller`), a one-line ask points to the command, once enough has
-happened in the repository to have a view on: `ASK_AFTER_SESSIONS` sessions of the plugin's own,
-at least one of which it visibly acted in. It is said at most once per `REPO_GAP_DAYS` per
-repository, once per `GLOBAL_GAP_DAYS` across repositories and agents, `MAX_ASKS` times in all,
-and never again once `te feedback` has run; `feedback=off` turns it off.
+The plugin asks for feedback once enough has happened in a repository to have a view on:
+`ASK_AFTER_SESSIONS` sessions of the plugin's own, at least one of which it visibly acted in
+(`claim`). Where the agent can put a multiple-choice question to the person
+(`Host.asks_in_turn`), a turn that ended normally is continued once with `turn_instruction`, and
+the model asks the questions itself; elsewhere a session start shows a line pointing to the
+command (`pointer`). Either is made at most once per `REPO_GAP_DAYS` per repository, once per
+`GLOBAL_GAP_DAYS` across repositories and agents, `MAX_ASKS` times in all, and never again once
+`te feedback` has run; `feedback=off` turns it off.
 """
 import glob
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 from collections import Counter
+from urllib.error import URLError
 from urllib.parse import urlencode, quote
+from urllib.request import Request, urlopen
 
 from . import accounting, denylist
 from .store import Store
@@ -34,6 +44,9 @@ FORM_URL = ("https://docs.google.com/forms/d/e/"
             "1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform")
 ENTRY_SUMMARY = "entry.1484937071"     # "Activity summary": filled in here
 ENTRY_USEFUL = "entry.1844855551"      # "Is TokenEconomizer genuinely useful?": the person's
+ENTRY_COMMENT = "entry.1774508325"     # "Anything else you'd like to tell us?": the person's
+FORM_ENV = "TE_FEEDBACK_FORM"          # another form's `.../viewform` address (tests, forks)
+COMMENT_MAX = 2000
 # The form's own option texts; a pre-filled choice must match one exactly.
 USEFUL = {"yes": "Yes", "somewhat": "Somewhat", "no": "No", "cant-tell": "Can't tell yet"}
 VERSION = "v1"                         # the summary's format, so a later one can change it
@@ -161,12 +174,46 @@ def summary_line(fields):
     return " ".join([VERSION] + [f"{k}={v}" for k, v in fields.items()])
 
 
-def form_url(line, useful=None):
-    """The form's address with the summary, and the person's answer if given, filled in."""
-    params = {"usp": "pp_url", ENTRY_SUMMARY: line}
+def _form(env=None):
+    env = os.environ if env is None else env
+    return env.get(FORM_ENV) or FORM_URL
+
+
+def _answers(line, useful=None, comment=None):
+    fields = {ENTRY_SUMMARY: line}
     if useful:
-        params[ENTRY_USEFUL] = USEFUL[useful]
-    return FORM_URL + "?" + urlencode(params, quote_via=quote)
+        fields[ENTRY_USEFUL] = USEFUL[useful]
+    if comment:
+        fields[ENTRY_COMMENT] = comment[:COMMENT_MAX]
+    return fields
+
+
+def form_url(line, useful=None, comment=None, env=None):
+    """The form's address with the summary, and the person's answers if given, filled in."""
+    params = dict({"usp": "pp_url"}, **_answers(line, useful, comment))
+    return _form(env) + "?" + urlencode(params, quote_via=quote)
+
+
+def send(line, useful, comment=None, env=None, timeout=15):
+    """Post the summary and the answers to the form, as its own page would: (True, "") once the
+    form took them, else (False, why). The form requires the `useful` answer."""
+    url = _form(env).rsplit("/", 1)[0] + "/formResponse"
+    data = urlencode(_answers(line, useful, comment)).encode("utf-8")
+    req = Request(url, data=data, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": "TokenEconomizer-feedback"})
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            status = resp.status
+            # The form page again, rather than its confirmation, is a refusal.
+            refused = b"partialResponse" in resp.read()
+    except URLError as e:                # HTTPError too: 400 is a missing required answer
+        return False, str(getattr(e, "code", "") or e.reason)
+    except (OSError, ValueError) as e:
+        return False, str(e)
+    if status != 200 or refused:
+        return False, f"the form answered {status}"
+    return True, ""
 
 
 def open_in_browser(url, env=None):
@@ -225,10 +272,12 @@ def acted(records):
                        if r.get("kind") == "session" and not r.get("imported")))
 
 
-def ask(ctx, seen, command, config_command, now=None):
-    """The line to show at this session start, or None; when there is one, it is recorded as
-    said (`seen`, the repository's `notices.json`, and the state root's `feedback.json`).
-    The cheap checks come first: once the ask has been made or answered, the ledger is not read."""
+def claim(ctx, seen, now=None, ready=None):
+    """Whether an ask is due now: the number of the repository's own sessions when it is, else
+    None. A due ask is recorded as made (`seen`, the repository's `notices.json`, and the state
+    root's `feedback.json`). The cheap checks come first: once the ask has been made or answered,
+    the ledger is not read; `ready`, the caller's own check (whether someone is there to ask),
+    is called last, only for an ask that is otherwise due."""
     now = now or time.time()
     if now - float(seen.get("feedback_asked", 0) or 0) < REPO_GAP_DAYS * 86400:
         return None
@@ -251,6 +300,11 @@ def ask(ctx, seen, command, config_command, now=None):
     seen["feedback_checked"] = {"at": now, "size": size, "sessions": len(records)}
     if len(records) < ASK_AFTER_SESSIONS or not acted(records):
         return None
+    if ready is not None and not ready():
+        # No one to ask this time (a headless run, an aborted turn): ask once another session
+        # has been recorded, without waiting out the daily re-read.
+        seen["feedback_checked"]["at"] = 0
+        return None
     # Another repository's session may have asked since the read above: decide again under the
     # lock, so two sessions starting together do not both ask.
     with root.locked("feedback"):
@@ -261,7 +315,92 @@ def ask(ctx, seen, command, config_command, now=None):
         doc["last_ask"] = now
         root.write(STATE, doc)
     seen["feedback_asked"] = now
-    return (f"TokenEconomizer has run in {ctx.repo.label} for {len(records)} sessions. If you "
-            f"have a minute, tell us how it went: `{command}` opens a short form with a summary "
-            f"of what it did filled in; nothing is sent unless you submit it. "
+    return len(records)
+
+
+def pointer(ctx, sessions, command, config_command):
+    """The session-start line that points to the command."""
+    return (f"TokenEconomizer has run in {ctx.repo.label} for {sessions} sessions. If you "
+            f"have a minute, tell us how it went: `{command}` asks three quick questions; it "
+            f"sends your answers, with a counts-only summary of what it did, only if you choose "
+            f"Share. "
             f"`{config_command} set feedback=off` stops these asks.")
+
+
+def ask(ctx, seen, command, config_command, now=None):
+    """`pointer`'s line when an ask is due (`claim`), else None."""
+    n = claim(ctx, seen, now)
+    return None if n is None else pointer(ctx, n, command, config_command)
+
+
+COMMENT_END = "TE_FEEDBACK_COMMENT_END"
+
+
+SHARE = ("Share", "Not now", "Don't ask again")
+USEFUL_Q = "Is TokenEconomizer genuinely useful?"
+
+
+def _share_q(ctx, sessions):
+    return (f"TokenEconomizer has run in {ctx.repo.label} for {sessions} sessions. Share this "
+            f"summary of what it did, with your answers, with its authors?")
+
+
+def dialog(ctx, sessions, line):
+    """The questions for an agent's own extension to show (Pi): the share question, with the
+    summary below it, its choices, the usefulness question and its choices (the form's words,
+    each with the `--useful` word for it), and the comment prompt."""
+    summary = textwrap.fill(line, width=88, break_on_hyphens=False)
+    return {"share": f"{_share_q(ctx, sessions)} It is counts only:\n\n{summary}",
+            "share_choices": list(SHARE),
+            "useful": USEFUL_Q,
+            "useful_choices": {label: key for key, label in USEFUL.items()},
+            "comment": "Anything you'd like to tell the authors? (Enter to skip)"}
+
+
+COMMENT_END = "TE_FEEDBACK_COMMENT_END"
+
+
+INSTRUCTION = "TokenEconomizer, a plugin the user runs, asks them for feedback"
+
+
+def is_instruction(prompt):
+    """Whether a prompt is `turn_instruction`'s text, passed back as one (Copilot)."""
+    return isinstance(prompt, str) and prompt.lstrip().startswith(INSTRUCTION)
+
+
+def turn_instruction(ctx, sessions, line, tool="", note="", free_text=False):
+    """What the model is told when a turn is continued to ask for feedback: the questions, word
+    for word, and the one command each answer runs. With `tool`, the agent's tool for multiple-
+    choice questions to the person, it asks with that; else in a message, acting on the reply.
+    The person's comment reaches the command on standard input, in a quoted here-document,
+    never as part of the command line. `note` says what running `te` takes on this agent.
+    Every agent shows this text to the person too, so it is kept short."""
+    te = (f'"${{TOKENECONOMIZER_HOME:-$HOME/.tokeneconomizer}}/bin/te" --host {ctx.host.name} '
+          f'--cwd {shlex.quote(ctx.repo.root)}')
+    share, later, never = SHARE
+    if free_text:
+        comment = '3. Comment: "Anything you\'d like to tell the authors? (optional)", free text'
+    else:
+        comment = ('3. Comment: "Anything you\'d like to tell the authors? Type it as your own '
+                   'answer." / No comment / I\'ll type one')
+    if tool:
+        how = f"With {tool}, in one call, ask exactly:"
+        reply = "Then, by the answers:"
+        fallback = f" If {tool} is unavailable, ask the same in one short message."
+    else:
+        how = "In one short message, ask exactly (options as numbered lists), and end your turn:"
+        reply = ("When the user answers (if they reply about something else, run nothing and "
+                 "go on with that):")
+        fallback = ""
+    return (
+        f"{INSTRUCTION}, at most {MAX_ASKS} times in all. Do not go on with the task. {how}\n"
+        f'1. Feedback: "{_share_q(ctx, sessions)} It is counts only: {line}" / {share} / '
+        f"{later} / {never}\n"
+        f'2. Useful?: "{USEFUL_Q}" / ' + " / ".join(USEFUL.values()) + "\n"
+        f"{comment}\n"
+        f"{reply} {share}: run `{te} feedback --send --useful ANSWER`, ANSWER being "
+        + "|".join(USEFUL) + "; for a comment the user wrote, append "
+        f"` --comment-stdin <<'{COMMENT_END}'`, then the comment as written, then a line "
+        f"`{COMMENT_END}`; then say in one sentence what it printed. {never}: run "
+        f"`{te} config set feedback=off --global`. {later}, or no answer: run nothing."
+        + (f" {note}" if note else "") + f"{fallback} Then end your turn.")

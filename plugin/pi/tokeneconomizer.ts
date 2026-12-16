@@ -15,7 +15,8 @@
  *                                             an omitted one would be recorded as removed
  *   tool_result         -> PostToolUse        the guard; a redirect is delivered as a steering
  *                                             message, a still-stuck notice as a UI notice
- *   agent_end           -> Stop               closes the turn
+ *   agent_end           -> Stop               closes the turn; may carry the feedback questions,
+ *                                             asked in Pi's own dialogs (`askFeedback`)
  *   session_shutdown    -> SessionEnd         hands the session to a detached fold
  *
  * Like the hooks on the other agents it fails open: a dispatcher that is missing, slow or
@@ -115,6 +116,34 @@ function notify(ctx: ExtensionContext, text: unknown) {
   else console.error(text);
 }
 
+const ASK_TIMEOUT_MS = 120_000;
+
+/** The feedback questions the Stop answer carries (`feedback.dialog`), asked in Pi's own
+ * dialogs; on Share, `te feedback --send` with the answers (the comment on stdin), on "Don't
+ * ask again", `te config set feedback=off --global`. Escape or a timeout sends nothing. */
+async function askFeedback(q: any, ctx: ExtensionContext) {
+  const run_te = (argv: string[], input = "") =>
+    run("te", ["--host", "pi", "--cwd", ctx.cwd, ...argv], input, ctx.mode);
+  try {
+    const [share, , never] = q.share_choices;
+    const choice = await ctx.ui.select(q.share, q.share_choices, { timeout: ASK_TIMEOUT_MS });
+    if (choice === never) {
+      notify(ctx, (await run_te(["config", "set", "feedback=off", "--global"])).trim());
+      return;
+    }
+    if (choice !== share) return;
+    const useful = await ctx.ui.select(q.useful, Object.keys(q.useful_choices), { timeout: ASK_TIMEOUT_MS });
+    if (useful === undefined) return;
+    const comment = await ctx.ui.input(q.comment, undefined, { timeout: ASK_TIMEOUT_MS });
+    if (comment === undefined) return;
+    const argv = ["feedback", "--send", "--no-open", "--useful", q.useful_choices[useful]];
+    const out = await run_te(comment.trim() ? [...argv, "--comment-stdin"] : argv, comment);
+    notify(ctx, out.trim().split("\n").pop() || "te: no output (is Python 3.10+ on PATH?)");
+  } catch {
+    // A dialog this Pi lacks, or one that failed: no feedback, and the turn ends as it would.
+  }
+}
+
 const SOURCE: Record<string, string> = {
   // For a conversation that starts empty. One that already holds messages is a resumption,
   // whatever the reason says (`carriedSection`).
@@ -162,7 +191,7 @@ export const TE_COMMANDS: Record<string, { actions: string[]; flags: string[] }>
   },
   config: { actions: ["show", "set", "unset"], flags: ["--global"] },
   doctor: { actions: [], flags: [] },
-  feedback: { actions: [], flags: ["--useful", "--no-open", "--json"] },
+  feedback: { actions: [], flags: ["--useful", "--comment-stdin", "--send", "--no-open", "--json"] },
   repos: { actions: ["list", "migrate", "merge"], flags: ["--json", "--quiet"] },
   history: { actions: ["status", "import"], flags: ["--dry-run", "--status"] },
   repomap: { actions: ["show", "refresh"], flags: [] },
@@ -255,8 +284,16 @@ export default function tokeneconomizer(pi: ExtensionAPI) {
     notify(ctx, out?.systemMessage);
   });
 
-  pi.on("agent_end", async (_event, ctx) => {
-    await hook({ ...base(ctx), hook_event_name: "Stop", prompt_id: turn, stop_hook_active: false }, ctx.mode);
+  pi.on("agent_end", async (event, ctx) => {
+    // Questions only in the terminal UI (RPC's client may never answer one), and not after a
+    // turn that was aborted or failed.
+    const last = [...((event as any)?.messages ?? [])].reverse().find((m: any) => m?.role === "assistant");
+    const dialog = ctx.mode === "tui" && ctx.hasUI && !["aborted", "error"].includes(last?.stopReason);
+    const out = await hook(
+      { ...base(ctx), hook_event_name: "Stop", prompt_id: turn, stop_hook_active: false, feedback_dialog: dialog },
+      ctx.mode,
+    );
+    if (dialog && out?.feedback) await askFeedback(out.feedback, ctx);
   });
 
   pi.on("session_shutdown", async (event, ctx) => {

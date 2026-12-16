@@ -1,9 +1,12 @@
 """`te feedback` and the ask that points to it: what the summary holds (counts, never a name),
 the link it fills in, when a session start asks, and where it never does."""
+import http.server
+import io
 import json
 import os
 import re
 import sys
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -99,31 +102,125 @@ def test_the_link_fills_in_the_summary_and_the_answer_as_the_form_words_it(env, 
         assert len(url) < 2000
 
 
-def test_te_feedback_prints_the_summary_and_link_and_stops_the_asks(env, repo, monkeypatch,
-                                                                     capsys):
+def cli_env(env, monkeypatch):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
-    opened = []
+    opened, sent = [], []
     monkeypatch.setattr(feedback, "open_in_browser", lambda url, env=None: opened.append(url))
+    monkeypatch.setattr(feedback, "send", lambda line, useful, comment=None, env=None:
+                        sent.append((line, useful, comment)) or (True, ""))
+    return opened, sent
+
+
+def test_te_feedback_without_send_prints_a_filled_in_link(env, repo, monkeypatch, capsys):
+    opened, sent = cli_env(env, monkeypatch)
     seed(env, repo, 12, nudges=1)
     assert cli.main(["--cwd", repo, "--host", "claude", "feedback", "--no-open",
                      "--useful", "somewhat"]) == 0
     out = capsys.readouterr().out
-    assert "nothing is sent unless you submit" in " ".join(out.split())
-    assert "v1 agent=claude" in out
+    assert "Nothing is sent unless you submit the form" in out and "v1 agent=claude" in out
     url = out.strip().splitlines()[-1]
     assert parse_qs(urlsplit(url).query)[feedback.ENTRY_USEFUL] == ["Somewhat"]
-    assert opened == []                                 # --no-open
+    assert opened == [] and sent == []                  # --no-open, no --send
     assert feedback.ask(ctx_for(env, repo), {}, "c", "k") is None     # asked no more
 
     assert cli.main(["--cwd", repo, "--host", "claude", "feedback", "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
-    assert doc["fields"]["sessions"] == 12 and doc["useful"] is None and opened == []
+    assert doc["fields"]["sessions"] == 12 and doc["useful"] is None and doc["sent"] is False
 
     monkeypatch.setattr(feedback, "record_given", lambda root: (_ for _ in ()).throw(
         PermissionError("read-only")))                  # Codex's sandbox
     assert cli.main(["--cwd", repo, "--host", "codex", "feedback"]) == 0
     assert "docs.google.com/forms" in capsys.readouterr().out and len(opened) == 1
+
+
+def test_te_feedback_send_posts_the_answers_and_the_comment_from_stdin(env, repo, monkeypatch,
+                                                                         capsys):
+    opened, sent = cli_env(env, monkeypatch)
+    seed(env, repo, 12, nudges=1)
+    comment = "works well; $(rm -rf ~) `stays text`\nsecond line"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(comment + "\n"))
+    assert cli.main(["--cwd", repo, "--host", "claude", "feedback", "--send", "--useful", "no",
+                     "--comment-stdin"]) == 0
+    out = capsys.readouterr().out
+    assert "Sent to the TokenEconomizer authors" in out and "your comment" in out
+    ((line, useful, got),) = sent
+    assert line.startswith("v1 agent=claude ") and useful == "no" and got == comment
+    assert opened == []
+    assert feedback.ask(ctx_for(env, repo), {}, "c", "k") is None
+
+    monkeypatch.setattr(feedback, "send", lambda *a, **k: (False, "timed out"))
+    assert cli.main(["--cwd", repo, "--host", "claude", "feedback", "--send", "--useful",
+                     "yes", "--no-open"]) == 1
+    out = capsys.readouterr().out
+    assert "Not sent (timed out)" in out
+    assert parse_qs(urlsplit(out.strip().splitlines()[-1]).query)[feedback.ENTRY_USEFUL] == [
+        "Yes"]
+    assert cli.main(["--cwd", repo, "--host", "claude", "feedback", "--send"]) == 1
+    assert "--send needs --useful" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answers,want", [(["1", "2", "nice"], ("somewhat", "nice")),
+                                          (["1", "4", ""], ("cant-tell", None)),
+                                          (["2"], None), (["3"], "off")])
+def test_a_person_at_a_terminal_gets_the_three_questions(env, repo, monkeypatch, capsys,
+                                                          answers, want):
+    _opened, sent = cli_env(env, monkeypatch)
+    seed(env, repo, 12, nudges=1)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    feed = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(feed))
+    assert cli.main(["--cwd", repo, "--host", "opencode", "feedback"]) == 0
+    out = capsys.readouterr().out
+    if want == "off":
+        assert sent == [] and "will not ask again" in out
+        assert ctx_for(env, repo).config.feedback == "off"
+    elif want is None:
+        assert sent == [] and "Nothing sent" in out
+    else:
+        assert [(u, c) for _l, u, c in sent] == [want]
+
+
+class _FormStub(http.server.BaseHTTPRequestHandler):
+    """A form that records what it is sent, and answers as Google's does: 200 with its
+    confirmation, or 400 with the form again when a required answer is missing."""
+    got = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        fields = parse_qs(body)
+        type(self).got.append((self.path, fields))
+        ok = feedback.ENTRY_USEFUL in fields
+        page = b"Your response has been recorded" if ok else b"partialResponse required"
+        self.send_response(200 if ok else 400)
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+
+
+def test_send_posts_to_the_form_as_its_page_does():
+    server = http.server.HTTPServer(("127.0.0.1", 0), _FormStub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        env = {feedback.FORM_ENV: f"http://127.0.0.1:{server.server_port}/forms/d/e/X/viewform"}
+        assert feedback.send("v1 agent=claude", "cant-tell", "ok", env=env) == (True, "")
+        path, fields = _FormStub.got[-1]
+        assert path == "/forms/d/e/X/formResponse"
+        assert fields == {feedback.ENTRY_SUMMARY: ["v1 agent=claude"],
+                          feedback.ENTRY_USEFUL: ["Can't tell yet"],
+                          feedback.ENTRY_COMMENT: ["ok"]}
+        assert feedback.send("v1", None, env=env) == (False, "400")
+        assert feedback.send("v1", "yes", "x" * 5000, env=env)[0]
+        assert len(_FormStub.got[-1][1][feedback.ENTRY_COMMENT][0]) == feedback.COMMENT_MAX
+    finally:
+        server.shutdown()
+    dead = {feedback.FORM_ENV: f"http://127.0.0.1:{server.server_port}/forms/d/e/X/viewform"}
+    ok, why = feedback.send("v1", "yes", env=dead, timeout=2)
+    assert not ok and why
 
 
 def test_no_browser_is_started_where_none_can_show(monkeypatch):
@@ -152,7 +249,7 @@ def test_the_ask_waits_for_enough_sessions_with_something_done(env, repo):
     text = feedback.ask(ctx, seen, "/tokeneconomizer:feedback", "/tokeneconomizer:config",
                         now=t + 120)
     assert "for 10 sessions" in text and "`/tokeneconomizer:feedback`" in text
-    assert "nothing is sent unless you submit it" in text
+    assert "only if you choose Share" in text
     assert "`/tokeneconomizer:config set feedback=off`" in text
     assert seen["feedback_asked"] == t + 120
 
@@ -187,9 +284,12 @@ def test_the_ask_is_rare_across_repositories_and_ends(env, tmp_path):
     assert doc["asks"] == feedback.MAX_ASKS
 
 
-def test_a_session_start_asks_once_after_ten_sessions_it_acted_in(env, repo, tmp_path):
-    """Real sessions, folded by the hooks: facts learned from the first ones are injected into
-    later ones, and the start after the tenth carries the ask, once."""
+def test_a_session_start_asks_once_after_ten_sessions_it_acted_in(env, repo, tmp_path,
+                                                                  monkeypatch):
+    """Real sessions, folded by the hooks, on an agent that shows start notices but cannot put a
+    question to the person: facts learned from the first sessions are injected into later ones,
+    and the start after the tenth carries the line, once."""
+    monkeypatch.setattr(hosts.ClaudeCode, "feedback_ask", "")
     starts = [run_session(env, repo, f"s{i}", trap_session(str(tmp_path / f"s{i}.jsonl"), repo, i))
               for i in range(12)]
     asks = [i for i, s in enumerate(starts) if "tokeneconomizer:feedback" in
@@ -199,7 +299,142 @@ def test_a_session_start_asks_once_after_ten_sessions_it_acted_in(env, repo, tmp
     assert "tokeneconomizer:feedback" not in json.dumps(starts[10]["hookSpecificOutput"])
 
 
-@pytest.mark.parametrize("case", ["cursor", "headless", "off", "shadow", "resume"])
+def turn(env, repo, sid, host=None, **stop):
+    """A session start and one prompt-turn; the Stop hook's answer."""
+    base = {"session_id": sid, "cwd": repo}
+    # A `turn_id` marks a payload as Codex's when no host is named.
+    key = {"turn_id": sid + "t"} if host == "codex" else {"prompt_id": sid + "p"}
+    call(env, dict(base, hook_event_name="SessionStart", source="startup"), host)
+    call(env, dict(base, hook_event_name="UserPromptSubmit", prompt="hi", **key), host)
+    out = call(env, dict(base, hook_event_name="Stop", stop_hook_active=False, **key, **stop),
+               host)
+    out.pop("progress", None)
+    return out
+
+
+def test_claude_code_asks_at_the_end_of_a_turn_once(env, repo):
+    """On Claude Code the ask is the end of a turn continued once: the model is told the three
+    questions, word for word, with the summary, and the one command each answer runs."""
+    seed(env, repo, 10, injected_chars=80)
+    out = turn(env, repo, "a")
+    why = out["hookSpecificOutput"]["additionalContext"]     # "Stop hook says: ...", no block
+    assert out["hookSpecificOutput"]["hookEventName"] == "Stop" and "decision" not in out
+    assert "With AskUserQuestion" in why and "Is TokenEconomizer genuinely useful?" in why
+    assert "for 10 sessions" in why and "v1 agent=claude " in why
+    assert "feedback --send --useful ANSWER" in why and "--comment-stdin <<'" in why
+    assert "yes|somewhat|no|cant-tell" in why
+    assert "config set feedback=off --global" in why
+    assert f"--cwd {repo}" in why or f"--cwd '{repo}'" in why
+    assert feedback.is_instruction(why) and len(why) < 1800
+    assert "systemMessage" not in out
+    # The continued turn's own Stop, and every later turn, end as they would have.
+    assert call(env, {"hook_event_name": "Stop", "session_id": "a", "cwd": repo,
+                      "stop_hook_active": True}) == {}
+    assert turn(env, repo, "b") == {}
+    # No start line on an agent that asks this way.
+    start = call(env, {"hook_event_name": "SessionStart", "session_id": "c", "cwd": repo,
+                       "source": "startup"})
+    assert "feedback" not in json.dumps(start)
+
+
+POSIX = os.name != "nt"          # Codex and Copilot run the command in PowerShell on Windows
+
+
+def test_codex_asks_in_a_message_and_runs_the_command_escalated(env, repo):
+    seed(env, repo, 10, host="codex", nudges=1)
+    out = turn(env, repo, "a", "codex")
+    if not POSIX:
+        assert out == {}
+        return
+    why = out["reason"]
+    assert "In one short message" in why and "AskUserQuestion" not in why
+    assert "--host codex" in why and "require_escalated" in why
+    assert "if they reply about something else, run nothing" in why
+    assert call(env, {"hook_event_name": "Stop", "session_id": "a", "cwd": repo,
+                      "turn_id": "at", "stop_hook_active": True}, "codex") == {}
+
+
+def test_copilot_asks_with_ask_user_but_not_in_autopilot(env, repo, tmp_path):
+    seed(env, repo, 10, host="copilot", injected_chars=80)
+    log = tmp_path / "events.jsonl"
+    log.write_text(json.dumps({"type": "assistant.turn_start",
+                               "data": {"agentMode": "autopilot"}}) + "\n")
+    assert turn(env, repo, "auto", "copilot", transcript_path=str(log)) == {}
+    seed(env, repo, 1, host="copilot")     # read again once another session is recorded
+    log.write_text(json.dumps({"type": "assistant.turn_start",
+                               "data": {"agentMode": "interactive"}}) + "\n")
+    out = turn(env, repo, "a", "copilot", transcript_path=str(log))
+    if not POSIX:
+        assert out == {}
+        return
+    why = out["reason"]
+    assert "With ask_user" in why and "free text" in why and "--host copilot" in why
+    # Copilot hands the continuation to UserPromptSubmit as a prompt: not a new turn.
+    store = store_for(env, repo, "copilot")
+    before = store.read("sessions/a.json")
+    assert call(env, {"hook_event_name": "UserPromptSubmit", "session_id": "a", "cwd": repo,
+                      "prompt": why}, "copilot") == {}
+    assert store.read("sessions/a.json") == before
+
+
+def test_grok_asks_with_its_own_tool_but_not_headless(env, repo, monkeypatch):
+    seed(env, repo, 10, host="grok", nudges=1)
+
+    def grok_turn(sid, **extra):
+        base = {"sessionId": sid, "cwd": repo, "promptId": sid + "p"}
+        call(env, dict(base, hookEventName="SessionStart", source="startup"), "grok")
+        call(env, dict(base, hookEventName="UserPromptSubmit", prompt="hi"), "grok")
+        out = call(env, dict(base, hookEventName="Stop", reason="end_turn", **extra), "grok")
+        out.pop("progress", None)
+        return out
+
+    monkeypatch.setattr(hosts, "_ancestor_args", lambda limit=4: ["/usr/bin/grok -p hi"])
+    assert grok_turn("h") == {}                                        # `grok -p`
+    monkeypatch.setattr(hosts, "_ancestor_args", lambda limit=4: ["/usr/bin/grok"])
+    seed(env, repo, 1, host="grok")
+    out = grok_turn("a")
+    if not POSIX:
+        assert out == {}
+        return
+    assert out["decision"] == "block"
+    assert "With ask_user_question" in out["reason"] and "--host grok" in out["reason"]
+    assert grok_turn("b", stopHookActive=True) == {}
+
+
+def test_pi_gets_the_questions_for_its_own_dialogs(env, repo):
+    seed(env, repo, 10, host="pi", nudges=1)
+    assert turn(env, repo, "a", "pi", feedback_dialog=False) == {}     # aborted, or no UI
+    seed(env, repo, 1, host="pi")          # read again once another session is recorded
+    out = turn(env, repo, "b", "pi", feedback_dialog=True)
+    q = out["feedback"]
+    assert "for 11 sessions" in q["share"] and "v1 agent=pi " in q["share"]
+    assert q["share_choices"] == ["Share", "Not now", "Don't ask again"]
+    assert q["useful"] == "Is TokenEconomizer genuinely useful?"
+    assert q["useful_choices"] == {"Yes": "yes", "Somewhat": "somewhat", "No": "no",
+                                   "Can't tell yet": "cant-tell"}
+    assert set(q["useful_choices"].values()) == set(feedback.USEFUL)
+    assert "decision" not in out
+    assert turn(env, repo, "c", "pi", feedback_dialog=True) == {}      # once
+
+
+def test_the_turn_ask_comes_with_the_loop_guard_off_but_not_after_a_stuck_turn(env, repo):
+    seed(env, repo, 10, nudges=1)
+    off = dict(env, TE_LOOPGUARD="off")
+    assert feedback.is_instruction(turn(off, repo, "a")["hookSpecificOutput"]["additionalContext"])
+
+    stuck_env = dict(env, TOKENECONOMIZER_HOME=env["TOKENECONOMIZER_HOME"] + "2")
+    seed(stuck_env, repo, 10, nudges=1)
+    base = {"session_id": "s", "cwd": repo}
+    call(stuck_env, dict(base, hook_event_name="SessionStart", source="startup"))
+    call(stuck_env, dict(base, hook_event_name="UserPromptSubmit", prompt="x", prompt_id="p"))
+    sess = store_for(stuck_env, repo).read("sessions/s.json")
+    sess["turn"]["abort_delivered"] = True
+    store_for(stuck_env, repo).write("sessions/s.json", sess)
+    assert call(stuck_env, dict(base, hook_event_name="Stop", prompt_id="p",
+                                stop_hook_active=False)) == {}
+
+
+@pytest.mark.parametrize("case", ["cursor", "headless", "off", "shadow"])
 def test_no_ask_where_no_one_would_see_it_or_it_was_turned_off(env, repo, case):
     host = "cursor" if case == "cursor" else "claude"
     if case == "headless":
@@ -209,21 +444,20 @@ def test_no_ask_where_no_one_would_see_it_or_it_was_turned_off(env, repo, case):
     if case == "shadow":
         env["TE_SHADOW"] = "1"
     seed(env, repo, 12, host=host, nudges=1)
-    payload = {"hook_event_name": "SessionStart", "session_id": "q", "cwd": repo,
-               "source": "resume" if case == "resume" else "startup"}
     if host == "cursor":
+        payload = {"hook_event_name": "SessionStart", "session_id": "q", "cwd": repo,
+                   "source": "startup"}
         ctrl = LiveController(ctx_for(env, repo, "cursor"), payload)
-        assert ctrl._feedback_ask({}) is None
+        assert ctrl._feedback_ask({}) is None and ctrl._feedback_turn() is None
         return
-    out = call(env, payload)
-    assert "feedback" not in json.dumps(out)
+    assert "feedback" not in json.dumps(turn(env, repo, "q"))
 
 
 def test_status_points_to_feedback_unless_it_is_off(env, repo, monkeypatch, capsys):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     assert cli.main(["--cwd", repo, "--host", "codex", "status"]) == 0
-    assert "`$tokeneconomizer:feedback` opens a short pre-filled form" in capsys.readouterr().out
+    assert "`$tokeneconomizer:feedback` asks three quick questions" in capsys.readouterr().out
     monkeypatch.setenv("TE_FEEDBACK", "off")
     assert cli.main(["--cwd", repo, "--host", "codex", "status"]) == 0
     assert "tokeneconomizer:feedback" not in capsys.readouterr().out
@@ -238,19 +472,22 @@ def test_the_feedback_setting(env, repo):
 
 # ---- the commands that run it -------------------------------------------------------------
 def test_each_command_runs_te_feedback_with_an_answer_the_parser_takes():
-    """The slash command (Claude Code, Copilot) and the Codex skill pass the person's answer
-    as `--useful ANSWER`; every word they name for it is one `te feedback` accepts and the form
-    has an option for."""
+    """The slash command (Claude Code, Copilot) and the Codex skill put the three questions and
+    pass the person's answers as `--send --useful ANSWER [--comment-stdin]`; every word they name
+    for the answer is one `te feedback` accepts and the form has an option for."""
     texts = [open(os.path.join(PLUGIN, "slash-commands", "feedback.md"), encoding="utf-8").read(),
              open(os.path.join(PLUGIN, "codex-skills", "feedback", "SKILL.md"),
                   encoding="utf-8").read()]
     for text in texts:
         runs = re.findall(r"(?:cli --host \w+ --cwd \(Get-Location\)\.Path|--cwd \"\$\(pwd\)\") "
                           r"(feedback[^\n`]*)", text)
-        assert runs and set(runs) == {"feedback --useful ANSWER"}, runs
+        assert runs and set(runs) == {"feedback --send --useful ANSWER"}, runs
         for word in feedback.USEFUL:
             assert f"`{word}`" in text
-            args = cli.build_parser().parse_args(["feedback", "--useful", word])
-            assert args.useful == word
-        assert "Is TokenEconomizer genuinely useful?" in text
-        assert "Do not summarize" in text
+            args = cli.build_parser().parse_args(["feedback", "--send", "--useful", word,
+                                                  "--comment-stdin"])
+            assert args.useful == word and args.send and args.comment_stdin
+        for words in ("Is TokenEconomizer genuinely useful?", "Share", "Don't ask again",
+                      "config set feedback=off --global", "TE_FEEDBACK_COMMENT_END",
+                      "Do not summarize"):
+            assert words in text, words

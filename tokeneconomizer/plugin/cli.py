@@ -37,9 +37,11 @@
     te repos merge KEY [INTO]         merge the state directory KEY into INTO (default: this
                                       repository's), for state whose checkouts are gone
     te doctor                         check the installation
-    te feedback [--useful ANSWER]     a short form about the plugin, with a summary of what it
-                                      did here (counts only) filled in, opened in your browser
-                                      or printed as a link; nothing is sent unless you submit it
+    te feedback                       feedback for the authors, with a summary of what it did
+                                      here (counts only): in a terminal, three questions, then
+                                      sent if you choose Share; `--send --useful ANSWER
+                                      [--comment-stdin]` sends without asking; otherwise a link
+                                      to the form with everything filled in
     te --host copilot probe           real Copilot sessions in a throwaway repository: does a
                                       learned fact change what the model does, and what does the
                                       deny list save (makes model calls; see plugin/probe.py)
@@ -306,8 +308,8 @@ def cmd_status(args):
         print(f"  explain      {name}: {why}")
     if cfg.feedback != "off":
         cmd = hosts.command_name(ctx.host.name, "feedback")
-        print(f"  feedback     tell us how it went: `{cmd}` opens a short pre-filled form; "
-              f"nothing is sent unless you submit it")
+        print(f"  feedback     tell us how it went: `{cmd}` asks three quick questions and "
+              f"sends nothing unless you choose Share")
     return 0
 
 
@@ -626,31 +628,83 @@ def _rtk_hook():
 
 
 # ---- feedback ------------------------------------------------------------------------------
+def _choose(prompt, choices):
+    """One answer from a person at a terminal: a key of `choices`, or None for none."""
+    keys = list(choices)
+    for i, k in enumerate(keys, 1):
+        print(f"  {i}) {choices[k]}")
+    try:
+        got = input(prompt).strip()
+    except EOFError:
+        return None
+    return keys[int(got) - 1] if got.isdigit() and 1 <= int(got) <= len(keys) else None
+
+
+def _feedback_questions():
+    """The agent's three questions, asked in the terminal: (share, useful, comment)."""
+    share = _choose("Share this summary, with your answers, with the TokenEconomizer authors? ",
+                    {"share": "Share", "later": "Not now", "never": "Don't ask again"})
+    if share != "share":
+        return share, None, None
+    print()
+    useful = _choose("Is TokenEconomizer genuinely useful? ", feedback.USEFUL)
+    try:
+        comment = input("\nAnything you'd like to tell the authors? (Enter for none) ").strip()
+    except EOFError:
+        comment = ""
+    return share, useful, comment or None
+
+
 def cmd_feedback(args):
     ctx = _ctx(args)
     fields = feedback.summary(ctx)
     line = feedback.summary_line(fields)
-    url = feedback.form_url(line, args.useful)
-    opened = False if args.no_open or args.json else feedback.open_in_browser(url)
+    useful, send = args.useful, args.send
+    comment = (sys.stdin.read().strip() or None) if args.comment_stdin else None
+    asked = (not args.json and not useful and not send and not args.comment_stdin
+             and sys.stdin.isatty() and sys.stdout.isatty())
+    if not args.json:
+        print("TokenEconomizer feedback, with this summary of what the plugin did in this\n"
+              "repository: counts only, no repository name, path, command, fact or tool name.\n")
+        print(textwrap.fill(line, width=96, initial_indent="  ", subsequent_indent="  ",
+                            break_on_hyphens=False) + "\n")
+    if asked:                            # a person at a terminal: the agent's questions, here
+        share, useful, comment = _feedback_questions()
+        if share == "never":
+            write_config(os.path.join(ctx.root, "config.json"), {"feedback": "off"})
+            print("\nThe plugin will not ask again (feedback=off, in every repository).")
+            return 0
+        if share != "share" or not useful:
+            print("\nNothing sent.")
+            return 0
+        send = True
+    url = feedback.form_url(line, useful, comment)
+    sent, why = feedback.send(line, useful, comment) if send and useful else (False, "")
+    if send and not useful:
+        why = "--send needs --useful"
     try:
         feedback.record_given(ctx.root)
     except OSError:
-        pass        # a read-only state root (Codex's sandbox): the link matters, not the record
+        pass        # a read-only state root (Codex's sandbox): the answers matter, not the record
     if args.json:
-        print(json.dumps({"summary": line, "fields": fields, "useful": args.useful, "url": url},
-                         indent=2))
+        print(json.dumps({"summary": line, "fields": fields, "useful": useful,
+                          "comment": comment, "sent": sent, "url": url}, indent=2))
+        return 0 if sent or not send else 1
+    if sent:
+        print("Sent to the TokenEconomizer authors" + (f", with your answer \""
+              f"{feedback.USEFUL[useful]}\"" if useful else "")
+              + (" and your comment" if comment else "") + ". Thank you.")
         return 0
-    print("TokenEconomizer feedback: a short form (one required question), with this summary of\n"
-          "what the plugin did in this repository filled in. It is counts only: no repository\n"
-          "name, path, command, fact or tool name. Edit or delete it there as you like; nothing\n"
-          "is sent unless you submit the form.\n")
-    print(textwrap.fill(line, width=96, initial_indent="  ", subsequent_indent="  ",
-                        break_on_hyphens=False) + "\n")
-    if args.useful:
-        print(f"Your answer, filled in too: {feedback.USEFUL[args.useful]}\n")
-    print(("Opened in your browser. The link, if it did not open:\n" if opened
-           else "Open this link to fill it in:\n") + url)
-    return 0
+    opened = False if args.no_open else feedback.open_in_browser(url)
+    if send:
+        print(f"Not sent ({why}). The form, with your answers filled in, to submit yourself:")
+    elif useful:
+        print(f"Your answer, filled in too: {feedback.USEFUL[useful]}. Nothing is sent unless "
+              f"you submit the form:")
+    else:
+        print("Nothing is sent unless you submit the form. Edit or delete anything there:")
+    print(("(opened in your browser)\n" if opened else "") + url)
+    return 1 if send else 0
 
 
 # ---- config / doctor / fold ----------------------------------------------------------------
@@ -1077,7 +1131,12 @@ def build_parser():
     add("doctor").set_defaults(fn=cmd_doctor)
     p = add("feedback")
     p.add_argument("--useful", choices=sorted(feedback.USEFUL),
-                   help="your answer to \"Is TokenEconomizer genuinely useful?\", filled in")
+                   help="your answer to \"Is TokenEconomizer genuinely useful?\"")
+    p.add_argument("--comment-stdin", action="store_true",
+                   help="your comment for the authors, read from standard input")
+    p.add_argument("--send", action="store_true",
+                   help="send the summary and your answers (needs --useful); without it, a "
+                        "link to the form with them filled in")
     p.add_argument("--no-open", action="store_true", help="print the link, open no browser")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_feedback)

@@ -168,6 +168,27 @@ class Host:
     # worth a word of the model's context.
     start_notice_seen = False
 
+    # How the feedback ask is made at the end of a turn (`feedback`): "model", the turn is
+    # continued once (`continue_turn`) for the model to put the questions to the person, with
+    # `question_tool` if it names one; "dialog", the Stop answer carries the questions for the
+    # agent's own extension to show; "", not at all -- a start notice points to the command
+    # instead, where one is seen (`start_notice_seen`).
+    feedback_ask = ""
+    question_tool = ""
+    question_text = False              # whether `question_tool` takes a free-text answer
+    command_note = ""                  # what the model must know to run `te` on this agent
+
+    def feedback_mode(self):
+        return self.feedback_ask
+
+    def can_ask(self, p):
+        """Whether the turn this Stop ends is one to ask at the end of."""
+        return self.stopped_normally(p)
+
+    def continue_turn(self, text):
+        """The Stop answer that has the model go on with `text` before the turn ends."""
+        return {"decision": "block", "reason": text}
+
     # Whether a resumed conversation still carries the context its first SessionStart added, so
     # the plugin need not add it again (Claude Code 2.1.307 and Codex 0.163.0 replay it).
     keeps_start_context = True
@@ -320,6 +341,14 @@ class ClaudeCode(Host):
     # `claude -p` prints none; Claude's own reply is in the main view and in the output.
     relays_notices = True
     start_notice_seen = True
+    # A Stop answer's `additionalContext` has Claude go on with it (2.1.329, 2.1.348; the next
+    # Stop has `stop_hook_active`), shown as "Stop hook says: ..." where `decision: block`
+    # shows its reason under "Stop hook reported a problem". AskUserQuestion shows a picker.
+    feedback_ask = "model"
+    question_tool = "AskUserQuestion"
+
+    def continue_turn(self, text):
+        return self.context("Stop", text)
     prompt_context = True
 
     def turn_key(self, p):
@@ -409,6 +438,17 @@ class Codex(Host):
     # terminal" until `/stop`. (`codex exec` prints no hook messages, so its notice goes unseen.)
     interrupt = "Press Esc to interrupt it, then /stop to end a command it left running."
     start_notice_seen = True           # the terminal UI shows it ("↳ Hook · ...")
+    # 0.178.0: a Stop answer of `decision: block` continues the turn with `reason` (shown to the
+    # person too, under "Blocked by hook"; the next Stop has `stop_hook_active`). Its
+    # `request_user_input` tool is refused outside Plan mode unless an under-development
+    # feature is on, and takes 2-3 options, so the model asks in a message instead.
+    feedback_ask = "model"
+    command_note = ("The command writes outside the workspace and uses the network: run it "
+                    "with `sandbox_permissions` set to \"require_escalated\" and a one-line "
+                    "justification, so that the user approves it.")
+
+    def feedback_mode(self):
+        return "" if os.name == "nt" else self.feedback_ask    # the command is POSIX sh
 
     def turn_key(self, p):
         return str(p.get("turn_id") or "")
@@ -472,8 +512,15 @@ class Pi(Host):
     interrupt = "Press Esc to abort it."
     end_run = "Press Ctrl+C to end the run; a command it started runs on until it finishes."
 
+    # 1.10.0: the extension shows the feedback questions with `ctx.ui.select` / `input` after
+    # a turn's end, in the terminal UI only, and says so with `feedback_dialog` on its Stop.
+    feedback_ask = "dialog"
+
     def turn_key(self, p):
         return str(p.get("prompt_id") or "")
+
+    def can_ask(self, p):
+        return p.get("feedback_dialog") is True
 
     def headless(self, env, transcript=None):
         return str(env.get("TE_PI_MODE", "")).strip() in ("print", "json", "rpc")
@@ -1038,6 +1085,14 @@ class Grok(Host):
     prompt_context = False             # an allowing UserPromptSubmit hook's output is discarded
     relays_notices = True
     start_notice_seen = True           # SessionStart's `systemMessage` is the one grok shows
+    # 1.0.112: a Stop answer of `decision: block` continues the turn, its reason shown as
+    # "Stop blocked by ..., continuing: ..."; the next Stop has `stopHookActive`. Its
+    # `ask_user_question` tool shows a picker (`send_feedback`, a different tool, writes to xAI).
+    feedback_ask = "model"
+    question_tool = "ask_user_question"
+
+    def feedback_mode(self):
+        return "" if os.name == "nt" else self.feedback_ask    # the command is POSIX sh
     interrupt = "Press Ctrl+C to cancel the turn (Esc does not cancel it)."
     end_run = "Press Ctrl+C to end the run."
     CONTEXT_CAP = 10000                # grok clips a hook's additionalContext here
@@ -1063,7 +1118,8 @@ class Grok(Host):
         event = self._EVENTS.get(str(p.get("hookEventName") or p.get("hook_event_name") or ""), "")
         for alias, own in (("session_id", "sessionId"), ("transcript_path", "transcriptPath"),
                            ("tool_name", "toolName"), ("tool_input", "toolInput"),
-                           ("tool_response", "toolResult"), ("prompt_id", "promptId")):
+                           ("tool_response", "toolResult"), ("prompt_id", "promptId"),
+                           ("stop_hook_active", "stopHookActive")):
             if p.get(alias) in (None, ""):
                 p[alias] = p.get(own)
         if not p.get("session_id"):
@@ -1080,6 +1136,12 @@ class Grok(Host):
 
     def stopped_normally(self, p):
         return (p or {}).get("reason") == "end_turn"
+
+    def headless(self, env, transcript=None):
+        # `grok -p` hands its hooks what the terminal UI does (1.0.112; its permission mode is
+        # no sign of it); only its command line differs, and the hook is its child.
+        return any(_PROMPT_FLAG.search(a) for a in _ancestor_args()
+                   if os.path.basename(a.split(" ", 1)[0]).startswith("grok"))
 
     def tool_call(self, p):
         name, args = trace.grok_tool(str(p.get("tool_name") or ""), p.get("tool_input"))
@@ -1180,10 +1242,25 @@ class Copilot(Host):
     keeps_start_context = False
     FOLD_RETRY_S = 600
 
+    # 1.0.127: a Stop answer of `decision: block` continues the turn with `reason`, shown as a
+    # prompt of the person's and passed to UserPromptSubmit as one; `stop_hook_active` is set
+    # on the Stop after. Its `ask_user` tool shows a form (choices, free text); in Autopilot it
+    # is answered with a guess, and under `-p` it is not offered.
+    feedback_ask = "model"
+    question_tool = "ask_user"
+    question_text = True
+
     def __init__(self, vscode_chat=False):
         self._vscode_chat = vscode_chat
         # The terminal UI shows a notice's progress line; VS Code's chat gets a `systemMessage`.
         self.start_notice_seen = not vscode_chat
+
+    def feedback_mode(self):
+        # VS Code's chat is unverified; on Windows the model's shell is PowerShell.
+        return "" if self._vscode_chat or os.name == "nt" else self.feedback_ask
+
+    def can_ask(self, p):
+        return self.stopped_normally(p) and _copilot_agent_mode(self.transcript(p)) != "autopilot"
 
     def transcript(self, p):
         # Only Stop carries `transcript_path`; the log's location is fixed by the session id.
@@ -1253,6 +1330,26 @@ class Copilot(Host):
 
 
 _PROMPT_FLAG = re.compile(r"\s(?:-p|--prompt)(?:[\s=]|$)")
+
+
+def _copilot_agent_mode(path, tail=262144):
+    """The mode of the session's latest turn (`interactive`, `autopilot`, ...) as its log
+    records it (`assistant.turn_start`, 1.0.127), or "" if the log says nothing."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - tail))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return ""
+    for line in reversed(lines):
+        if '"assistant.turn_start"' not in line:
+            continue
+        try:
+            return str(((json.loads(line) or {}).get("data") or {}).get("agentMode") or "")
+        except (ValueError, AttributeError):
+            return ""
+    return ""
 
 
 def _ancestor_args(limit=4):
