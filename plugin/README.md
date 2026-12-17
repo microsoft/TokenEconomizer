@@ -80,14 +80,17 @@ The deny rules go into this repository's `.claude/settings.local.json`, which th
 out of git; deny rules you wrote are never touched. To approve each deny list yourself instead:
 `/tokeneconomizer:config set toolprune=propose`, then `/tokeneconomizer:toolprune apply`.
 
-**Where its messages appear.** Claude Code shows the plugin's one-line messages (facts added,
-tools left out) only in its detailed transcript: press **Ctrl+O**, where they read
-`<event> says: TokenEconomizer: …`. The exception is a turn that still looks stuck: the plugin
-also asks Claude to repeat that line word for word, so it shows in Claude's reply (under
-`claude -p`, in the final reply). Claude may word it differently or leave it out; the detailed
-transcript always has it. Press **Esc** to stop the turn; under `claude -p`, Ctrl+C ends the
+**Where its messages appear.** Claude Code 2.1.306 showed the plugin's one-line messages (facts
+added, tools left out) only in its detailed transcript: press **Ctrl+O**, where they read
+`<event> says: TokenEconomizer: …`. Claude Code 2.1.337 shows the ones from a session start in
+the conversation itself, as `SessionStart:startup says: …`; the versions in between were not
+checked. The exception is a turn that still looks stuck: the plugin also asks Claude to repeat
+that line word for word, so it shows in Claude's reply (under `claude -p`, in the final reply).
+Claude may word it differently or leave it out; the detailed transcript always has it. Press **Esc** to stop the turn; under `claude -p`, Ctrl+C ends the
 run. With `--output-format stream-json --verbose`, every message also arrives as a
-`hook_response` event.
+`hook_response` event. When the plugin asks for feedback ([Feedback](../README.md#feedback)),
+the request it hands Claude at a turn's end shows as `Stop hook says: …` (2.1.329, 2.1.348),
+and Claude asks you with its question picker.
 
 Each slash command costs one model turn; the same commands are free from a terminal, as
 `~/.tokeneconomizer/bin/te --host claude <command>` run inside the repository
@@ -129,9 +132,10 @@ Name the skill rather than asking in plain words: a question such as *"what has 
 learned here?"* may be answered from the plugin's files without running its command. Commands
 that change something (`config set` or `unset`, `toolprune apply` or `restore`, `repos migrate`
 or `merge`) write to `~/.tokeneconomizer`, which Codex's sandbox keeps read-only, so Codex asks
-first: choose **Yes, proceed**. From a terminal, inside the repository:
-`~/.tokeneconomizer/bin/te --host codex <command>` (the launcher appears after the first
-session).
+first: choose **Yes, proceed**. In a Bash terminal inside the repository, run
+`~/.tokeneconomizer/bin/te --host codex <command>` after the first session. In Windows
+PowerShell, follow the [native PowerShell example](codex-skills/status/SKILL.md#windows-powershell)
+to run the Python interpreter and bootstrap named in `bin/te.json`.
 
 **4. Work normally.** See [What to expect](#what-to-expect). On Codex the deny list can turn off
 the sub-agent (`collaboration`), `goals` and image (`image_media`) packages, each only after it
@@ -411,7 +415,9 @@ grok plugin install tokeneconomizer --trust
 ```
 
 Without `--trust`, grok shows the source, warns that installing activates the plugin's hooks, and
-stops. Grok leaves plugins off until they are enabled: check `grok plugin list` (`grok plugin enable
+stops. Grok (1.0.112) copies the plugin directory without its `lib` link to the package; the
+copy finds the package in the checkout grok's `installed-plugins/registry.json` records, so keep
+that clone where it is. Grok leaves plugins off until they are enabled: check `grok plugin list` (`grok plugin enable
 tokeneconomizer` if it is off), then start a new session. If TokenEconomizer is already installed for Claude Code, grok runs it from `~/.claude/plugins`
 too, and nothing more is needed. Either way the hook file passes no `--host`: the plugin tells grok
 from Claude Code by the fields only grok sends (`hookEventName`) and by its session folder
@@ -763,7 +769,10 @@ repository is not used by Codex there), while settings are shared by every agent
   stops a turn itself. Where the notice appears, and how to stop the turn, on each agent and in
   each mode: [When a turn gets stuck](../README.md#when-a-turn-gets-stuck).
 - **Cost.** `status` shows each session's tokens, priced after it ends, and the plugin's own
-  overhead: the loop guard's judge, and micro-skills' proposer when it is on.
+  overhead: the loop guard's judge, and micro-skills' proposer when it is on. A session whose
+  model is in no price table (xAI's on Grok; on Antigravity, whose log names no model, every
+  session) is priced on a labelled fallback curve; `status` counts those sessions on a `pricing`
+  line.
 
 ## Commands
 
@@ -787,13 +796,14 @@ repository is not used by Codex there), while settings are shared by every agent
 | `repos migrate` | file state an earlier version recorded under the repository it belongs to (runs by itself, once, after an upgrade) |
 | `repos merge KEY [INTO]` | merge one repository's state into another's (default: this one), for state whose checkouts are gone |
 | `doctor` | check Python, the state directory, the agents found, how this directory was identified, and the error log |
+| `feedback` | three questions for the authors (share a counts-only summary of what the plugin did in this repository? is it useful? a comment); sent only if you choose Share. `--send --useful ANSWER [--comment-stdin]` sends without asking (ANSWER: `yes`, `somewhat`, `no`, `cant-tell`); without `--send`, a link to the form with everything filled in, opened in your browser ([Feedback](../README.md#feedback)) |
 
 How to run them:
 
 | Agent | Inside the agent | From a terminal, in the repository |
 |---|---|---|
 | Claude Code | `/tokeneconomizer:<command>` | `~/.tokeneconomizer/bin/te --host claude <command>` |
-| Codex | `$tokeneconomizer:<command>` (`status`, `microskills`, `toolprune`, `config`, `repos`) | `~/.tokeneconomizer/bin/te --host codex <command>` |
+| Codex | `$tokeneconomizer:<command>` (`status`, `microskills`, `toolprune`, `config`, `repos`, `feedback`) | `~/.tokeneconomizer/bin/te --host codex <command>` |
 | Copilot CLI | `/tokeneconomizer:<command>` (interactive mode) | `~/.tokeneconomizer/bin/te --host copilot <command>` |
 | Pi | `/te <command>` | `~/.tokeneconomizer/bin/te --host pi <command>` |
 | opencode | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host opencode <command>` |
@@ -807,8 +817,8 @@ Pi); there is no slash command or Codex skill for them. Quote a fact id that hol
 characters: `te microskills forget 'form_repair:run_tests:pytest -q'`.
 
 Inside an agent, each command is one model turn; from a terminal it costs nothing. Codex asks
-before a command that changes something (`config set`, `toolprune restore`, ...), since it
-writes outside Codex's sandbox: choose **Yes, proceed**. The Copilot CLI runs these commands in
+before a command that changes something (`config set`, `toolprune restore`, `feedback`, ...),
+since it writes outside Codex's sandbox (`feedback` also uses the network): choose **Yes, proceed**. The Copilot CLI runs these commands in
 its interactive mode only and asks before each: choose **Yes**.
 
 The launcher in `~/.tokeneconomizer/bin` is written by the first session; before that, use
@@ -937,6 +947,7 @@ first session there ends.
 | `pi_extensions` | `""` | Pi only: extension files (comma-separated paths) the plugin's own calls load, for a model whose provider an extension registers |
 | `pi_cli` | `""` | Pi only: the `pi` the plugin's own calls run; empty: the first on PATH |
 | `tool_roles` | none | tools the mechanisms do not know by name, each given the role of a built-in one: `tool=role` entries separated by commas, a tool by name or pattern, a role `shell`, `edit` or `read` (`mcp__serena__replace_content=edit,mcp__serena__execute_shell_command=shell`). Micro-skills read a shell tool's commands, and an edit tool's file counts as edited; tool pruning still knows each tool by its own name |
+| `feedback` | `ask` | `off`: the plugin never asks for feedback, and `status` leaves the command out; the command still works ([Feedback](../README.md#feedback)) |
 | `shadow` | `false` | decide and log everything, act on nothing |
 | `mode` | `auto` | `interactive` or `headless` to override what the plugin detects |
 
@@ -1052,13 +1063,14 @@ would send the agent's CLI, on stdin, with greedy decoding; the judge's call als
 schema for its verdict (`fm respond --schema`), which constrains what the model can return. Its
 window is 4,096 tokens, enough for the judge's and the redirect writer's prompts.
 
-The ledger charges an on-device call 0 tokens. Without `/usr/bin/fm`, or with its model not ready,
-the call goes to the agent's CLI as before; a call `fm` cannot answer (a prompt over its window, no
-reply) leaves a line in `errors.log` and goes there too, so turning this on never leaves the guard
-without its judge. While that CLI is paused (signed out), the on-device judge still answers. On any
-system but macOS the setting does nothing. A stuck verdict from the on-device judge counts only at
-`local_judge_confidence` (0.9) or above: its confidences come in a few coarse steps, most of them
-above the guard's own `judge_confidence` (0.7).
+The ledger charges an on-device call 0 tokens. Without `/usr/bin/fm`, or with its model not ready
+(`fm models` does not list `system` with a `✓`; Private Cloud Compute's line does not matter), the
+call goes to the agent's CLI as before, and a line in `errors.log` says why; a call `fm` cannot
+answer (a prompt over its window, no reply) leaves a line there and goes to the agent's CLI too, so
+turning this on never leaves the guard without its judge. While that CLI is paused (signed out),
+the on-device judge still answers. On any system but macOS the setting does nothing. A stuck
+verdict from the on-device judge counts only at `local_judge_confidence` (0.9) or above: its
+confidences come in a few coarse steps, most of them above the guard's own `judge_confidence` (0.7).
 
 ```text
 ~/.tokeneconomizer/bin/te config set local_model=fm

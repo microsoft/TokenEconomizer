@@ -801,6 +801,8 @@ JUDGE_SCHEMA = {
         "reason": {"type": "string", "description": "short leakage-safe justification"}}}
 ROLE_SCHEMAS = {"judge": JUDGE_SCHEMA}
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# `fm models`' line for the on-device model: its mark (a symbol, `✓` or `✗`), then `system`.
+_FM_SYSTEM_RE = re.compile(r"^[ \t]*([^\w\s]+)[ \t]+system\b.*$", re.M)
 _fm_ok = {}
 
 
@@ -816,19 +818,42 @@ def local_routes(role, config):
             and role in (getattr(config, "local_roles", None) or ()))
 
 
+def _fm_system_ready(cli):
+    """(ready, why not) for the on-device model `fm_call` uses, `system`. `fm models` (the new
+    name of `fm available` by macOS 27.2.1, which still takes the old one) prints a line per
+    provider, `✓ system (...)` or `✗ pcc (...)`, and exits 1 when ANY provider is unavailable --
+    Private Cloud Compute is whenever the caller is not the Terminal app, as a hook's job never
+    is -- so the `system` line decides, not the exit status (#360). An `fm` that prints no such
+    line is asked `fm available`, and its exit status and wording ("System model unavailable:
+    ...") are its answer."""
+    for sub in ("models", "available"):
+        try:
+            out = subprocess.run([cli, sub], capture_output=True, encoding="utf-8",
+                                 errors="replace", timeout=30, env=_env(),
+                                 stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            return False, f"fm {sub}: {type(e).__name__}"
+        text = _ANSI_RE.sub("", out.stdout or "")
+        line = _FM_SYSTEM_RE.search(text)
+        if line:
+            return line.group(1) in ("✓", "✔"), f"fm {sub}: {' '.join(line.group(0).split())}"
+    if out.returncode == 0 and "unavailable" not in text.lower():
+        return True, ""
+    first = (text.strip() or _ANSI_RE.sub("", out.stderr or "").strip()).splitlines()
+    return False, f"fm available: exit {out.returncode}" + (f": {first[0][:160]}" if first else "")
+
+
 def fm_available(cli=FM_CLI):
-    """Whether `fm` is installed (macOS only) and reports its on-device model available (once
-    per process)."""
+    """Whether `fm` is installed (macOS only) and reports its on-device model ready (once per
+    process). Only `local_runner` asks, once `local_model` routes a call on-device, so a model it
+    cannot use leaves a line in errors.log rather than a silent fallback."""
     if cli not in _fm_ok:
         ok = False
-        if _macos() and os.access(cli, os.X_OK):
-            try:
-                out = subprocess.run([cli, "available"], capture_output=True, encoding="utf-8",
-                                     errors="replace", timeout=30, env=_env(),
-                                     stdin=subprocess.DEVNULL)
-                ok = out.returncode == 0 and "unavailable" not in (out.stdout or "").lower()
-            except (OSError, subprocess.SubprocessError):
-                ok = False
+        if _macos():
+            ok, why = _fm_system_ready(cli) if os.access(cli, os.X_OK) else (False, "not installed")
+            if not ok:
+                _log(f"sidecall fm: {cli} not used ({why}); local_model's side calls go to the "
+                     f"agent's CLI\n")
         _fm_ok[cli] = ok
     return _fm_ok[cli]
 

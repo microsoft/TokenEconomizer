@@ -497,7 +497,10 @@ def test_windows_hook_launcher_executes_with_valid_python(tmp_path):
     cmd_script = ROOT / "plugin" / "scripts" / "te-hook.cmd"
     if os.name != "nt":
         pytest.skip("Windows batch test")
-    env = {k: os.environ[k] for k in ("SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP") if k in os.environ}
+    # LOCALAPPDATA and APPDATA: the launcher tries `py -3` first, and the Python install manager's
+    # py.exe, run without them, installs a new runtime into `Python\` under the working directory.
+    env = {k: os.environ[k] for k in ("SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+                                      "LOCALAPPDATA", "APPDATA") if k in os.environ}
     env["PATH"] = f"{os.path.dirname(sys.executable)}{os.pathsep}{os.environ.get('PATH', '')}"
     env["TOKENECONOMIZER_HOME"] = str(tmp_path / "home")
     payload = {

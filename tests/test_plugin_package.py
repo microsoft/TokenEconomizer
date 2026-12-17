@@ -133,8 +133,11 @@ def _run_hook(launcher, payload, env):
 
 
 # What every Windows process inherits, whatever runs it: the launchers know Windows by `OS`, and
-# Python and Git need the rest to start.
-WINDOWS_ENV = ("OS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+# Python and Git need the rest to start. The Python install manager's aliases keep their runtimes
+# under LOCALAPPDATA (its settings under APPDATA); without it they install a new runtime into
+# `Python\` under the working directory.
+WINDOWS_ENV = ("OS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+               "LOCALAPPDATA", "APPDATA")
 
 
 # Where Windows PowerShell 5.1 finds its module analysis cache, where one is set: GitHub's Windows
@@ -192,6 +195,12 @@ def _powershell_block(name):
     return re.search(r"```powershell\n(.*?)\n```", text, re.S).group(1)
 
 
+def _codex_powershell_block(name):
+    text = open(os.path.join(PLUGIN, "codex-skills", name, "SKILL.md"), encoding="utf-8").read()
+    block = re.search(r"```powershell\n(.*?)\n```", text, re.S)
+    return block and block.group(1)
+
+
 @pytest.mark.powershell
 @pytest.mark.parametrize("shell", POWERSHELLS or [None])
 @pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit"])
@@ -218,10 +227,11 @@ def test_powershell_hook_without_git_bash(tmp_path, shell, event, policy):
 @pytest.mark.parametrize("policy", [None, "Restricted"])
 @pytest.mark.skipif(os.name != "nt" or not POWERSHELLS, reason="native Windows PowerShell")
 def test_powershell_slash_commands_without_git_bash(tmp_path, shell, policy):
-    """The slash commands run from the launch information a hook left, and the hook also takes
-    its payload from the pipeline and answers with no Python at all. None of this depends on
-    which event the hook saw (test_powershell_hook_without_git_bash covers both), so it runs
-    once per shell and policy: each line here is a PowerShell launch, seconds apiece on CI."""
+    """The slash commands, and the Codex skills' PowerShell blocks, run from the launch
+    information a hook left, and the hook also takes its payload from the pipeline and answers
+    with no Python at all. None of this depends on which event the hook saw
+    (test_powershell_hook_without_git_bash covers both), so it runs once per shell and policy:
+    each line here is a PowerShell launch, seconds apiece on CI."""
     work, env, run = _powershell_copilot(tmp_path, shell, policy)
     command = _copilot_windows_hook()
     payload = json.dumps({"hook_event_name": "SessionStart", "session_id": "s",
@@ -230,6 +240,9 @@ def test_powershell_slash_commands_without_git_bash(tmp_path, shell, policy):
     assert out.returncode == 0 and json.loads(out.stdout) == {}, out.stderr
     for name in ("status", "config", "repos", "microskills", "facts", "toolprune", "untool"):
         out = run(_powershell_block(name).replace("$ARGUMENTS", ""))
+        assert out.returncode == 0 and out.stdout.strip(), (name, out.stderr)
+    for name in ("status", "config", "repos", "microskills", "toolprune"):
+        out = run(_codex_powershell_block(name))
         assert out.returncode == 0 and out.stdout.strip(), (name, out.stderr)
     out = run(_powershell_block("config").replace("$ARGUMENTS", "set loopguard=off"))
     assert out.returncode == 0, out.stderr
@@ -364,17 +377,18 @@ def test_on_windows_the_launcher_prefers_python_outside_windowsapps(tmp_path):
     pybin = tmp_path / "Python" / "bin"
     for name in ("python3", "python3.exe"):
         _script(winapps / name, f': > "{tmp_path / "alias_called"}"\nexit 9009')
-    _script(pybin / "python3", f'exec "{sys.executable}" "$@"')
+    _script(pybin / "python3", f': > "{tmp_path / "python_ran"}"\nexec "{sys.executable}" "$@"')
     work = tmp_path / "work"
     work.mkdir()
     code, out, _ = _run_hook(os.path.join(PLUGIN, "scripts", "te-hook"),
                              {"hook_event_name": "SessionStart", "session_id": "s",
                               "cwd": str(work), "source": "startup"},
-                             _hook_env(tmp_path, OS="Windows_NT",
-                                       PATH=f"{winapps}:{pybin}:{os.environ.get('PATH', '')}"))
+                             _hook_env(tmp_path, OS="Windows_NT", PATH=os.pathsep.join(
+                                 (str(winapps), str(pybin), os.environ.get("PATH", "")))))
     assert code == 0 and json.loads(out) == {}
     assert os.path.isdir(tmp_path / "home" / "repos")
     assert not (tmp_path / "alias_called").exists()
+    assert (tmp_path / "python_ran").exists()
 
 
 def test_on_windows_the_launcher_probes_and_skips_a_broken_alias_when_it_is_the_only_python(tmp_path):
@@ -854,7 +868,11 @@ def test_codex_gets_its_commands_as_plugin_skills_and_no_one_else_does():
     which Claude Code and Copilot would load beside their slash commands. Codex lists a plugin's
     skills under the plugin's name (0.163.0), so `status` is `$tokeneconomizer:status`, as the
     slash command is `/tokeneconomizer:status`; each description names TokenEconomizer, which is
-    what a request in plain words, or a Codex that lists the bare name, matches on."""
+    what a request in plain words, or a Codex that lists the bare name, matches on. Codex on
+    Windows runs commands in PowerShell, which hands the extensionless `bin/te` to its file
+    association instead of running it, so each skill also has a PowerShell block that runs what
+    `bin/te.json` records, as the Copilot slash commands do (run on Windows in
+    test_powershell_slash_commands_without_git_bash)."""
     from tokeneconomizer.plugin import cli
     manifest = _json(PLUGIN, ".codex-plugin", "plugin.json")
     assert manifest["skills"] == "./codex-skills"
@@ -862,13 +880,22 @@ def test_codex_gets_its_commands_as_plugin_skills_and_no_one_else_does():
     root = os.path.join(PLUGIN, "codex-skills")
     subcommands = set(cli.build_parser()._subparsers._group_actions[0].choices)
     names = sorted(os.listdir(root))
-    assert names == ["config", "microskills", "repos", "status", "toolprune"]
+    assert names == ["config", "feedback", "microskills", "repos", "status", "toolprune"]
+    templates = set()
     for name in names:
         text = open(os.path.join(root, name, "SKILL.md"), encoding="utf-8").read()
         assert text.startswith(f'---\nname: "{name}"\ndescription: >\n')
         assert "TokenEconomizer" in text.split("\n")[3]
         cmd = re.search(r'bin/te" --host codex --cwd "\$\(pwd\)" (\w+)', text)
         assert cmd and cmd.group(1) in subcommands and cmd.group(1) == name
+        block = _codex_powershell_block(name)
+        assert block and "Test-Path -LiteralPath $meta" in block, name
+        assert "'bin\\te.json'" in block
+        cmd = re.search(r"\$launcher\.bootstrap cli --host codex --cwd \(Get-Location\)\.Path "
+                        r"(\w+)", block)
+        assert cmd and cmd.group(1) == name
+        templates.add(block[:cmd.start(1)])
+    assert len(templates) == 1
 
 
 def test_the_commands_keep_their_earlier_names(tmp_path, monkeypatch, capsys):
@@ -960,6 +987,39 @@ def _copy_plugin_with_stub(dest):
     (dest / "lib").mkdir()
     (dest / "lib" / "tokeneconomizer").write_text("../../tokeneconomizer", encoding="utf-8")
     return dest
+
+
+def test_a_grok_build_copy_finds_the_core_from_its_registry(tmp_path):
+    """Grok Build 1.0.112 copies the plugin to `<GROK_HOME>/installed-plugins/<id>/` without
+    the `lib` symlink: the copy finds the package in the checkout its `registry.json` records."""
+    grok = tmp_path / "user" / ".grok"
+    copy = grok / "installed-plugins" / "plugin-49714f01"
+    shutil.copytree(PLUGIN, str(copy), symlinks=False,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "lib"))
+    (copy / "lib").mkdir()                                       # left empty, as grok does
+    env = dict(os.environ, HOME=str(tmp_path / "user"), USERPROFILE=str(tmp_path / "user"),
+               TOKENECONOMIZER_HOME=str(tmp_path / "te-home"), TE_CORE_PATH="", PYTHONPATH="")
+
+    def doctor():
+        return subprocess.run(SH + [str(copy / "scripts" / "te"), "doctor"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60,
+                              cwd=str(tmp_path), env=env)
+
+    assert "core package was not found" in doctor().stderr
+    registry = {"version": 1, "repos": {"plugin-49714f01": {
+        "kind": {"type": "Local", "source_path": os.path.join(REPO, "plugin")},
+        "path": str(copy), "plugins": {"tokeneconomizer": {"version": "0.1.0"}},
+        "marketplace": {"source_url_or_path": "https://github.com/microsoft/TokenEconomizer",
+                        "source_display_name": "TokenEconomizer", "plugin_subdir": "plugin"}}}}
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry),
+                                                               encoding="utf-8")
+    assert doctor().returncode == 0                              # by the plugin's source path
+    entry = registry["repos"]["plugin-49714f01"]
+    entry["kind"] = {"type": "Local", "source_path": "/nowhere/plugin"}
+    entry["marketplace"]["source_url_or_path"] = REPO            # a local marketplace
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry),
+                                                               encoding="utf-8")
+    assert doctor().returncode == 0
 
 
 def test_copilot_and_vscode_plugin_copies_find_the_core(tmp_path):

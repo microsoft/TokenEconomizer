@@ -183,7 +183,7 @@ def typed_ok(o):
     return form_worked(o) and not o.env
 
 
-_RUN_WORDS = frozenset({"run", "npx", "uv", "uvx", "pipx", "poetry", "pipenv", "conda",
+_RUN_WORDS = frozenset({"run", "exec", "npx", "uv", "uvx", "pipx", "poetry", "pipenv", "conda",
                         "micromamba", "pixi", "-m", "python", "python3"})
 
 
@@ -382,9 +382,11 @@ class EnvFactsDistiller(Forgetting):
             # A session is one piece of evidence per form: every form that worked as typed adds
             # one, and a known working form that failed as typed (and never worked) takes one
             # back -- so one messy session cannot outvote several clean ones, and a form that
-            # stops working here stops being named.
-            ok = {o.form for o in seq if typed_ok(o)}
-            failed = {o.form for o in seq if form_failed(o) and not o.env} - ok
+            # stops working here stops being named. The forms are taken in the order they ran:
+            # `working_form` breaks a tie by which form was counted first, and a set's order
+            # would leave that to the hash seed, so two runs would name different forms.
+            ok = list(dict.fromkeys(o.form for o in seq if typed_ok(o)))
+            failed = {o.form for o in seq if form_failed(o) and not o.env} - set(ok)
             for f in self.facts.values():
                 if f.family != "form_repair" or f.params["intent"] != intent:
                     continue
