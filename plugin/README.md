@@ -517,9 +517,10 @@ Experimental, and narrower than the other agents: **micro-skills and the loop gu
 **classic CLI** (`hermes`, `hermes chat`), **one-shot runs** (`hermes -z`, `hermes chat --oneshot`),
 the **terminal UI** (`hermes --tui`), the **Desktop app**, and gateway sessions (the API server and
 messaging platforms such as Discord and Telegram) and `cron` runs, with `terminal.backend: local`.
-Tested on 0.22.5; the terminal UI on 1.0.2 only, in one live session with a scripted model. Desktop,
-the gateway and `cron` sessions have been exercised against a recorded `state.db` and not against a
-live platform. Where Hermes has `register_command`, `/te` runs the command line below.
+Tested on 0.22.5; the terminal UI on 1.0.2 only, in one live session with a scripted model; Desktop
+on 1.0.3, against the real gateway with a scripted model but not in the app itself (reported in
+#402). The gateway and `cron` sessions have been exercised against a recorded `state.db` and not
+against a live platform. Where Hermes has `register_command`, `/te` runs the command line below.
 
 **1. Install.** Link the plugin directory, keeping it next to `scripts/` and `lib/`, enable it, and
 restart the gateway, which is what runs your sessions:
@@ -620,8 +621,9 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
   run folds as soon as its turn ends, so `hermes -c` after `hermes -z` always lands on it.
 * Sessions created over ACP are ignored, on purpose: nothing has been verified there. So are
   subagents, whose tokens are counted with their session and whose tool calls are not.
-* Desktop is tested offline only, using the `gui` and `local` rows seen on Hermes 1.0.3. Both have
-  `created_source` set to `desktop`. Rebuilding the agent does not end the conversation.
+* Desktop has been run against the gateway, not in the app's own window; its tests use the `gui`
+  and `local` rows seen on Hermes 1.0.3, both with `created_source` `desktop`. Rebuilding the
+  agent does not end the conversation.
 * In the terminal UI, a chat moved to another folder (`desktop_project`) keeps the repository it
   started in; resuming another session ends the one it leaves, so if that one is resumed later, its
   new turns are not learned from; and a notice at a session's end is not shown, since the gateway

@@ -801,15 +801,17 @@ use.
 * A TUI chat can be moved to another folder by the `desktop_project` tool at the end of a turn
   (`gateway/local_desktop_ui.py`), which a CLI chat cannot.
 
-**Hermes Agent 1.0.3 -- Desktop, 2026-12-14**, against the real gateway over WebSocket with a
-scripted local model (the Electron UI itself was not run):
+**Hermes Agent 1.0.3 -- Desktop, reported in #402, 2026-12-14**, against the real gateway over
+WebSocket with a scripted local model on macOS (the Electron UI itself was not run):
 
-* A Desktop session's row is created as `source` `gui` and reads `local` by its first turn; both
-  have `created_source` `desktop`. The plugin follows `created_source` `desktop` as it does `cli`.
+* Desktop sessions' rows in `state.db` have `source` `gui` or `local`; both have
+  `created_source` `desktop`. The plugin follows `created_source` `desktop` as it does `cli`.
 * The same sidecar as the terminal UI's (`tui_gateway/session_registry.py`) fires
   `on_session_reset` with only the id of the session it opens or rebuilds; closing the session
   with `session.detach` finalizes it, then fires a reset naming it as `old_session_id`. Two
   two-turn conversations each folded once, with two prompts and two requests.
+* A fact seeded in `injection.json` between the two conversations was in both system prompts
+  of the second and in neither of the first.
 
 **Grok Build 1.0.70 -- verified 2026-11-05**, from its docs (`user-guide/10-hooks.md`, `09-plugins.md`,
 `14-headless-mode.md`) and from hook payloads and session files of live `grok -p` runs:
