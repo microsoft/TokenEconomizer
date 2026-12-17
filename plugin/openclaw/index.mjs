@@ -1,5 +1,3 @@
-// Native OpenClaw hooks. Only the outer dispatcher covers failures that occur
-// before a target runs. Nested tool events would count some invocations twice.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -9,6 +7,39 @@ const digest = value => createHash("sha256").update(JSON.stringify(value)).diges
 const disabled = () => [process.env.TE_DISABLE, process.env.TE_SIDECALL]
   .some(v => /^(1|true|yes|on)$/i.test(v?.trim() ?? ""));
 const record = x => x !== null && typeof x === "object" && !Array.isArray(x);
+
+// Count one model-facing attempt, even if dispatch_action also emitted a
+// synthetic tool_call:<outer>:<name>:<n> event for its inner execution.
+function observation(event, ctx, config) {
+  const run = event.runId ?? ctx.runId;
+  const call = event.toolCallId ?? ctx.toolCallId;
+  if (disabled() || !ctx.agentId || !config.agents?.includes(ctx.agentId) ||
+      !run || !call || !event.toolName || /^tool_call:.+:[^:]+:\d+$/.test(call)) return;
+  const dispatch = event.toolName === "dispatch_action";
+  const args = dispatch ? event.params?.args : event.params;
+  const rawId = dispatch ? event.params?.id : event.toolName;
+  const id = typeof rawId === "string" ? rawId : event.toolName;
+  const result = event.result;
+  const details = result?.details;
+  const nested = dispatch ? details?.result : undefined;
+  const error = event.error || details?.error;
+  const failed = error || result?.isError || details?.status === "error" ||
+    nested?.isError || nested?.details?.status === "error";
+  const kind = /^Unknown tool id:/i.test(error) ? "unknown" :
+    /^Invalid arguments for tool\b/i.test(error) ? "invalid" :
+    failed ? "error" : result == null || (dispatch && nested == null) ? "incomplete" : "ok";
+  // Preserve provider identity. Only combine the MCP shorthand and full id
+  // when the namespace in the registered name agrees with the server.
+  const resolved = dispatch && typeof details?.tool?.id === "string" ? details.tool.id : id;
+  const short = resolved.startsWith("mcp:") ? resolved.slice(4) : resolved;
+  const name = /^[^:]+__[^:]+$/.test(short) ? "mcp:" + short.split("__")[0] + ":" + short : resolved;
+  return {
+    scope: digest([process.env.OPENCLAW_STATE_DIR, process.env.OPENCLAW_PROFILE, ctx.agentId]),
+    run: digest(run), call: digest(call), tool: digest(name),
+    shape: digest([kind === "unknown" ? id : name, record(args) ? Object.keys(args).sort() : []]),
+    kind, route: dispatch ? "dispatch" : "direct",
+  };
+}
 
 // A macOS gateway may put the system Python 3.9 first. The shared launcher
 // probes versioned executables when there is no explicit interpreter.
@@ -87,6 +118,27 @@ export default {
       return result;
     }
 
+    // Do not spawn a process for each event in a parallel tool burst. Only
+    // reduced observations reach the queue. No agent_end or transcript access.
+    const queue = [];
+    let draining;
+    function observe(item) {
+      if (queue.length >= 512) {
+        if (!warned) api.logger?.warn("TokenEconomizer observation backlog full. Skipping events.");
+        warned = true;
+        return;
+      }
+      queue.push(item);
+      draining ??= Promise.resolve().then(async () => {
+        try {
+          while (queue.length) await request({ op: "observe", events: queue.splice(0, 64) });
+        } finally {
+          draining = undefined;
+        }
+      });
+      return draining;
+    }
+
     // OpenClaw delivers observations asynchronously. A new attempt should
     // see a pending retirement before it consults the persisted evidence.
     function save(scope, run, shape, op) {
@@ -132,7 +184,7 @@ export default {
       }, options);
     }
 
-    api.on("after_tool_call", (event, ctx) => {
+    function learnCorrection(event, ctx) {
       const call = match(event, ctx, config);
       if (!call) return;
       const { scope, run, name, hybrid, mcpId, fields, pairs } = call;
@@ -164,6 +216,13 @@ export default {
       pending.delete(key);
       if (target.source !== "mcp" || target.id !== mcpId) shapes.delete(digest("mcp-id"));
       return Promise.all([...shapes].map(shape => save(scope, run, shape, "confirm")));
-    }, options);
+    }
+
+    api.on("after_tool_call", (event, ctx) => {
+      const item = observation(event, ctx, config);
+      const stats = item && observe(item);
+      const correction = config.tools?.length && learnCorrection(event, ctx);
+      if (stats || correction) return Promise.all([stats, correction]).then(() => undefined);
+    });
   },
 };

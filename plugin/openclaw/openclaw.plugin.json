@@ -1,7 +1,7 @@
 {
   "id": "tokeneconomizer",
   "name": "TokenEconomizer",
-  "description": "Observe repeated OpenClaw Tool Search corrections for selected read tools.",
+  "description": "Observe tool usage and repeated failures for selected agents. Optionally correct approved read tools.",
   "activation": {
     "onStartup": true
   },

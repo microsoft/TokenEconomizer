@@ -149,6 +149,48 @@ test("global disable, side calls, changed aliases and missing Python fail open",
   assert.equal(await host("switches").before("reload", original), undefined);
 });
 
+test("agent-only observation includes new direct and dispatched tools exactly once", async () => {
+  const handlers = {};
+  plugin.register({
+    pluginConfig: { agents: ["sample-reader"] },
+    on: (hook, fn, options) => {
+      assert.equal(options?.matcher, undefined);
+      handlers[hook] = fn;
+    },
+  });
+  assert.deepEqual(Object.keys(handlers), ["after_tool_call"]);
+  const emit = (call, toolName, params = {}, extra = {}, agentId = "sample-reader") =>
+    handlers.after_tool_call({ toolName, params, toolCallId: call, ...extra },
+                             { agentId, runId: "private-run" });
+  await Promise.all([
+    emit("not-selected", "private-direct", {}, {}, "other"),
+    emit("direct", "private-direct", { value: "private-value" }, { result: {} }),
+    emit("direct", "private-direct", { value: "private-value" }, { result: {} }),
+    emit("tool_call:wrapper:private-tool:1", "private-tool", {}, invalid),
+    emit("wrapper", "dispatch_action", { id: "mcp:" + name, args: {} },
+         { error: "Unknown tool id: private-tool" }),
+    emit("retry", "dispatch_action", { id: name, args: {} }, { result: success }),
+    emit("failed", "private-direct", {}, { result: { isError: true } }),
+    emit("a", "dispatch_action", { id: "openclaw:a:query" }, invalid),
+    emit("missing", "dispatch_action", { id: "openclaw:a:query" }),
+    emit("b", "dispatch_action", { id: "openclaw:b:query" },
+         { result: { details: { result: { content: [] } } } }),
+    emit("failed-wrapper", "dispatch_action", { id: "third" },
+         { result: { details: { result: { isError: true } } } }),
+  ]);
+  const data = JSON.parse(readFileSync(join(root, "openclaw", "observations.json"), "utf8"));
+  const [stats] = Object.values(data);
+  assert.equal(Object.keys(data).length, 1);
+  assert.equal(stats.calls, 8);
+  assert.equal(stats.direct, 2);
+  assert.equal(stats.dispatch, 6);
+  assert.equal(stats.incomplete, 1);
+  assert.equal(stats.error, 2);
+  assert.equal(stats.unknown, 1);
+  assert.equal(stats.recoveries, 1);
+  assert.equal(Object.keys(stats.tools).length, 5);
+});
+
 test("no call values, output, error text or raw identifiers on disk", () => {
   const files = readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((f) => f.isFile());
