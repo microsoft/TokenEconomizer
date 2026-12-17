@@ -175,7 +175,7 @@ pi install git:github.com/microsoft/TokenEconomizer
 ```
 
 Start `pi` and run `/te status`. oh-my-pi (`omp`), a Pi fork, loads the same extension, and its
-sessions are kept with Pi's.
+sessions are kept with Pi's (as reported in #166; not yet run here).
 
 **Factory Droid** (experimental; micro-skills, the loop guard and session cost, not tool pruning)
 

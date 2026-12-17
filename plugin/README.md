@@ -371,7 +371,8 @@ same calls: inside an omp session it is preferred, and with no `pi` on PATH `pi_
 to it; a side call leaves out the flags that CLI reports unknown (`--no-prompt-templates`,
 `--no-mcp`). Only `omp` 19.2.0 or newer is chosen -- there `--no-tools` turns MCP off as well --
 and what has been run on omp itself is one such side call on 19.4.0, its text and usage read
-back ([docs/PLUGIN.md](../docs/PLUGIN.md)); the plugin is not yet installed into omp.
+back ([docs/PLUGIN.md](../docs/PLUGIN.md)); an omp session with the plugin loaded has not been
+run here (#166 reports one).
 
 **Update.** `pi update --extensions` (plain `pi update` does not update extensions).
 
