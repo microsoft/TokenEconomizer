@@ -746,6 +746,10 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("sed -i 's/a/b/' pkg/mod.py", ["mod.py"]),
     ("cd /t && sed -i.bak -e 's/a/b/' -e 's/c/d/' x.py y.py && pytest -q", ["x.py", "y.py"]),
     ("sed -i '' 's/a/b/' x.py", ["x.py"]),                         # BSD sed's empty suffix
+    # GNU sed under Homebrew's name on macOS
+    ("gsed -i 's/a/b/' pkg/mod.py", ["mod.py"]),
+    ("/opt/homebrew/bin/gsed -i -e 's/a/b/' x.py y.py", ["x.py", "y.py"]),
+    ("gsed -n '1,20p' pkg/mod.py", []),
     ("perl -pi -e 's/foo/bar/' src/a.rs", ["a.rs"]),
     # the script inside the option word, not in the next word
     ("sed -i --expression='s/a/b/' pkg/mod.py", ["mod.py"]),
@@ -893,6 +897,19 @@ def test_an_edit_after_a_here_string_is_counted():
     g = guard.TurnGuard(turn_key="t")
     g.fold("Bash", {"command": "grep -q ok <<< ok\nsed -i 's/a/b/' pkg/mod.py"}, "", 0)
     assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
+
+
+def test_gnu_sed_run_as_gsed_edits_and_reads_like_sed():
+    """macOS ships BSD `sed`, so GNU sed from Homebrew is `gsed`. `gsed -i` was no edit, and a
+    `gsed -n` read before a test run hid the run's exit status, while the same commands spelled
+    `sed` were an edit and a quiet read."""
+    assert turn.exit_status_covers("gsed -n '1,5p' pkg/mod.py; pytest -q")
+    assert not turn.exit_status_covers("gsed -i 's/a/b/' pkg/mod.py; python repro.py")
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Bash", {"command": "gsed -i 's/a/b/' pkg/mod.py && pytest -q"},
+           "FAILED tests/test_m.py::t - AssertionError")
+    assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
+    assert not g.resolved_proxy()
 
 
 def test_shell_edits_reach_the_state_the_judge_reads_and_the_ended_green_proxy():

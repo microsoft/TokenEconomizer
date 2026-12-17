@@ -217,7 +217,7 @@ _QUIET_HEADS = frozenset({
     "cat", "head", "tail", "less", "more", "wc", "sort", "uniq", "cut", "tr", "nl", "column",
     "ls", "tree", "pwd", "stat", "file", "du", "which", "type", "whereis", "grep", "egrep",
     "fgrep", "rg", "ag", "jq", "find", "echo", "printf", "true", ":", "cd", "pushd", "popd",
-    "export", "source", ".", "set", "sed", "git"})
+    "export", "source", ".", "set", "sed", "gsed", "git"})
 _GIT_READS = frozenset({"show", "diff", "log", "status", "grep", "ls-files", "blame",
                         "rev-parse", "branch"})
 
@@ -231,7 +231,7 @@ def _quiet(stage):
         return False
     if head == "git":
         return len(words) > 1 and words[1] in _GIT_READS
-    if head == "sed":                                  # `sed -i` edits
+    if head in ("sed", "gsed"):                        # `sed -i` edits
         return not any(re.match(r"^(?:-[a-zA-Z]*i|--in-place)", w) for w in words[1:])
     if head == "find":
         return not {"-delete", "-exec", "-execdir", "-ok"} & set(words[1:])
