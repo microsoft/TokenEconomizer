@@ -133,8 +133,11 @@ def _run_hook(launcher, payload, env):
 
 
 # What every Windows process inherits, whatever runs it: the launchers know Windows by `OS`, and
-# Python and Git need the rest to start.
-WINDOWS_ENV = ("OS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+# Python and Git need the rest to start. The Python install manager's aliases keep their runtimes
+# under LOCALAPPDATA (its settings under APPDATA); without it they install a new runtime into
+# `Python\` under the working directory.
+WINDOWS_ENV = ("OS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+               "LOCALAPPDATA", "APPDATA")
 
 
 # Where Windows PowerShell 5.1 finds its module analysis cache, where one is set: GitHub's Windows
@@ -192,6 +195,12 @@ def _powershell_block(name):
     return re.search(r"```powershell\n(.*?)\n```", text, re.S).group(1)
 
 
+def _codex_powershell_block(name):
+    text = open(os.path.join(PLUGIN, "codex-skills", name, "SKILL.md"), encoding="utf-8").read()
+    block = re.search(r"```powershell\n(.*?)\n```", text, re.S)
+    return block and block.group(1)
+
+
 @pytest.mark.powershell
 @pytest.mark.parametrize("shell", POWERSHELLS or [None])
 @pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit"])
@@ -218,10 +227,11 @@ def test_powershell_hook_without_git_bash(tmp_path, shell, event, policy):
 @pytest.mark.parametrize("policy", [None, "Restricted"])
 @pytest.mark.skipif(os.name != "nt" or not POWERSHELLS, reason="native Windows PowerShell")
 def test_powershell_slash_commands_without_git_bash(tmp_path, shell, policy):
-    """The slash commands run from the launch information a hook left, and the hook also takes
-    its payload from the pipeline and answers with no Python at all. None of this depends on
-    which event the hook saw (test_powershell_hook_without_git_bash covers both), so it runs
-    once per shell and policy: each line here is a PowerShell launch, seconds apiece on CI."""
+    """The slash commands, and the Codex skills' PowerShell blocks, run from the launch
+    information a hook left, and the hook also takes its payload from the pipeline and answers
+    with no Python at all. None of this depends on which event the hook saw
+    (test_powershell_hook_without_git_bash covers both), so it runs once per shell and policy:
+    each line here is a PowerShell launch, seconds apiece on CI."""
     work, env, run = _powershell_copilot(tmp_path, shell, policy)
     command = _copilot_windows_hook()
     payload = json.dumps({"hook_event_name": "SessionStart", "session_id": "s",
@@ -230,6 +240,9 @@ def test_powershell_slash_commands_without_git_bash(tmp_path, shell, policy):
     assert out.returncode == 0 and json.loads(out.stdout) == {}, out.stderr
     for name in ("status", "config", "repos", "microskills", "facts", "toolprune", "untool"):
         out = run(_powershell_block(name).replace("$ARGUMENTS", ""))
+        assert out.returncode == 0 and out.stdout.strip(), (name, out.stderr)
+    for name in ("status", "config", "repos", "microskills", "toolprune"):
+        out = run(_codex_powershell_block(name))
         assert out.returncode == 0 and out.stdout.strip(), (name, out.stderr)
     out = run(_powershell_block("config").replace("$ARGUMENTS", "set loopguard=off"))
     assert out.returncode == 0, out.stderr
@@ -364,17 +377,18 @@ def test_on_windows_the_launcher_prefers_python_outside_windowsapps(tmp_path):
     pybin = tmp_path / "Python" / "bin"
     for name in ("python3", "python3.exe"):
         _script(winapps / name, f': > "{tmp_path / "alias_called"}"\nexit 9009')
-    _script(pybin / "python3", f'exec "{sys.executable}" "$@"')
+    _script(pybin / "python3", f': > "{tmp_path / "python_ran"}"\nexec "{sys.executable}" "$@"')
     work = tmp_path / "work"
     work.mkdir()
     code, out, _ = _run_hook(os.path.join(PLUGIN, "scripts", "te-hook"),
                              {"hook_event_name": "SessionStart", "session_id": "s",
                               "cwd": str(work), "source": "startup"},
-                             _hook_env(tmp_path, OS="Windows_NT",
-                                       PATH=f"{winapps}:{pybin}:{os.environ.get('PATH', '')}"))
+                             _hook_env(tmp_path, OS="Windows_NT", PATH=os.pathsep.join(
+                                 (str(winapps), str(pybin), os.environ.get("PATH", "")))))
     assert code == 0 and json.loads(out) == {}
     assert os.path.isdir(tmp_path / "home" / "repos")
     assert not (tmp_path / "alias_called").exists()
+    assert (tmp_path / "python_ran").exists()
 
 
 def test_on_windows_the_launcher_probes_and_skips_a_broken_alias_when_it_is_the_only_python(tmp_path):
@@ -389,6 +403,24 @@ def test_on_windows_the_launcher_probes_and_skips_a_broken_alias_when_it_is_the_
                              _hook_env(tmp_path, OS="Windows_NT", PATH=str(winapps)))
     assert code == 0 and json.loads(out) == {}
     assert (tmp_path / "alias_called").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash's path conversion")
+def test_on_windows_the_launchers_hand_python_a_windows_path_with_path_conversion_off(tmp_path):
+    """Claude Code runs hooks in Git Bash with MSYS path conversion off. `pwd` there prints
+    `/c/...`, which native Python reads as `C:\\c\\...` when nothing converts it, so the
+    launchers pass the Windows form (`pwd -W`)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    env = _hook_env(tmp_path, MSYS_NO_PATHCONV="1")
+    code, out, err = _run_hook(os.path.join(PLUGIN, "scripts", "te-hook"),
+                               {"hook_event_name": "SessionStart", "session_id": "s",
+                                "cwd": str(work), "source": "startup"}, env)
+    assert code == 0 and json.loads(out) == {}, err
+    assert os.path.isdir(tmp_path / "home" / "repos")
+    p = subprocess.run(SH + [os.path.join(PLUGIN, "scripts", "te"), "--help"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0 and "usage" in p.stdout, p.stderr
 
 
 def test_the_launcher_fails_open_without_python(tmp_path):
@@ -637,6 +669,61 @@ console.log(JSON.stringify([
     assert json.loads(run.stdout) == ["", facts, facts, "", "", facts]
 
 
+def test_pi_completes_te_as_its_parser_declares_it():
+    """`/te` completes the `te` command line from a table that must match `build_parser()`: every
+    subcommand a Pi user runs, its actions and its options. It completes a word at a time, the
+    item restating what was typed, since Pi replaces the typed arguments with the item's value."""
+    import argparse
+    from tokeneconomizer.plugin.cli import build_parser
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    (sub,) = [a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    expected, seen = {}, set()
+    for name, p in sub.choices.items():          # a name first, then its aliases
+        if id(p) in seen or name in ("fold", "judge", "probe"):
+            seen.add(id(p))
+            continue
+        seen.add(id(p))
+        expected[name] = {
+            "actions": [c for a in p._actions if a.dest == "action" for c in a.choices],
+            "flags": [s for a in p._actions if a.option_strings and a.help != argparse.SUPPRESS
+                      and a.dest not in ("help", "cwd", "host") for s in a.option_strings],
+        }
+    ext = os.path.join(PLUGIN, "pi", "tokeneconomizer.ts")
+    script = """
+const { pathToFileURL } = await import("node:url");
+const { TE_COMMANDS, completeTe } = await import(pathToFileURL(process.argv[1]).href);
+const values = (p) => completeTe(p)?.map((i) => i.value) ?? null;
+console.log(JSON.stringify({
+  table: TE_COMMANDS,
+  cases: ["", "mi", "microskills ", "microskills f", "status --", "status --json --",
+          "history import ", "config --global ", "nope ", "doctor x"].map(values),
+}));
+"""
+    run = subprocess.run([node, "--experimental-strip-types", "--no-warnings",
+                          "--input-type=module", "-e", script, ext],
+                         capture_output=True, text=True, timeout=60)
+    if run.returncode and "strip-types" in run.stderr:
+        pytest.skip("this node cannot load TypeScript")
+    assert run.returncode == 0, run.stderr
+    out = json.loads(run.stdout)
+    assert out["table"] == expected
+    assert out["cases"] == [
+        [f"{name} " for name in expected],
+        ["microskills "],
+        ["microskills show ", "microskills forget ", "microskills unforget "],
+        ["microskills forget "],
+        ["status --json ", "status --explain "],
+        ["status --json --explain "],
+        ["history import --dry-run ", "history import --status "],
+        ["config --global show ", "config --global set ", "config --global unset "],
+        None,
+        None,
+    ]
+
+
 def test_the_plugin_directory_is_also_a_pi_package():
     """One directory, three agents: Pi loads the extension its `pi` manifest names, and that
     extension drives the same launchers the Claude Code and Codex hooks run."""
@@ -781,7 +868,11 @@ def test_codex_gets_its_commands_as_plugin_skills_and_no_one_else_does():
     which Claude Code and Copilot would load beside their slash commands. Codex lists a plugin's
     skills under the plugin's name (0.163.0), so `status` is `$tokeneconomizer:status`, as the
     slash command is `/tokeneconomizer:status`; each description names TokenEconomizer, which is
-    what a request in plain words, or a Codex that lists the bare name, matches on."""
+    what a request in plain words, or a Codex that lists the bare name, matches on. Codex on
+    Windows runs commands in PowerShell, which hands the extensionless `bin/te` to its file
+    association instead of running it, so each skill also has a PowerShell block that runs what
+    `bin/te.json` records, as the Copilot slash commands do (run on Windows in
+    test_powershell_slash_commands_without_git_bash)."""
     from tokeneconomizer.plugin import cli
     manifest = _json(PLUGIN, ".codex-plugin", "plugin.json")
     assert manifest["skills"] == "./codex-skills"
@@ -789,13 +880,22 @@ def test_codex_gets_its_commands_as_plugin_skills_and_no_one_else_does():
     root = os.path.join(PLUGIN, "codex-skills")
     subcommands = set(cli.build_parser()._subparsers._group_actions[0].choices)
     names = sorted(os.listdir(root))
-    assert names == ["config", "microskills", "repos", "status", "toolprune"]
+    assert names == ["config", "feedback", "microskills", "repos", "status", "toolprune"]
+    templates = set()
     for name in names:
         text = open(os.path.join(root, name, "SKILL.md"), encoding="utf-8").read()
         assert text.startswith(f'---\nname: "{name}"\ndescription: >\n')
         assert "TokenEconomizer" in text.split("\n")[3]
         cmd = re.search(r'bin/te" --host codex --cwd "\$\(pwd\)" (\w+)', text)
         assert cmd and cmd.group(1) in subcommands and cmd.group(1) == name
+        block = _codex_powershell_block(name)
+        assert block and "Test-Path -LiteralPath $meta" in block, name
+        assert "'bin\\te.json'" in block
+        cmd = re.search(r"\$launcher\.bootstrap cli --host codex --cwd \(Get-Location\)\.Path "
+                        r"(\w+)", block)
+        assert cmd and cmd.group(1) == name
+        templates.add(block[:cmd.start(1)])
+    assert len(templates) == 1
 
 
 def test_the_commands_keep_their_earlier_names(tmp_path, monkeypatch, capsys):
@@ -879,3 +979,395 @@ def test_text_io_names_its_encoding():
             if text and "encoding" not in kw:
                 missing.append(f"{os.path.relpath(path, REPO)}:{call.lineno}")
     assert not missing, missing
+
+
+def _copy_plugin_with_stub(dest):
+    shutil.copytree(PLUGIN, str(dest), symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "lib"))
+    (dest / "lib").mkdir()
+    (dest / "lib" / "tokeneconomizer").write_text("../../tokeneconomizer", encoding="utf-8")
+    return dest
+
+
+def test_a_grok_build_copy_finds_the_core_from_its_registry(tmp_path):
+    """Grok Build 1.0.112 copies the plugin to `<GROK_HOME>/installed-plugins/<id>/` without
+    the `lib` symlink: the copy finds the package in the checkout its `registry.json` records."""
+    grok = tmp_path / "user" / ".grok"
+    copy = grok / "installed-plugins" / "plugin-49714f01"
+    shutil.copytree(PLUGIN, str(copy), symlinks=False,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "lib"))
+    (copy / "lib").mkdir()                                       # left empty, as grok does
+    env = dict(os.environ, HOME=str(tmp_path / "user"), USERPROFILE=str(tmp_path / "user"),
+               TOKENECONOMIZER_HOME=str(tmp_path / "te-home"), TE_CORE_PATH="", PYTHONPATH="")
+
+    def doctor():
+        return subprocess.run(SH + [str(copy / "scripts" / "te"), "doctor"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60,
+                              cwd=str(tmp_path), env=env)
+
+    assert "core package was not found" in doctor().stderr
+    registry = {"version": 1, "repos": {"plugin-49714f01": {
+        "kind": {"type": "Local", "source_path": os.path.join(REPO, "plugin")},
+        "path": str(copy), "plugins": {"tokeneconomizer": {"version": "0.1.0"}},
+        "marketplace": {"source_url_or_path": "https://github.com/microsoft/TokenEconomizer",
+                        "source_display_name": "TokenEconomizer", "plugin_subdir": "plugin"}}}}
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry),
+                                                               encoding="utf-8")
+    assert doctor().returncode == 0                              # by the plugin's source path
+    entry = registry["repos"]["plugin-49714f01"]
+    entry["kind"] = {"type": "Local", "source_path": "/nowhere/plugin"}
+    entry["marketplace"]["source_url_or_path"] = REPO            # a local marketplace
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry),
+                                                               encoding="utf-8")
+    assert doctor().returncode == 0
+
+
+def test_copilot_and_vscode_plugin_copies_find_the_core(tmp_path):
+    """#265: Copilot `installed-plugins/<market>/<plugin>` and VS Code `agentPlugins/file-...`
+    mirrors with a plain-file `lib/tokeneconomizer` stub find the core via Copilot marketplace
+    checkouts/config, `~/.claude/plugins/known_marketplaces.json`, or `<TOKENECONOMIZER_HOME>/src`."""
+    user = tmp_path / "user"
+    copilot = user / ".copilot"
+    copy = _copy_plugin_with_stub(copilot / "installed-plugins" / "tokeneconomizer" / "tokeneconomizer")
+    vscode_copy = _copy_plugin_with_stub(
+        user / "AppData" / "Roaming" / "Code" / "agentPlugins"
+        / "file-c-3A-Users-test-copilot-installed-plugins-tokeneconomizer-tokeneconomizer"
+        / "1a1eddd1a4c")
+
+    base_env = dict(os.environ, HOME=str(user), USERPROFILE=str(user),
+                    TOKENECONOMIZER_HOME=str(tmp_path / "te-home"),
+                    TE_CORE_PATH="", PYTHONPATH="")
+
+    def doctor(plugin_dir, env=None):
+        return subprocess.run(SH + [str(plugin_dir / "scripts" / "te"), "doctor"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60,
+                              cwd=str(tmp_path), env=env or base_env)
+
+    # 1. Nothing configured yet: fails cleanly and writes errors.log.
+    out = doctor(copy)
+    assert out.returncode == 1 and "core package was not found" in out.stderr
+
+    # 2. Copilot `config.json` (JSONC with //, /* ... */, trailing comma, and string-leading //).
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "te_bootstrap_under_test", os.path.join(PLUGIN, "scripts", "te_bootstrap.py"))
+    boot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(boot)
+    copilot.mkdir(parents=True, exist_ok=True)
+    (copilot / "config.json").write_text(
+        "// Copilot CLI config\n"
+        "{\n"
+        '  /* inline block comment */\n'
+        '  "note": "line 1\n//not-a-comment",\n'
+        '  "marketplaces": {\n'
+        f'    "tokeneconomizer": {json.dumps(REPO)}, // inline comment\n'
+        "  },\n"
+        "}\n",
+        encoding="utf-8")
+    parsed_cfg = boot._json_load_relaxed(str(copilot / "config.json"))
+    assert parsed_cfg["note"] == "line 1\n//not-a-comment"
+    assert doctor(copy).returncode == 0
+    assert doctor(vscode_copy).returncode == 0
+    (copilot / "config.json").unlink()
+
+    # 3. Cross-cache fallback via `~/.claude/plugins/known_marketplaces.json` (#167 / #265).
+    claude_plugins = user / ".claude" / "plugins"
+    claude_plugins.mkdir(parents=True)
+    (claude_plugins / "known_marketplaces.json").write_text(
+        json.dumps({"tokeneconomizer": {"source": {"path": REPO}}}), encoding="utf-8")
+    assert doctor(copy).returncode == 0
+    assert doctor(vscode_copy).returncode == 0
+    (claude_plugins / "known_marketplaces.json").unlink()
+
+    # 4. Copilot `<copilot_home>/marketplaces/<market>` directory layout (#265).
+    mkt_dir = copilot / "marketplaces" / "tokeneconomizer"
+    mkt_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(os.path.join(REPO, "tokeneconomizer"), mkt_dir / "tokeneconomizer",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    assert doctor(copy).returncode == 0
+    assert doctor(vscode_copy).returncode == 0
+    shutil.rmtree(mkt_dir)
+
+    # 5. State-root `<TOKENECONOMIZER_HOME>/src` fallback (#167).
+    te_home = tmp_path / "te-home-src"
+    te_home.mkdir()
+    try:
+        os.symlink(REPO, str(te_home / "src"))
+    except OSError:
+        shutil.copytree(os.path.join(REPO, "tokeneconomizer"), te_home / "src" / "tokeneconomizer",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    src_env = dict(base_env, TOKENECONOMIZER_HOME=str(te_home))
+    assert doctor(copy, src_env).returncode == 0
+    assert doctor(vscode_copy, src_env).returncode == 0
+
+
+def test_te_bootstrap_stays_python30_compatible():
+    """`plugin/scripts/te_bootstrap.py` must parse on Python <3.6 so old interpreters can still
+    fail open cleanly instead of dying with a SyntaxError."""
+    import ast
+    src = open(os.path.join(PLUGIN, "scripts", "te_bootstrap.py"), encoding="utf-8").read()
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        assert not isinstance(node, ast.JoinedStr), "f-string not allowed in te_bootstrap.py"
+        assert not isinstance(node, ast.AnnAssign), "type annotation not allowed in te_bootstrap.py"
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            assert node.returns is None, "return annotation not allowed in te_bootstrap.py"
+            for a in node.args.args + node.args.kwonlyargs:
+                assert a.annotation is None, "arg annotation not allowed in te_bootstrap.py"
+
+
+def test_powershell_slash_commands_guard_missing_te_json():
+    """#265: PowerShell slash commands check `Test-Path` on `bin\\te.json` before reading it."""
+    templates = set()
+    for name in ("status", "config", "repos", "microskills", "facts", "toolprune", "untool"):
+        block = _powershell_block(name)
+        assert "Test-Path -LiteralPath $meta" in block
+        assert "COPILOT_PLUGIN_ROOT" in block
+        templates.add(re.sub(r"--cwd \(Get-Location\)\.Path .+", "--cwd (Get-Location).Path <CMD>",
+                             block))
+    assert len(templates) == 1
+
+
+@pytest.mark.powershell
+@pytest.mark.parametrize("shell", POWERSHELLS or [None])
+@pytest.mark.skipif(os.name != "nt" or not POWERSHELLS, reason="native Windows PowerShell")
+def test_powershell_slash_command_reports_cleanly_when_te_json_missing(tmp_path, shell):
+    work, env, run = _powershell_copilot(tmp_path, shell, None)
+    env.pop("COPILOT_PLUGIN_ROOT", None)
+    out = run(_powershell_block("status"))
+    assert out.returncode != 0
+    assert "not initialized yet" in out.stderr
+    assert "Cannot find path" not in out.stderr
+
+
+def _run_opencode_v2_script(tmp_path, driver_js, hook_script_body):
+    """Run an offline Node script against a copy of `plugin/opencode/tokeneconomizer.ts` with a
+    mock `te-hook` / `te_bootstrap.py` dispatcher."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    root = tmp_path / "oc-plugin"
+    (root / "opencode").mkdir(parents=True)
+    (root / "scripts").mkdir(parents=True)
+    plugin_copy = root / "opencode" / "tokeneconomizer.ts"
+    shutil.copyfile(os.path.join(PLUGIN, "opencode", "tokeneconomizer.ts"), plugin_copy)
+    bootstrap = root / "scripts" / "te_bootstrap.py"
+    bootstrap.write_text(hook_script_body, encoding="utf-8")
+    te_hook = root / "scripts" / "te-hook"
+    te_hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{bootstrap}" hook "$@"\n',
+                       encoding="utf-8")
+    os.chmod(te_hook, 0o755)
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    env = dict(os.environ,
+               TOKENECONOMIZER_HOME=str(tmp_path / "te-home"),
+               TE_PYTHON=sys.executable,
+               TE_OPENCODE_MODE="tui")
+    env.pop("TE_DISABLE", None)
+    env.pop("TE_SIDECALL", None)
+    run = subprocess.run(
+        [node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
+         driver_js, str(plugin_copy), str(work)],
+        capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+    if run.returncode and "strip-types" in run.stderr:
+        pytest.skip("this node cannot load TypeScript")
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_opencode_v2_delivers_redirect_on_failed_tool_and_holds_when_immutable(tmp_path):
+    """opencode 2.x `execute.after` must deliver loop-guard redirects even when `status !==
+    'completed'`, and hold an undeliverable redirect until the next tool call in the same turn
+    (never leaking across turns)."""
+    hook_py = (
+        "import json, sys\n"
+        "p = json.loads(sys.stdin.read())\n"
+        "if p.get('hook_event_name') == 'PostToolUse' and p.get('tool_use_id') in ('c_mut', 'c_frz', 'c_obj'):\n"
+        "    print(json.dumps({'hookSpecificOutput': {'additionalContext': 'REDIRECT:' + p['tool_use_id']}}))\n"
+        "else:\n"
+        "    print('{}')\n"
+    )
+    driver = """
+const { pathToFileURL } = await import("node:url");
+const plugin = (await import(pathToFileURL(process.argv[1]).href)).default;
+const work = process.argv[2];
+const hooks = {};
+const events = [];
+let wake;
+const teardown = await plugin.setup({
+  location: { directory: work },
+  session: { hook: async (n, fn) => { hooks["session." + n] = fn; } },
+  tool: { hook: async (n, fn) => { hooks["tool." + n] = fn; } },
+  event: {
+    subscribe: async function* ({ signal }) {
+      while (!signal.aborted) {
+        if (events.length) { yield events.shift(); continue; }
+        await new Promise((r) => { wake = r; });
+      }
+    },
+  },
+});
+const push = async (ev) => { events.push(ev); wake?.(); await new Promise((r) => setTimeout(r, 20)); };
+
+await hooks["session.prompt"]({ sessionID: "s1", messageID: "m1", prompt: { text: "p1" } });
+const errMut = { sessionID: "s1", status: "failed", tool: "edit", id: "c_mut",
+  input: {}, error: { message: "Edit failed" } };
+await hooks["tool.execute.after"](errMut);
+
+const errFrz = { sessionID: "s1", status: "failed", tool: "bash", id: "c_frz",
+  input: {}, error: Object.freeze({ message: "Frozen error" }) };
+await hooks["tool.execute.after"](errFrz);
+
+const okNext = { sessionID: "s1", status: "completed", tool: "read", id: "c_ok",
+  input: {}, result: { content: "file text", metadata: { exit: 0 } } };
+await hooks["tool.execute.after"](okNext);
+
+// Non-string, non-array object `result.content` must not be overwritten; hold for next call.
+const okObj = { sessionID: "s1", status: "completed", tool: "custom", id: "c_obj",
+  input: {}, result: { content: { structured: 1 }, metadata: { exit: 0 } } };
+await hooks["tool.execute.after"](okObj);
+
+const okAfterObj = { sessionID: "s1", status: "completed", tool: "read", id: "c_after_obj",
+  input: {}, result: { content: "after obj", metadata: { exit: 0 } } };
+await hooks["tool.execute.after"](okAfterObj);
+
+// An undelivered redirect from turn 1 must not spill into turn 2.
+const errFrz2 = { sessionID: "s1", status: "failed", tool: "bash", id: "c_frz",
+  input: {}, error: Object.freeze({ message: "Frozen again" }) };
+await hooks["tool.execute.after"](errFrz2);
+await push({ type: "session.idle", properties: { sessionID: "s1" } });
+await hooks["session.prompt"]({ sessionID: "s1", messageID: "m2", prompt: { text: "p2" } });
+const okTurn2 = { sessionID: "s1", status: "completed", tool: "read", id: "c_t2",
+  input: {}, result: { content: "clean turn2", metadata: { exit: 0 } } };
+await hooks["tool.execute.after"](okTurn2);
+
+teardown();
+wake?.();
+console.log(JSON.stringify({
+  mutError: errMut.error.message,
+  frozenError: errFrz.error.message,
+  okNextContent: okNext.result.content,
+  okObjContent: okObj.result.content,
+  okAfterObjContent: okAfterObj.result.content,
+  okTurn2Content: okTurn2.result.content,
+}));
+"""
+    got = _run_opencode_v2_script(tmp_path, driver, hook_py)
+    assert got["mutError"] == "Edit failed\n\nREDIRECT:c_mut"
+    assert got["frozenError"] == "Frozen error"
+    assert got["okNextContent"] == "file text\n\nREDIRECT:c_frz"
+    assert got["okObjContent"] == {"structured": 1}
+    assert got["okAfterObjContent"] == "after obj\n\nREDIRECT:c_obj"
+    assert got["okTurn2Content"] == "clean turn2"
+
+
+def test_opencode_v2_exports_session_before_cleaning_state_on_end(tmp_path):
+    """In opencode 2.x's long-lived service, `session.deleted` exports the recorded session
+    messages first and clears per-session state afterwards so daemon memory stays bounded."""
+    hook_py = (
+        "import json, sys\n"
+        "p = json.loads(sys.stdin.read())\n"
+        "if p.get('hook_event_name') == 'SessionStart':\n"
+        "    print(json.dumps({'hookSpecificOutput': {'additionalContext': 'LEARNED MANUAL'}}))\n"
+        "else:\n"
+        "    print('{}')\n"
+    )
+    driver = """
+const { pathToFileURL } = await import("node:url");
+const plugin = (await import(pathToFileURL(process.argv[1]).href)).default;
+const work = process.argv[2];
+const hooks = {};
+const events = [];
+let wake;
+const baseExitListeners = process.listenerCount("exit");
+const teardown = await plugin.setup({
+  location: { directory: work },
+  session: { hook: async (n, fn) => { hooks["session." + n] = fn; } },
+  tool: { hook: async (n, fn) => { hooks["tool." + n] = fn; } },
+  event: {
+    subscribe: async function* ({ signal }) {
+      while (!signal.aborted) {
+        if (events.length) { yield events.shift(); continue; }
+        await new Promise((r) => { wake = r; });
+      }
+    },
+  },
+});
+const push = async (ev) => { events.push(ev); wake?.(); await new Promise((r) => setTimeout(r, 25)); };
+
+await hooks["session.prompt"]({ sessionID: "s_del", messageID: "u1", prompt: { text: "fix bug" } });
+await push({ type: "session.step.started", properties: {
+  sessionID: "s_del", assistantMessageID: "a1", model: { id: "m-test" } } });
+await push({ type: "session.tool.input.started", properties: {
+  sessionID: "s_del", id: "tc1", name: "bash" } });
+await push({ type: "session.tool.input.started", properties: {
+  sessionID: "s_del", id: "tc_orphan", name: "leaked_tool" } });
+await push({ type: "session.tool.called", properties: {
+  sessionID: "s_del", assistantMessageID: "a1", id: "tc1", input: { command: "pytest" } } });
+await push({ type: "session.tool.success", properties: {
+  sessionID: "s_del", assistantMessageID: "a1", id: "tc1", content: "ok", metadata: { exit: 0 } } });
+await push({ type: "session.step.ended", properties: {
+  sessionID: "s_del", assistantMessageID: "a1", cost: 0.01, tokens: { input: 10, output: 2 } } });
+
+const sysBefore = [];
+hooks["session.context"]({ sessionID: "s_del", system: sysBefore });
+
+await push({ type: "session.deleted", properties: { sessionID: "s_del" } });
+
+const sysAfter = [];
+hooks["session.context"]({ sessionID: "s_del", system: sysAfter });
+
+// Reusing the same assistant/call ids in a new session must not hit leftover `steps`/`names`.
+await hooks["session.prompt"]({ sessionID: "s_next", messageID: "u2", prompt: { text: "next task" } });
+await push({ type: "session.step.started", properties: {
+  sessionID: "s_next", assistantMessageID: "a1", model: { id: "m-test" } } });
+await push({ type: "session.tool.called", properties: {
+  sessionID: "s_next", assistantMessageID: "a1", id: "tc_orphan", input: {} } });
+await push({ type: "session.tool.success", properties: {
+  sessionID: "s_next", assistantMessageID: "a1", id: "tc_orphan", content: "ok", metadata: { exit: 0 } } });
+await push({ type: "session.step.ended", properties: {
+  sessionID: "s_next", assistantMessageID: "a1", cost: 0.01, tokens: { input: 10, output: 2 } } });
+await push({ type: "session.deleted", properties: { sessionID: "s_next" } });
+
+teardown();
+wake?.();
+const v2After = process.listenerCount("exit");
+
+// v1 `exit` listener should attach only while sessions are open and detach on close.
+const v1 = await plugin.server({ client: { tui: { showToast: async () => {} } }, directory: work });
+const v1Before = process.listenerCount("exit");
+await v1.event({ event: { type: "session.created", properties: { info: { id: "s_v1" } } } });
+const v1During = process.listenerCount("exit");
+await v1.event({ event: { type: "session.deleted", properties: { info: { id: "s_v1" } } } });
+const v1After = process.listenerCount("exit");
+
+console.log(JSON.stringify({
+  sysBefore,
+  sysAfter,
+  baseExitListeners,
+  v2After,
+  v1Before,
+  v1During,
+  v1After,
+}));
+"""
+    got = _run_opencode_v2_script(tmp_path, driver, hook_py)
+    assert got["sysBefore"] == [{"type": "text", "text": "LEARNED MANUAL"}]
+    assert got["sysAfter"] == []
+    assert got["v2After"] == got["baseExitListeners"]
+    assert got["v1Before"] == got["baseExitListeners"]
+    assert got["v1During"] == got["baseExitListeners"] + 1
+    assert got["v1After"] == got["baseExitListeners"]
+    exported = json.loads(
+        (tmp_path / "te-home" / "opencode-sessions" / "s_del.json").read_text(encoding="utf-8")
+    )
+    assert exported["info"]["id"] == "s_del"
+    assert len(exported["messages"]) == 2
+    assert exported["messages"][0]["parts"][0]["text"] == "fix bug"
+    assert exported["messages"][1]["parts"][0]["tool"] == "bash"
+    assert exported["messages"][1]["parts"][0]["state"]["status"] == "completed"
+    next_exported = json.loads(
+        (tmp_path / "te-home" / "opencode-sessions" / "s_next.json").read_text(encoding="utf-8")
+    )
+    assert len(next_exported["messages"]) == 2
+    assert next_exported["messages"][1]["parts"][0]["tool"] == ""

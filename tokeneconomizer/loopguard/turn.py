@@ -21,6 +21,7 @@ import re
 import shlex
 import time
 
+from ..trace import RTK_WORDS
 from .rules import DEFAULT_THRESHOLDS, assess_abort, is_stuck, nudge_text
 from .shell_edits import (_split_heredocs, fold_shell_edits, shell_edit_targets,
                           shell_revert_targets)
@@ -38,13 +39,78 @@ _SLOTS = SpiralState.__slots__
 # `python -X dev -m pytest`, `python -u tests/runtests.py`); they are case-sensitive.
 _PYTHON = (r"python\d?(?:\.\d+)?"
            r"(?-i:(?:\s+(?:-[bBdEiIOPqsSuvx]+|-[WX]\s*[^\s\-]\S*))*)")
+# Gradle's options and other tasks before the test task (`./gradlew clean test`, `./gradlew
+# --offline test`), but not a task it is told to leave out: `./gradlew build -x test` runs no
+# tests. The option is case-sensitive, as the other option letters here are.
+_GRADLE_EXCLUDE = r"(?-i:-x|--exclude-task)"
+_GRADLE_TASKS = (r"(?:\s+(?:" + _GRADLE_EXCLUDE + r"\s+\S+|(?!" + _GRADLE_EXCLUDE + r"\s)\S+))*"
+                 r"\s+")
+# Unless Maven is told to skip the tests (`mvn test -DskipTests`, `-D skipTests`,
+# `--define=maven.test.skip=TRUE`): it then passes without running any. Gradle reads no such
+# property: `./gradlew test -DskipTests` runs them. Read within the one command.
+_UNLESS_MVN_SKIPS_TESTS = (r"(?![^;&|\n]*\s(?-i:(?:-D\s*|--define[=\s]\s*)"
+                           r"(?:skipTests|maven\.test\.skip(?:\.exec)?)(?:=(?i:true))?)(?!\S))")
+# A value of one of make's options or variables: a word, or a `$(...)`/`${...}` whose brackets
+# `_pieces` has turned into spaces (`-j$(nproc)` reads `-j$ nproc`).
+_MAKE_VALUE = r"(?:\$\s*\w+|[^\s\-]\S*)"
+
+
+def _options(value):
+    """A command's own options before what it runs: one of `value` with the value it takes (a
+    word, or a `$(...)` read as `_MAKE_VALUE` reads one), any other as a flag, which may carry
+    its value after `=` (`--filter=web`). Case-sensitive. An option of `value` before a space is
+    read only that way, so a long line of options that runs no tests does not backtrack
+    exponentially."""
+    return (r"(?-i:(?:\s+(?:" + value + r"\s+" + _MAKE_VALUE + r"|(?!" + value + r"\s)"
+            r"-[-\w]+(?:=(?:\$\s*\w+|\S*))?))*)")
+
+
+# A JavaScript test runner, run by its name (`jest`, `npx vitest run`) or by a package manager
+_JS_RUNNERS = r"(?:jest|vitest|mocha|ava|playwright\s+test)"
+# A package manager running the test script, or a runner, past its own options (`npm -w web
+# test`, `pnpm --filter web test`, `pnpm -r test`, `yarn --cwd web test`, `yarn workspace web
+# test`), of which these take a value. Each has its own: npm's `-w` names a workspace, pnpm's is
+# `--workspace-root`, a flag. `t` and `tst` are npm's and pnpm's aliases of `test`, and pnpm and
+# yarn run an installed runner by its name (`pnpm vitest run`, `yarn jest`).
+_NPM_TEST = (r"npm" + _options(r"(?:-[wC]|--(?:workspace|prefix|loglevel|script-shell|"
+                               r"userconfig))")
+             + r"\s+(?:(?:run(?:-script)?\s+)?test|t|tst)")
+_PNPM_TEST = (r"pnpm" + _options(r"(?:-[FC]|--(?:filter|filter-prod|dir|workspace-packages|"
+                                 r"env-file|reporter|loglevel|test-pattern|"
+                                 r"changed-files-ignore-pattern))")
+              + r"\s+(?:(?:run\s+)?test|t|tst|(?:exec\s+)?" + _JS_RUNNERS + r")")
+_YARN_TEST = (r"yarn" + _options(r"--cwd") + r"(?:\s+workspace\s+" + _MAKE_VALUE + r")?"
+              r"\s+(?:run\s+)?(?:test|" + _JS_RUNNERS + r")")
 VERIFY_RE = re.compile(
     r"(?i)(?:^|[\s;&|(])(?:(?:~?/)?(?:[\w.\-]+/)*" + _PYTHON + r"\s+)?"
-    r"(?:~?/)?(?:[\w.\-]+/)*(?:pytest|py\.test|tox|nox|" + _PYTHON + r"\s+-m\s+(?:pytest|unittest)|"
-    r"manage\.py\s+test|runtests(?:\.py)?|jest|vitest|mocha|ava|playwright\s+test|"
-    r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|"
-    r"(?:mvn|mvnw|\./mvnw)\s+(?:\S+\s+)*test|(?:gradle|gradlew|\./gradlew)\s+(?:\S+\s+)*test|"
-    r"make\s+(?:test|check)|ctest|rspec|phpunit|dotnet\s+test|swift\s+test|mix\s+test|"
+    r"(?:~?/)?(?:[\w.\-]+/)*(?:pytest|py\.test|tox|nox|"
+    + _PYTHON + r"\s+-m\s+(?:pytest|unittest|tox|nox)|"
+    # coverage.py measuring a test run (`coverage run -m pytest`, `python -m coverage run
+    # manage.py test`), past its own options, of which these take a value
+    r"(?:-m\s+)?coverage\s+run(?:\s+(?:--(?:rcfile|source|omit|include|data-file|context|"
+    r"concurrency|debug|save-signal)(?:=|\s+)\S+|-[-\w]+))*\s+"
+    r"(?:-m\s+(?:pytest|unittest)|(?:[\w.\-]+/)*(?:manage\.py\s+test|runtests(?:\.py)?))|"
+    r"manage\.py\s+test|runtests(?:\.py)?|" + _JS_RUNNERS + r"|"
+    + _NPM_TEST + r"|" + _PNPM_TEST + r"|" + _YARN_TEST + r"|"
+    r"bun\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|"
+    r"(?:mvn|mvnw|\./mvnw)" + _UNLESS_MVN_SKIPS_TESTS + r"\s+(?:\S+\s+)*test|"
+    # also a Gradle subproject's test task by its path, `./gradlew :app:test`, but not an
+    # option's value (`--exclude-task=:app:test`) or a task of a subproject named `test`
+    r"(?:gradle|gradlew|\./gradlew)" + _GRADLE_TASKS + r"(?!-)(?:\S*:)?test(?!:)|"
+    # make's own options and variables before the target (`make -j8 check`, `make -C build
+    # test`, `make V=1 test`, `make -j$(nproc) check`, whose `$(nproc)` reaches here as
+    # `$ nproc`). They are case-sensitive. `-C`, `-f`, `-I`, `-o` and `-W` always take a value,
+    # `-j` and `-l` may; the generic option does not also read one of them with its value, so
+    # a long line of options does not backtrack exponentially.
+    r"make(?-i:(?:\s+(?:-[CfIjloW]\s*" + _MAKE_VALUE + r"|"
+    r"--(?:directory|file|makefile|include-dir|jobs|load-average|old-file|assume-old|"
+    r"what-if|new-file|assume-new)\s+" + _MAKE_VALUE + r"|"
+    r"-(?![CfIoW]|[jl][^\s\-])[-\w]+(?:=(?:\$\s*\w+|\S*))?|\w+=(?:\$\s*\w+|\S*)))*)"
+    r"\s+(?:test|check)|"
+    # the other Python runners the micro-skills observer reads as test runs: Twisted's `trial`,
+    # nose (`nosetests`, `python -m nose`) and `python -m django test`
+    r"trial|nosetests|" + _PYTHON + r"\s+-m\s+(?:nose|django\s+test)|"
+    r"ctest|rspec|phpunit|dotnet\s+test|swift\s+test|mix\s+test|"
     # Ruby: `rake test`, `bin/rails test`, and `ruby` given a test file (`ruby -Itest
     # test/models/user_test.rb`), but not `ruby -e '...'`, a syntax check (`ruby -wc x.rb`) or a
     # script that is not a test (`ruby repro.rb`): the options it takes are spelled out, and
@@ -53,7 +119,12 @@ VERIFY_RE = re.compile(
     r"ruby(?-i:\s+(?:-[Ir](?:\S+|\s+[^\s\-]\S*)|-C\s*\S+|-W[0-2]?(?::\S+)?|"
     r"--[\w\-]+(?:=\S+)?|-[abdf-zABDF-Z]+))*\s+"
     r"(?:[\w.\-~]*/)*(?:test_[\w.\-]*|[\w.\-]*_(?:test|spec))\.rb|"
-    r"deno\s+test|node\s+--test|bazel\s+test|(?:\./)?bin/test)(?![\w.\-/])")
+    r"deno\s+test|node\s+--test|bazel\s+test|(?:\./)?bin/test|"
+    # `hatch test` (Hatch 1.10+: pytest in its test environment), but not with `-s`/`--show`,
+    # which only shows the environments; short flags combine (`-ps`), and after `--` they are
+    # pytest's (`hatch test -- -s` runs the tests)
+    r"hatch\s+test(?!(?:\s+(?!--(?:\s|$))\S+)*?\s+(?:--show|-[rpca]*s[rpca]*)(?:\s|$)))"
+    r"(?![\w.\-/])")
 
 # A command line's exit status is its LAST command's, so it may not be the test run's: `npm test
 # 2>&1 | tail -n 8` exits with `tail`'s status, `pytest | grep FAILED` with `grep`'s, `python -m
@@ -65,19 +136,54 @@ VERIFY_RE = re.compile(
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 _QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 _SEP_RE = re.compile(r"(&&|\|\||\|&|(?<!>)\||;|\n)")    # `|`, but not the `>|` redirect
-# A runner asked for its help, version or test list, not to run the tests.
-_NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|--list\S*)(?!\S)")
+# A runner asked for its help, version or test list, not to run the tests; and pytest asked
+# only to show its fixtures, markers, setup plan or cache, or to set up fixtures, which runs none.
+_NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|--list\S*|"
+                          r"--fixtures(?:-per-test)?|--funcargs|--markers|--setup-plan|"
+                          r"--setup-only|--cache-show(?:=\S*)?)(?!\S)")
+# A launcher's own options, which stand between it and the command it runs. Some take a value,
+# which is then a word of its own: `uv run --extra test pytest`, `uv run --group dev pytest`,
+# `uv run --with pytest-cov pytest`. microskills already reads them before the command
+# (`observe._RUN_OPTION_RE`), so it learns those runs; the loop guard has to see past them too,
+# or a failing `uv run --extra test pytest` is no verification and its turn ends green.
+_LAUNCHER_OPTIONS = (r"(?:--with(?:-editable|-requirements)?|--extra|--(?:only-|no-)?group|"
+                     r"--python|-p|--package|--project|--directory|--env-file|--index|"
+                     r"--pyproject)(?:=|\s+)[^\s-]\S*"
+                     r"|--|--?[A-Za-z][\w-]*(?:=\S+)?")
 # What may precede the command itself: `FOO=1 timeout 60 npm test`, `env -u VAR`, `nice -n 10`,
-# and a launcher that runs it in the project's environment, `uv run pytest`, `npx jest`,
-# `bundle exec rspec`.
-_PREFIX_RE = re.compile(r"^\s*(?:(?:\w+=\S*|time|nohup|command|"
-                        r"nice(?:\s+(?:-n\s*|--adjustment=)?[-+]?\d+)?|"
+# `sudo -u bob`, `time -p`, and a launcher that runs it in the project's environment, `uv run
+# pytest`, `npx jest`, `bundle exec rspec`. `command -v pytest` looks the runner up; only
+# `command -p` runs it.
+_PREFIX_RE = re.compile(r"^\s*(?:(?:\w+=\S*|nohup|command(?:\s+-p)?(?:\s+--)?|"
+                        # time's options; `-f` and `-o` take a value
+                        r"time(?:\s+(?:-[fo](?:\s+\S+|\S+)|--(?:format|output)(?:=|\s+)\S+|"
+                        r"-[pvaq]+|--(?:portability|verbose|append|quiet)))*|"
+                        r"exec(?:\s+(?:-a\s*[^\s-]\S*|-[cl]+))*(?:\s+--)?|"
+                        # sudo's options; these letters and long forms take a value
+                        r"sudo(?:\s+(?:-\w*[ugpCDRrtTU]\s*[^\s-]\S*|--(?:user|group|prompt|"
+                        r"close-from|chdir|chroot|role|type|command-timeout|other-user)"
+                        r"(?:=|\s+)\S+|-[-\w]*(?:=\S*)?))*|"
+                        r"nice(?:\s+(?:-n\s*|--adjustment(?:=|\s+))?[-+]?\d+)?|"
                         # env's options; `-u`, `-C` and their long forms take a value
                         r"env(?:\s+(?:(?:-[uC]|--unset|--chdir)(?:=|\s*)[^\s-]\S*|-[-\w]*))*|"
                         r"timeout(?:\s+(?:-\S+|[A-Z]+|\d\S*))+|"
+                        # `conda run -n ml`, `mamba run -p ./env`, `micromamba run -r /opt -n ml`:
+                        # the environment's name or path, and the other options that take a value
+                        r"(?:conda|mamba|micromamba)\s+run(?:\s+(?:(?:-[npr]|--name|--prefix|"
+                        r"--root-prefix|--cwd)(?:=|\s*)[^\s-]\S*|-[-\w]*))*|"
+                        # `pixi run -e test`: pixi's options, of which these take a value, but
+                        # not its dry run (`-n`, also among short flags as `-xn`, `--dry-run`),
+                        # which only prints the command
+                        r"pixi\s+run(?:\s+(?:(?:-[epmws]|--(?:environment|platform|manifest-path|"
+                        r"workspace|script|config-file|auth-file|concurrent-downloads|"
+                        r"concurrent-solves|pinning-strategy|pypi-keyring-provider|"
+                        r"tls-root-certs))(?:=|\s*)[^\s-]\S*|"
+                        r"(?!-[A-Za-z]*n[A-Za-z]*(?:\s|$)|--dry-run(?:\s|$))-[-\w]*(?:=\S*)?))*|"
                         r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run|npx|bunx|"
                         r"(?:npm|pnpm|yarn)\s+(?:exec|dlx)|bundle\s+exec|xvfb-run)"
-                        r"(?:\s+-\S+)*|"
+                        r"(?:\s+(?:" + _LAUNCHER_OPTIONS + r"))*|"
+                        # rtk's prefix, `rtk pytest`, `rtk proxy npm test` (trace.RTK_WORDS)
+                        + RTK_WORDS + r"(?=\s+\S)|"
                         # `dotenv -e .env.local -- npx vitest run`: dotenv-cli's options, then `--`
                         r"dotenv(?:\s+(?!--(?:\s|$))\S+)*\s+--)\s+)*")
 # What only reports on the run before it: `echo "exit=$?"`, `true`, `exit 0`.
@@ -151,6 +257,27 @@ def exit_status_covers(cmd):
     return True
 
 
+# A command spelled the Windows way (`C:\repo\.venv\Scripts\python.exe -m pytest`,
+# `.venv\Scripts\pytest.exe`) is read with forward slashes, no drive letter and no `.exe`, as the
+# micro-skills observer reads it.
+_DRIVE_RE = re.compile(r"(?<![\w/])[A-Za-z]:/")
+_EXE_RE = re.compile(r"\.exe(?=\s|$)", re.I)
+
+
+# The Windows `py` launcher runs the default Python, or the one a `-V:<tag>` or `-3.x` option
+# chooses (`py -3.12 -m pytest`): it is read as `python`.
+_PY_LAUNCHER_RE = re.compile(r"^(\s*)(?:\S*/)?py(?:\s+-(?:V:\S+|3\S*))?(?=\s)")
+
+
+def _posix_spelling(stage):
+    return _EXE_RE.sub("", _DRIVE_RE.sub("/", stage.replace("\\", "/")))
+
+
+def _as_run(stage):
+    """The command a stage runs, past its prefix and in its POSIX spelling."""
+    return _PY_LAUNCHER_RE.sub(r"\1python", _PREFIX_RE.sub("", _posix_spelling(stage)))
+
+
 def status_of_tests(cmd):
     """What `cmd`'s exit status says of the test runs in it: None when it runs none; "own" when
     it is theirs (a run is last, or followed only by `&&`, or piped under `pipefail`); "hidden"
@@ -163,7 +290,7 @@ def status_of_tests(cmd):
     found = None
     for i in range(0, len(pieces), 2):
         stage = pieces[i]
-        if not VERIFY_RE.match(_PREFIX_RE.sub("", stage)) or _NOT_A_RUN_RE.search(stage):
+        if not VERIFY_RE.match(_as_run(stage)) or _NOT_A_RUN_RE.search(stage):
             continue
         status = "own"
         for sep, then in zip(pieces[i + 1::2], pieces[i + 2::2]):
@@ -181,6 +308,19 @@ def status_of_tests(cmd):
     return found
 
 
+# .NET runners put their result after the build log. Microsoft.Testing.Platform can add an
+# assembly path to its header; accept it only together with the contiguous count lines.
+_VSTEST_TOTAL = r",[ \t]+Skipped:[ \t]*\d+,[ \t]+Total:[ \t]*\d+\b"
+_MTP_COUNTS = r"(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*\r?\n[ \t]+total:[ \t]+\d+[ \t]*\r?\n"
+_MTP_SKIPPED = r"[ \t]*\r?\n[ \t]+skipped:[ \t]+\d+[ \t]*\r?$"
+_DOTNET_NO_TESTS_RE = re.compile("|".join((
+    r"^[ \t]*Passed![ \t]+-[ \t]+Failed:[ \t]*0,[ \t]+Passed:[ \t]*0" + _VSTEST_TOTAL,
+    r"^[ \t]*(?:Warning: )?No test (?:matches the given testcase filter|is available in)\b",
+    r"^[ \t]*Test run summary: Zero tests ran(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*\r?$",
+    r"^[ \t]*Test run summary: Passed!" + _MTP_COUNTS
+    + r"[ \t]+failed:[ \t]+0[ \t]*\r?\n[ \t]+succeeded:[ \t]+0" + _MTP_SKIPPED,
+)), re.MULTILINE)
+
 # A test runner's summary of its run, which holds whatever the command line's exit status.
 _RUN_FAILED_RE = re.compile("|".join((
     r"\b[1-9]\d* (?:failed|errors?)\b.*\bin \d+(?:\.\d+)?s\b",    # pytest
@@ -193,7 +333,14 @@ _RUN_FAILED_RE = re.compile("|".join((
     r"^\s*[1-9]\d* failed\s*$",                                      # Playwright
     r"^(?:--- FAIL: |FAIL\t|FAIL$)",                                # go
     r"^test result: FAILED",                                        # cargo
+    r"^[ \t]*Failed![ \t]+-[ \t]+Failed:[ \t]*[1-9]\d*,[ \t]+Passed:[ \t]*\d+" + _VSTEST_TOTAL,
+    r"^[ \t]*Test run summary: Failed!" + _MTP_COUNTS
+    + r"[ \t]+failed:[ \t]+[1-9]\d*[ \t]*\r?\n[ \t]+succeeded:[ \t]+\d+" + _MTP_SKIPPED,
     r"\b\d+ examples?, [1-9]\d* failures?\b",                       # rspec
+    # PHPUnit (`FAILURES!` or `ERRORS!` above its counts), CTest (`67% tests passed, 1 tests failed
+    # out of 3`)
+    r"^(?:FAILURES|ERRORS)!\s*$",
+    r"^\d+% tests passed, [1-9]\d* tests failed out of \d+",
     # minitest (`8 runs, 9 assertions, 1 failures, 0 errors, 0 skips`), test-unit (`tests`)
     r"^\d+ (?:runs|tests), \d+ assertions, (?:[1-9]\d* failures, \d+ errors|\d+ failures, "
     r"[1-9]\d* errors)\b",
@@ -210,6 +357,14 @@ _RUN_PASSED_RE = re.compile("|".join((
     r"^\s*\d+ passed \(\d+(?:\.\d+)?(?:ms|s|m|h)\)",              # Playwright
     r"^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))",
     r"^test result: ok\.",
+    r"^[ \t]*Passed![ \t]+-[ \t]+Failed:[ \t]*0,[ \t]+Passed:[ \t]*[1-9]\d*" + _VSTEST_TOTAL,
+    r"^[ \t]*Test run summary: Passed!" + _MTP_COUNTS
+    + r"[ \t]+failed:[ \t]+0[ \t]*\r?\n[ \t]+succeeded:[ \t]+[1-9]\d*" + _MTP_SKIPPED,
+    # PHPUnit's pass with skipped tests or issues (its plain pass is the `OK (...)` above), and
+    # CTest's `100% tests passed, 0 tests failed out of 3` (CMake's master branch drops the
+    # `, 0 tests failed`)
+    r"^OK, but (?:there were issues|some tests were skipped|incomplete, skipped, or risky tests)!",
+    r"^100% tests passed(?:, 0 tests failed)? out of [1-9]\d*",
     r"\b\d+ examples?, 0 failures\b",
     r"^\d+ (?:runs|tests), \d+ assertions, 0 failures, 0 errors\b",   # minitest, test-unit
     r"BUILD SUCCESS")), re.MULTILINE)
@@ -289,14 +444,12 @@ class TurnGuard:
                 "held": self.held}
 
     # ---- outcome tracking for the ended-green proxy ----------------------------------
-    def _track(self, name, args, result, exit_code, shell_edits=()):
+    def _track(self, name, result, exit_code, shell_edits, verifies):
         canon = canon_tool(name)
         if canon in _EDIT:
             self.last_edit = self.cum_turns
             self.edits += 1
             return
-        cmd = (args or {}).get("command") if canon == "bash" else None
-        verifies = status_of_tests(cmd) is not None
         if shell_edits:
             # `sed -i ... && pytest`: the edit comes first, so the run verifies it.
             self.last_edit = self.cum_turns - (1 if verifies else 0)
@@ -402,16 +555,23 @@ class TurnGuard:
             shell_edits = [b for b in shell_edits
                            if b not in reverted or self.whole.edit_counts.get(b)]
         status = status_of_tests(cmd)
+        verifies = status is not None
         if status in ("hidden", "mixed"):
             verdict = runner_verdict(result)
             if verdict is not None:
                 exit_code = int(verdict)
+            elif _DOTNET_NO_TESTS_RE.search(result or ""):
+                # No .NET tests executed. Do not replace a previous verification with a
+                # success inferred from the trailing pipe or command.
+                verifies = False
+                if status == "hidden":
+                    exit_code = None
             elif status == "hidden":
                 exit_code = None
         failed = None if exit_code is None else exit_code != 0
         self.st.update(name, args or {}, result or "", failed)
         self.whole.update(name, args or {}, result or "", failed)
-        if status is not None and not TEST_RUN_RE.search(cmd):
+        if verifies and not TEST_RUN_RE.search(cmd):
             # `SpiralState` counts the Python runners its thresholds were tuned on; the turn's
             # other test runs (`npx vitest`, `go test`) are verifications too, in what the
             # redirect and the judge are told. No rule the guard decides by reads this count.
@@ -420,7 +580,7 @@ class TurnGuard:
         fold_shell_edits(self.st, shell_edits)
         fold_shell_edits(self.whole, shell_edits)
         self.cum_turns += 1
-        self._track(name, args, result, exit_code, shell_edits)
+        self._track(name, result, exit_code, shell_edits, verifies)
         if self.aborted or self.held:
             return None
 

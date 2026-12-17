@@ -41,6 +41,12 @@ person can tune by hand:
   * toolprune_quiet_minutes     -- how long every session of the repository must have been idle
                                    before `auto` writes a deny list (0: at once), so that no
                                    conversation resumed with a warm prompt cache loses it;
+  * tool_roles                  -- tools the mechanisms do not know by name, each given the role
+                                   of a built-in one, comma-separated `tool=role` (a tool may be
+                                   a pattern; role: shell, edit or read), such as an MCP server's
+                                   edit tool (`mcp__serena__replace_content=edit`): micro-skills
+                                   read a shell tool's commands and every mechanism counts an
+                                   edit tool's file as edited;
   * loopguard_aggr              -- the guard's threshold preset;
   * loopguard_nudges            -- redirects per prompt-turn before the guard only notifies;
   * loopguard.<name>            -- one guard threshold, pinned over the preset and over what the
@@ -76,7 +82,13 @@ person can tune by hand:
   * history_max_sessions, history_days -- the newest sessions that import takes, and how far
                                    back it reads;
   * history_dirs                -- further Claude Code `projects` folders to read, beside
-                                   `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`).
+                                   `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`);
+  * feedback                    -- "ask" (the default): once the plugin has run for a while
+                                   and acted in some sessions, it now and then asks for feedback,
+                                   at the end of a turn or with a line at a session start
+                                   (see `feedback.py` for when, how, and how rarely); "off"
+                                   never asks, and leaves the pointer out of `te status`.
+                                   `te feedback` works either way.
 
 The names before the mechanisms were renamed are read too, so an existing config file keeps
 working: `inject` (microskills), `untool` (toolprune), `spiral` (loopguard), with their
@@ -95,6 +107,8 @@ import math
 import os
 from dataclasses import asdict, dataclass, field, fields
 
+from ..trace import TOOL_ROLES, parse_tool_role
+
 MICROSKILLS = ("off", "envfacts", "envfacts+distiller", "distiller")
 # An on-device model some side calls can run on instead of the agent's CLI (`sidecall.local_runner`):
 # "fm" is Apple's Foundation Models CLI (`/usr/bin/fm`, macOS 27 with Apple Intelligence).
@@ -105,12 +119,13 @@ LOCAL_ROLES = ("judge", "nudge", "proposer")
 TOOLPRUNE = ("off", "propose", "auto")
 LOOPGUARD = ("off", "nudge", "stop")
 REPOMAP = ("off", "on", "start")
+FEEDBACK = ("off", "ask")
 MODES = ("auto", "interactive", "headless")
 AGGR = ("conservative", "default", "aggressive")
 
 # What `on` turns each mechanism to, and the words read as on / off.
 ON_VALUE = {"microskills": "envfacts+distiller", "toolprune": "auto", "loopguard": "nudge",
-            "repomap": "on"}
+            "repomap": "on", "feedback": "ask"}
 _ON = ("on", "true", "yes", "1", "enable", "enabled")
 _OFF = ("off", "false", "no", "0", "disable", "disabled")
 # Values renamed with their mechanism.
@@ -189,6 +204,7 @@ class LiveConfig:
     toolprune_sessions: int = 5
     toolprune_quiet_minutes: int = 60
     toolprune_protect: list = field(default_factory=list)
+    tool_roles: list = field(default_factory=list)
     loopguard: str = "nudge"
     loopguard_aggr: str = "default"
     loopguard_nudges: int = 1
@@ -220,12 +236,14 @@ class LiveConfig:
     history_max_sessions: int = 200
     history_days: int = 365
     history_dirs: list = field(default_factory=list)
+    feedback: str = "ask"
     shadow: bool = False
     vocabulary: str = "auto"
     warnings: list = field(default_factory=list)
 
     _CHOICES = {"mode": MODES, "microskills": MICROSKILLS, "toolprune": TOOLPRUNE,
                 "loopguard": LOOPGUARD, "repomap": REPOMAP, "loopguard_aggr": AGGR,
+                "feedback": FEEDBACK,
                 "local_model": LOCAL_MODELS,
                 "vocabulary": ("auto", "generic", "python-git", "node-web"),
                 # Each CLI's own words (Claude Code 2.1.319, Codex 0.167.0); whether a model
@@ -294,6 +312,12 @@ class LiveConfig:
         except (TypeError, ValueError, OverflowError) as e:
             self.warnings.append(f"{source}: {key}={value!r} rejected ({e})")
             return False
+        if key == "tool_roles":
+            bad = [e for e in v if parse_tool_role(e) is None]
+            if bad:
+                self.warnings.append(f"{source}: tool_roles {bad!r} not `tool=role` with a role "
+                                     f"in {tuple(TOOL_ROLES)}")
+                return False
         if key == "local_roles":
             bad = [r for r in v if r not in LOCAL_ROLES]
             if bad:
@@ -354,7 +378,7 @@ _ENV = {"TE_MODE": "mode", "TE_SHADOW": "shadow",
         "TE_TOOLPRUNE_QUIET_MINUTES": "toolprune_quiet_minutes",
         "TE_TOOLPRUNE_MIN_SESSIONS": "toolprune_min_sessions",
         "TE_TOOLPRUNE_SESSIONS": "toolprune_sessions",
-        "TE_TOOLPRUNE_PROTECT": "toolprune_protect",
+        "TE_TOOLPRUNE_PROTECT": "toolprune_protect", "TE_TOOL_ROLES": "tool_roles",
         "TE_LOOPGUARD": "loopguard", "TE_LOOPGUARD_AGGR": "loopguard_aggr",
         "TE_LOOPGUARD_NUDGES": "loopguard_nudges",
         "TE_REPOMAP": "repomap", "TE_REPOMAP_TOKENS": "repomap_tokens",
@@ -362,7 +386,8 @@ _ENV = {"TE_MODE": "mode", "TE_SHADOW": "shadow",
         "TE_PI_EXTENSIONS": "pi_extensions", "TE_PI_CLI": "pi_cli",
         "TE_HERMES_CLI": "hermes_cli",
         "TE_HISTORY_IMPORT": "history_import", "TE_HISTORY_MAX_SESSIONS": "history_max_sessions",
-        "TE_HISTORY_DAYS": "history_days", "TE_HISTORY_DIRS": "history_dirs"}
+        "TE_HISTORY_DAYS": "history_days", "TE_HISTORY_DIRS": "history_dirs",
+        "TE_FEEDBACK": "feedback"}
 _ENV_THRESHOLDS = ("TE_SPIRAL_THRESHOLDS", "TE_LOOPGUARD_THRESHOLDS")
 
 

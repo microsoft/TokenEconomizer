@@ -5,7 +5,8 @@
                       the first time in a repository (Claude Code, with `history_import`
                       on), start the import of its sessions from before the plugin
                       (`history`), in the background; with `repomap` on, refresh a stale map
-                      in the background
+                      in the background; now and then, a line pointing to `te feedback`
+                      (`feedback`)
     UserPromptSubmit  open a prompt-turn for the loop guard; on a session's first prompt, add
                       the repository map (`repomap=on`)
     PostToolUse       fold the call into the turn's guard; a redirect when it first says the
@@ -28,11 +29,19 @@ import time
 import traceback
 
 from .. import loopguard
-from . import denylist, fold, history, hookqueue, repomap, repos, sidecall
-from .hosts import merge_outputs
+from ..trace import droid as droid_trace
+from . import denylist, feedback, fold, history, hookqueue, repomap, repos, sidecall
+from .hosts import awaits_reply, command_name, merge_outputs
 from .paths import ensure_launcher
 
 TURN_HISTORY = 200
+
+# Droid versions whose PostToolUse drops failed tool calls (#231), as [first,
+# past-last): 1.12.0 and 1.12.1 are the versions verified to drop them. 0.233.0
+# still dispatches failures, and a later release may restore the dispatch, so the
+# range is bounded rather than open-ended: outside it the log is never read for
+# failures, and a failure PostToolUse already folded is never counted twice.
+_DROID_DROPS_FAILURES = ((1, 12, 0), (1, 13, 0))
 
 
 class LiveController:
@@ -69,13 +78,7 @@ class LiveController:
 
     def _cmd(self, name):
         """How a person runs one of the plugin's commands on this host."""
-        if self.host.name in ("claude", "copilot"):    # Copilot's TUI runs plugin commands too
-            return f"/tokeneconomizer:{name}"
-        if self.host.name == "pi":
-            return f"/te {name}"                 # registered by the Pi extension
-        if self.host.name == "codex":
-            return f"$tokeneconomizer:{name}"    # the plugin's Codex skills
-        return f"te --host {self.host.name} {name}"
+        return command_name(self.host.name, name)
 
     def _log(self, kind, **fields):
         self.store.append("events.jsonl", dict(
@@ -150,12 +153,17 @@ class LiveController:
         calls_a_model = "distiller" in self.cfg.microskills or self.cfg.loopguard != "off"
         if (pause and calls_a_model and not self.cfg.shadow
                 and seen.get("sidecall_paused") != pause["at"]):
-            byok = (" (with your own model key, Copilot does not pass it to the plugin's hooks)"
-                    if self.host.name == "copilot" else "")
+            # Pi answers with `/login` too when the model's provider is one this call did not
+            # load, so its notice names the settings for that.
+            why = {"copilot": " (with your own model key, Copilot does not pass it to the "
+                              "plugin's hooks)",
+                   "pi": " (Pi also answers this when the model's provider comes from an "
+                         "extension, which these calls load only from `pi_extensions`; `pi_cli` "
+                         "names the `pi` they run)"}.get(self.host.name, "")
             outputs.append(self.host.notice(
                 f"TokenEconomizer: the plugin's own model calls go through "
                 f"`{sidecall.call_name(self.host.name)}`, "
-                f"which answered that it is not signed in{byok}, so they are paused; facts that "
+                f"which answered that it is not signed in{why}, so they are paused; facts that "
                 f"need no model call are still learned, and the loop guard redirects only at its "
                 f"backstop. `{self._cmd('config')} set microskills=on` (or `loopguard=on`) tries "
                 f"again."))
@@ -171,6 +179,11 @@ class LiveController:
             except Exception:           # a malformed history.json must not cost the output
                 note = None
                 self._record_error()
+            if note:
+                outputs.append(self.host.notice(note))
+
+        if source in ("startup", "new") and not self.host.feedback_mode():
+            note = self._feedback_ask(seen)
             if note:
                 outputs.append(self.host.notice(note))
 
@@ -196,6 +209,68 @@ class LiveController:
         # Not while an import of earlier sessions runs: it folds these once it is done.
         fold.spawn_fold(self.ctx, fold.pending_sessions(self.ctx, exclude=(self.sid,)))
         return merge_outputs(*outputs)
+
+    def _feedback_due(self, seen, ready=None, moment=None):
+        """The number of the repository's sessions when a feedback ask is due here and now
+        (`feedback.claim`, which records it as made), else None. Never in `shadow`, a headless
+        run, a subagent or a queued event no one reads, nor when `ready` says no. Those checks
+        that cost something (a process listing, a session log) run only for a due ask."""
+        if (self.cfg.feedback == "off" or self.cfg.shadow or self.replaying
+                or self.host.is_subagent(self.p)):
+            return None
+
+        def someone_there():
+            return (not self.ctx.is_headless(self.host.transcript(self.p))
+                    and (ready is None or ready()))
+        try:
+            return feedback.claim(self.ctx, seen, ready=someone_there, moment=moment)
+        except Exception:
+            self._record_error()
+            return None
+
+    def _feedback_ask(self, seen):
+        """The session-start line pointing to `te feedback`, when one is due: only where the
+        person sees a start notice without the model repeating it."""
+        if not self.host.start_notice_shown(self.ctx.env):
+            return None
+        n = self._feedback_due(seen)
+        return None if n is None else feedback.pointer(self.ctx, n, self._cmd("feedback"),
+                                                       self._cmd("config"))
+
+    def _feedback_turn(self):
+        """The Stop answer that asks for feedback at the end of a turn which ended normally,
+        when an ask is due, else None: the turn continued once for the model to put the
+        questions to the person (`feedback.turn_instruction`), or the questions for the agent's
+        extension to show (`feedback.dialog`), by `Host.feedback_mode`."""
+        mode = self.host.feedback_mode()
+        # Cheap checks first, so a turn that is no moment to ask leaves the next one free to.
+        if not mode or not self.host.stopped_normally(self.p) or awaits_reply(self.p):
+            return None
+        seen = self.store.read("notices.json") or {}
+        before = dict(seen)
+        n = self._feedback_due(seen, ready=lambda: self.host.can_ask(self.p),
+                               moment=lambda: not self.host.awaits_reply(self.p))
+        if seen != before:              # a check or an ask to record; most turns have neither
+            self.store.write("notices.json", seen)
+        if n is None:
+            return None
+        try:
+            line = feedback.summary_line(feedback.summary(self.ctx))
+        except Exception:
+            self._record_error()
+            return None
+        self._log("feedback_ask", sessions=n, mode=mode)
+        if mode == "dialog":
+            return {"feedback": feedback.dialog(self.ctx, n, line)}
+        if self.cfg.loopguard != "off":
+            # The calls of the continued turn (the question, the command) are not the task's:
+            # no turn of the guard's, until the person's next prompt.
+            s = self._session()
+            s["feedback_turn"] = True
+            self._save(s)
+        return self.host.continue_turn(feedback.turn_instruction(
+            self.ctx, n, line, self.host.question_tool, self.host.command_note,
+            self.host.question_text))
 
     def _record_error(self):
         """A traceback in `errors.log` for a step that failed open without failing the hook."""
@@ -288,10 +363,14 @@ class LiveController:
         return summary
 
     def user_prompt(self):
+        # The feedback ask continuing a turn comes back as a prompt on some agents (Copilot).
+        if feedback.is_instruction(self.p.get("prompt")):
+            return {}
         if self.cfg.loopguard == "off" and not (self.cfg.repomap == "on"
                                              and self.host.prompt_context):
             return {}
         s = self._session()
+        s.pop("feedback_turn", None)        # the person's own prompt: the feedback ask is over
         outputs = []
         if self.cfg.repomap == "on" and self.host.prompt_context and not s.get("repomap_done"):
             # Once per session, on its first prompt: a map ranked toward what the prompt names.
@@ -306,18 +385,85 @@ class LiveController:
             # outcome is unknown, so it is recorded but does not feed the envelope.
             self._close_turn(s, stopped_normally=False)
             s["turn"] = loopguard.TurnGuard(turn_key=self.host.turn_key(self.p)).to_dict()
+            if self.host.name == "droid":
+                # The log's calls so far belong to turns already closed: the new turn
+                # reconciles only what comes after this mark (#231). Only a Droid that drops
+                # failed calls has its log read here.
+                path = self._droid_log(s)
+                try:
+                    s["droid_log_seen"] = len(droid_trace.droid_session_calls(path)) \
+                        if path else 0
+                except OSError:
+                    s.pop("droid_log_seen", None)
         self._save(s)
         return merge_outputs(*outputs) if outputs else {}
 
     def stop(self):
-        if self.cfg.loopguard == "off" or self.p.get("stop_hook_active"):
+        # A Stop that comes from a turn the plugin (or another hook) continued is not a new one.
+        if self.p.get("stop_hook_active"):
             return {}
-        s = self._session()
-        summary = self._close_turn(s, stopped_normally=self.host.stopped_normally(self.p))
-        if summary:
-            self._log("turn", **summary)
-        self._save(s)
-        return {}
+        aborted = False
+        if self.cfg.loopguard != "off":
+            s = self._session()
+            data = s.get("turn")
+            if data:
+                g = loopguard.TurnGuard(data=data)
+                self._reconcile_droid_failures(s, g)
+                s["turn"] = g.to_dict()
+                aborted = g.abort_delivered
+            summary = self._close_turn(s, stopped_normally=self.host.stopped_normally(self.p))
+            if summary:
+                self._log("turn", **summary)
+            self._save(s)
+        # Not after a turn the guard said was still stuck: the person has other things to do.
+        return (None if aborted else self._feedback_turn()) or {}
+
+    def _droid_log(self, s):
+        """This Droid session's log -- the payload's transcript, else the one the session
+        state kept from an earlier hook -- when it was written by a Droid whose PostToolUse
+        drops failed calls (#231); "" otherwise, so other versions never read it."""
+        if self.host.name != "droid":
+            return ""
+        path = self.host.transcript(self.p) or (s or {}).get("transcript") or ""
+        if not path or not os.path.exists(path):
+            return ""
+        version = droid_trace.droid_version(path)
+        if version is None or not (_DROID_DROPS_FAILURES[0] <= version < _DROID_DROPS_FAILURES[1]):
+            return ""
+        return path
+
+    def _reconcile_droid_failures(self, s, g, thr=None):
+        """Fold the failed calls of this Droid session that PostToolUse never
+        delivered (#231): on Droid 1.12.x it fires only for successes, so a failed
+        call is invisible to the live guard unless the session log is read. Only the
+        failures are folded -- a success in the log already has its own hook, or is
+        about to get one. `s["droid_log_seen"]` counts the log's calls already
+        accounted for, so a failure is folded exactly once across the session's
+        hooks. Judge-free and envelope-free, with the backstop nulled: the fold
+        only accumulates the failure signals, and the call that follows (or the
+        turn's close) decides on them -- a reconcile never spends a nudge or an
+        abort itself."""
+        path = self._droid_log(s)
+        if not path:
+            return
+        try:
+            calls = droid_trace.droid_session_calls(path)
+        except OSError:
+            return
+        seen = s.get("droid_log_seen")
+        if not isinstance(seen, int) or seen < 0:
+            # No turn opened one (a resumed session, or a turn whose UserPromptSubmit
+            # the plugin never saw): skip what came before rather than pulling an
+            # old turn's failures into this one.
+            seen = len(calls)
+        for name, args, text, ok in calls[seen:]:
+            if ok:
+                continue
+            g.fold(name, args, text, 1,
+                   envelope=None,
+                   thr=dict(thr, backstop_turns=None) if thr is not None else None,
+                   judge=None)
+        s["droid_log_seen"] = len(calls)
 
     # ---- PostToolUse ---------------------------------------------------------------------
     def _judge(self, thr, envelope):
@@ -351,6 +497,8 @@ class LiveController:
         # redirect and notice -- and a stuck turn's calls are mostly failures.
         event = self.p.get("hook_event_name") or "PostToolUse"
         s = self._session()
+        if s.get("feedback_turn"):
+            return {}                       # the feedback ask's own calls (`_feedback_turn`)
         key = self.host.turn_key(self.p)
         data = s.get("turn")
         if data and key and data.get("turn_key") and data["turn_key"] != key:
@@ -368,6 +516,10 @@ class LiveController:
         # agents ran under a turn cap, hence their envelope gate).
         thr = dict(thr, gate_over_envelope=False,
                    gate_min_turns=max(thr["gate_min_turns"], thr["min_turns"]))
+        # On Droid 1.12.x PostToolUse fires only for successes, so a failed call
+        # never reaches this fold: recover the failures the session log shows
+        # before judging this call, or the judge never wakes on a failure loop.
+        self._reconcile_droid_failures(s, g, thr)
         decision = g.fold(name, args, text, code, envelope=envelope, thr=thr,
                           judge=self._judge(thr, envelope),
                           nudge_budget=self.cfg.loopguard_nudges)

@@ -21,7 +21,8 @@ import os
 import re
 
 from ..names import repo_filename
-from ..trace import call_cwds
+from ..pricing import runner_effective_or_approx
+from ..trace import SHELL_TOOLS, call_cwds, tool_kind
 from ..trace.claude import CONVERSATION
 from .lifecycle import Forgetting, Lifecycle, edited_files, edited_pyfiles, write_json_atomic
 
@@ -66,7 +67,7 @@ def load_calls(fp):
                     break
         if is_codex or is_copilot:
             from ..trace import load_trajectory
-            return [(name.lower(), args, out)
+            return [(tool_kind(name), args, out)
                     for name, args, out, _ok in load_trajectory(fp)]
     except OSError:
         return []
@@ -107,13 +108,13 @@ def load_calls(fp):
                 else:
                     txt = cont if isinstance(cont, str) else json.dumps(cont)
                 res[tid] = txt
-    return [(uses[t][0].lower(), uses[t][1], res.get(t, "")) for t in order]
+    return [(tool_kind(uses[t][0]), uses[t][1], res.get(t, "")) for t in order]
 
 
 def bash_cmds(calls):
     out = []
     for tool, args, res in calls:
-        if tool in ("bash", "shell", "stop_bash"):
+        if tool in SHELL_TOOLS:
             out.append(((args.get("command") or args.get("cmd") or ""), res))
     return out
 
@@ -667,8 +668,9 @@ class Distiller(Forgetting):
         except Exception:
             self.last_propose = self.now
             return
-        if eff is not None:
-            self.opt_tokens += eff
+        # Charged as every paid side call is: the usage the runner recovered, else an estimate on
+        # the same basis (prompt at 1x, reply at 5x), so a CLI that reports none is not free.
+        self.opt_tokens += runner_effective_or_approx(self.runner, prompt, raw or "", eff)
         exts, facts = parse_payload(raw)
         for e in exts:
             self._admit_extractor(e)              # append-only
