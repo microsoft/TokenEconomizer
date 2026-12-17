@@ -792,6 +792,32 @@ calls or cost savings. The observer records only hashes, outcome categories, rou
 and counters, with bounded histories. It discards values and error text. A full queue
 drops new observations with a warning and lets the agent continue.
 
+**Inspect one agent.** The standalone package includes `scripts/te`. Use the same
+state directory and profile as the gateway. If it sets neither variable, omit
+both options. The command also accepts `OPENCLAW_STATE_DIR`, `OPENCLAW_PROFILE`
+and `TOKENECONOMIZER_HOME` from the environment.
+
+```sh
+scripts/te openclaw --agent reader --state-dir "$HOME/.openclaw" --json
+printf '%s\n' '["weather","calendar__list_events"]' |
+  scripts/te openclaw --agent reader --state-dir "$HOME/.openclaw" --catalog -
+```
+
+The report separates recoveries from hook decisions. In active mode it counts
+hints, corrections, blocked retries and deferral proposals returned by the
+adapter. A proposal does not prove that the host changed its listing. For usage
+it counts the input, output, cache read and cache write tokens that OpenClaw
+reports via `llm_output`, even when the agent has no tools. Each field shows
+how many reports contained it. On hosts without attempt IDs, identical token
+reports in the same run and session count once within the replay window. These
+are usage measurements. They cannot establish savings or billing.
+
+For a read-only preview, give `--catalog` a file or stdin (`-`) containing a
+JSON array of current eligible tool names. Supply only direct tools that the
+host can place automatically. The preview evaluates a fresh session, even on
+hosts without the placement hook. It neither changes permissions nor stores the
+supplied names. The hook always uses the host's own eligible list.
+
 **Optional corrections for read tools.** The separate `tools` list controls which tools
 can learn actionable rules. Only list tools you have verified are read-only and aliases
 you know have the same meaning. The adapter cannot determine side effects. For example,
@@ -844,7 +870,8 @@ setting defaults to off. This adapter makes no secondary model calls.
 The two grants allow OpenClaw to send prompt and completion events to this plugin.
 It ignores the prompt, messages and tool output text. The local Python process
 receives tool names and validated field labels when needed. The stored history
-contains only digests, ordinals, flags and counts. Use a separate state root per
+contains only digests, ordinals, flags and counts. The usage hook reads numeric
+usage fields and identifiers only. Use a separate state root per
 gateway. Agents are scoped by OpenClaw state directory, profile and agent ID.
 Active mode also applies the corrections above **only** if you supply `tools`.
 

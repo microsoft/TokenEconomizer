@@ -113,3 +113,53 @@ test("prompt threshold also needs distinct sessions and complete catalogs", asyn
   assert.equal(await decide(context(53), ["rare", "invalid name"]), undefined);
   configure({});
 });
+
+test("count active interventions and usage without prompts, tool data or double counting", async () => {
+  const agentId = "test-report";
+  const local = {};
+  plugin.register({
+    pluginConfig: { agents: [agentId], mode: "active",
+      tools: [{ name, aliases: { start: "start_date" } }] },
+    on: (hook, fn) => { local[hook] = fn; },
+  });
+  const a = n => context(n, agentId);
+  const input = { toolName: "dispatch_action", params: { id, args: { start: "secret-date" } } };
+  for (let i = 1; i <= 4; i++) {
+    await local.after_tool_call({ ...input, toolCallId: "bad", ...failure }, a(i));
+    await local.after_tool_call({
+      toolName: "dispatch_action", params: { id, args: { start_date: "secret-date" } },
+      toolCallId: "corrected",
+      result: { details: { tool: { name, id, source: "mcp" }, result: { content: [] } } },
+    }, a(i));
+    await local.agent_end({ success: true }, a(i));
+  }
+  await local.agent_end({ success: true }, a(5));
+  const expired = { ...a(6), toolAuthority: { list: () => catalog, assertActive() {} },
+    hookInvocation: { assertActive() { throw new Error("expired"); } } };
+  assert.equal(await local.before_prompt_build({}, expired), undefined);
+  const ctx = { ...a(6), toolAuthority: expired.toolAuthority };
+  assert.ok((await local.before_prompt_build({}, ctx)).prependContext);
+  assert.ok((await local.before_tool_search({ toolNames: catalog }, ctx)).defer.length);
+  const call = { ...input, toolCallId: "new" };
+  assert.equal((await local.before_tool_call(call, ctx)).params.args.start_date, "secret-date");
+  const direct = { toolName: "weather", params: { key: "secret-field" } };
+  for (let n = 0; n < 3; n++) {
+    await local.after_tool_call({ ...direct, toolCallId: "t" + n, error: "secret-failure" }, ctx);
+  }
+  assert.ok((await local.before_tool_call({ ...direct, toolCallId: "blocked" }, ctx)).block);
+  const event = { runId: ctx.runId, sessionId: ctx.sessionId, provider: "secret-host",
+    model: "secret-model", assistantTexts: ["secret-chat"], get lastAssistant() {
+      throw new Error("unexpected access");
+    }, usage: { input: 20, cacheRead: 3, cacheWrite: 5, output: 4, extra: "secret-usage" } };
+  await local.llm_output(event, context(6, "excluded"));
+  await local.llm_output(event, ctx);
+  await local.llm_output(event, ctx);
+  await local.llm_output({ runId: "tool-free", sessionId: "fresh", usage: { output: 3 } }, { agentId });
+  const file = readFileSync(join(root, "openclaw", "observations.json"), "utf8");
+  assert.doesNotMatch(file, /secret-|test-report|tool-free|private-/);
+  const rows = Object.values(JSON.parse(file)).filter(row => row.metrics?.usage);
+  assert.equal(rows.length, 1);
+  const m = rows[0].metrics;
+  assert.deepEqual([m.input, m.cacheRead, m.cacheWrite, m.output, m.usage], [20, 3, 5, 7, 2]);
+  assert.deepEqual([m.block, m.hint, m.correct, m.defer], [1, 1, 1, 1]);
+});

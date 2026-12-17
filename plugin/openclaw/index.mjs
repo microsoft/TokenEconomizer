@@ -170,6 +170,13 @@ export default {
       });
     }
 
+    function metric(kind, event, ctx, id, usage) {
+      const run = event.runId ?? ctx.runId;
+      if (!run || !id || !selected(ctx, config)) return;
+      return observe({ op: "metrics", scope: scopeOf(ctx), run: digest(run),
+        id: digest(id), kind, usage });
+    }
+
     const active = config.mode === "active";
     const guard = active && createLoopGuard();
     const usage = new Map();
@@ -210,8 +217,13 @@ export default {
           const { intervene } = await request({ op: "guard" });
           if (typeof intervene !== "boolean") return;
           // Another call can make progress while we check the global settings.
-          if (intervene) return guard.before(proposed, ctx) ?? edit;
+          const block = intervene && guard.before(proposed, ctx);
+          if (block) {
+            void metric("block", event, ctx, event.toolCallId ?? ctx.toolCallId);
+            return block;
+          }
         }
+        if (active && edit) void metric("correct", event, ctx, event.toolCallId ?? ctx.toolCallId);
         return edit;
       }, active ? undefined : options);
     }
@@ -248,6 +260,17 @@ export default {
     }
 
     if (active) {
+      api.on("llm_output", (event, ctx) => {
+        if (!selected(ctx, config)) return;
+        const usage = {};
+        for (const k of ["input", "output", "cacheRead", "cacheWrite"]) {
+          const n = event.usage?.[k];
+          if (Number.isSafeInteger(n) && n >= 0) usage[k] = n;
+        }
+        // Older hosts have no attempt id. Coalesce identical usage reports within a run.
+        return metric("usage", event, ctx, event.attemptId ?? [event.sessionId, usage], usage);
+      });
+
       api.on("before_prompt_build", async (event, ctx) => {
         const ids = identity(event, ctx);
         const authority = ctx.toolAuthority;
@@ -265,10 +288,16 @@ export default {
         }
         const { context } = await request({ op: "render", ...ids, catalog, candidates });
         if (typeof context !== "string") return;
-        try { authority.assertActive(); } catch { return; }
+        try {
+          ctx.hookInvocation?.assertActive();
+          authority.assertActive();
+        } catch { return; }
         if (prompted.size >= 256) prompted.delete(prompted.values().next().value);
         prompted.add(key);
-        if (context) return { prependContext: context };
+        if (context) {
+          void metric("hint", event, ctx, ids.session);
+          return { prependContext: context };
+        }
       }, { requiresToolAuthority: true });
 
       api.on("agent_end", async (event, ctx) => {
@@ -289,7 +318,12 @@ export default {
         const catalog = event.toolNames;
         if (!ids || !Array.isArray(catalog) || !catalog.length || catalog.length > 1024) return;
         const { defer } = await request({ op: "defer", ...ids, catalog });
-        if (Array.isArray(defer) && defer.length) return { defer: defer.filter(n => catalog.includes(n)) };
+        if (!Array.isArray(defer)) return;
+        const allowed = defer.filter(n => catalog.includes(n));
+        if (!allowed.length) return;
+        try { ctx.hookInvocation?.assertActive(); } catch { return; }
+        void metric("defer", event, ctx, ids.session);
+        return { defer: allowed };
       });
     }
 

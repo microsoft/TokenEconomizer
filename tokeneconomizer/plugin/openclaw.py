@@ -52,7 +52,12 @@ def _learn(patterns, failure, target, run, verified_mcp):
 
 
 def _observe(store, events):
-    if not isinstance(events, list) or len(events) > 64 or not all(
+    if not isinstance(events, list) or len(events) > 64:
+        return {}
+    metrics = [e for e in events if isinstance(e, dict) and e.get("op") == "metrics"]
+    if metrics:
+        events = [e for e in events if not isinstance(e, dict) or e.get("op") != "metrics"]
+    if not all(
             isinstance(e, dict) and _digests(e, ("scope", "tool", "run", "call", "shape"))
             and e.get("kind") in ("ok", "unknown", "invalid", "error", "incomplete")
             and e.get("route") in ("direct", "dispatch") for e in events):
@@ -110,6 +115,16 @@ def _observe(store, events):
             agent[field] += 1
             tool[field] += 1
         agent["learned"] = sum(t["learned"] for t in tools.values())
+    if metrics:
+        from .openclaw_accounting import record
+        for event in metrics:
+            if not _digests(event, ("scope", "run", "id")):
+                continue
+            scope = event["scope"]
+            row = state.get(scope, {})
+            if record(row, event):
+                _bucket(state, scope, MAX_SCOPES).update(row)
+                observed += 1
     if observed:
         store.write("observations.json", state)
     return {"observed": observed}

@@ -2,6 +2,7 @@
 
     te status                         what it has learned for this repository, and what it did
     te status --explain               explain the current settings and saved learning state
+    te openclaw --agent ID            one OpenClaw agent's observed tools, interventions and usage
     te microskills                    the facts it injects, and the ones still forming
     te microskills forget ID ...      stop injecting the facts with these ids (as listed by
                                       `te microskills`); they are not learned again
@@ -1104,6 +1105,16 @@ def build_parser():
     def add(name, *aliases):
         return sub.add_parser(name, aliases=list(aliases), parents=[common])
 
+    p = sub.add_parser("openclaw", allow_abbrev=False,
+                       help="show aggregate counters for one OpenClaw agent")
+    p.add_argument("--agent", action="append", required=True, help="exact OpenClaw agent ID")
+    p.add_argument("--state-dir", default=os.environ.get("OPENCLAW_STATE_DIR"),
+                   help="gateway's OPENCLAW_STATE_DIR value")
+    p.add_argument("--profile", default=os.environ.get("OPENCLAW_PROFILE"),
+                   help="gateway's OPENCLAW_PROFILE value")
+    p.add_argument("--catalog", metavar="FILE",
+                   help="preview proposals from a JSON array of eligible tool names (- for stdin)")
+    p.add_argument("--json", action="store_true")
     p = add("status")
     p.add_argument("--json", action="store_true")
     p.add_argument("--explain", action="store_true",
@@ -1217,6 +1228,9 @@ def main(argv=None):
         print(f"te: could not read the arguments: {e}")
         return 2
     args = build_parser().parse_args(argv)
+    if args.cmd == "openclaw":
+        from .openclaw_accounting import command
+        return command(args)
     if args.host is None:
         args.host = hosts.default_host(recent=_recent_host(args.cwd))
     try:
