@@ -77,6 +77,10 @@ carries on as if it were not installed. Its model calls (the fact proposer, and 
 redirect it writes) run through your own agent, on the same plan or login, and their cost is
 included in its reports. What it learns stays on your machine, in `~/.tokeneconomizer`.
 
+**Feedback.** Tell us how it went in [this short form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform), any time,
+with or without the plugin. The plugin also asks now and then, and sends nothing unless you
+choose Share ([Feedback](#feedback)).
+
 ## Results
 
 The paper ran five agent–model combinations on the same 277 SWE-Bench tasks from six repositories.
@@ -381,10 +385,44 @@ commands. They have the same names on every agent; only the way you type them di
 | `toolprune restore` | give them back; they will not be removed again |
 | `config` | every setting in effect |
 | `config set microskills=on` | turn a mechanism on (or `=off`) in this repository; add `--global` for every repository |
+| `feedback` | three quick questions for the authors; sent, with a counts-only summary of what the plugin did here, only if you choose Share ([Feedback](#feedback)) |
 
 Inside an agent, a command costs one model turn; from a terminal it is free. The other commands
 (`repos`, `doctor`, `config unset`, ...) and each agent's permission prompts are listed under
 [Commands](plugin/README.md#commands).
+
+### Feedback
+
+Now and then the plugin asks you three questions for its authors: whether to share a summary of
+what it did in this repository, whether it is genuinely useful, and anything you would like to
+tell them. **Nothing is sent unless you choose Share**; then the summary and your answers go to
+a Google Form the project keeps. The summary is counts only (sessions, prompts, tokens per
+session, the plugin's own overhead, facts injected and forgotten, tools left out and given back,
+turns redirected) with the agent, model, operating system and settings in effect, and the build
+files at the repository's top level by ecosystem (`stack=python,node`). It holds no repository
+name, path, command, fact text, tool name or session id, and the question shows it in full
+before you answer.
+
+It asks once you have had time to form a view: 10 sessions in all, in any repositories and
+agents, 3 of them with something you could have seen (facts injected, tools left out, a turn
+redirected), the first a week ago or more; and only in a repository with 3 sessions or more.
+After that, at most once a month, three times at most, never again once you have answered, never
+in a headless run, and not after a turn that ended on a question to you or with work still
+running in the background. How it asks depends on the agent:
+
+| Agent | How |
+|---|---|
+| Claude Code, Copilot CLI, Grok Build | At the end of a turn, the turn goes on so that the model asks with its own question tool (`AskUserQuestion`, `ask_user`, `ask_user_question`); the agent shows you the request to the model too. Choosing Share has the model run `te feedback --send`, which the agent asks you to approve. Not in Copilot's Autopilot, nor on Windows for the Copilot CLI and Grok Build |
+| Codex | The same, with the questions in a message you answer in your next prompt; Codex asks you to approve the command, which needs the network. Not on Windows |
+| Pi | At the end of a turn, in Pi's own dialogs; the model is not involved |
+| opencode 1.x, and where the above do not apply | A line at a session start points to the `feedback` command |
+| opencode 2.x, Cursor, Hermes Agent, Antigravity CLI, Factory Droid | It does not ask: nothing a hook shows reaches you there without the model |
+
+You can also fill in [the form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform) yourself, any time, with or without
+the plugin. `feedback` asks the same three questions whenever you like (in a terminal,
+`te feedback` asks them there). `te feedback --useful yes` without `--send` prints a link to the form with
+everything filled in, to read and submit yourself. `config set feedback=off --global` stops the
+asks; `status` also mentions the command, unless `feedback` is off.
 
 ## Settings
 
@@ -477,9 +515,9 @@ what it can leave out differs:
 | DeepSeek Harness | nothing yet | — |
 
 Tool pruning adds only its own entries and never touches deny rules you wrote; a settings file it
-creates is kept out of git (`.git/info/exclude`). On Claude Code, the session-start line that says
-what it left out shows only in the detailed transcript (**Ctrl+O**), so check with
-`/tokeneconomizer:toolprune`. `toolprune restore` removes the plugin's entries and nothing else,
+creates is kept out of git (`.git/info/exclude`). On Claude Code 2.1.306, the session-start line
+that says what it left out showed only in the detailed transcript (**Ctrl+O**); 2.1.337 shows it
+in the conversation. Either way, `/tokeneconomizer:toolprune` lists it. `toolprune restore` removes the plugin's entries and nothing else,
 and tools you give back are not removed again. If the plugin cannot edit a file safely (a
 `.codex/config.toml` your repository commits, a settings file that is not valid JSON, a symlink
 that leads out of the repository), the list stays a proposal and the session start says why;
@@ -514,9 +552,10 @@ headless run (`claude -p`, `codex exec`, `copilot -p`, `pi -p`, `opencode run`, 
 | Factory Droid | in the model's reply | Interrupt the agent | in the final reply | Ctrl+C |
 | DeepSeek Harness | in the model's reply | the stop button | on stderr | Ctrl+C |
 
-- **Claude Code** shows a plugin's own lines only in its detailed transcript (Ctrl+O), so the
-  plugin asks Claude to repeat this one in its reply; the model may word it differently or leave
-  it out.
+- **Claude Code** 2.1.306 showed a plugin's own lines only in its detailed transcript (Ctrl+O),
+  so the plugin asks Claude to repeat this one in its reply; the model may word it differently or
+  leave it out. (2.1.337 shows a session start's lines in the conversation; a tool call's, as
+  here, were not re-checked.)
 - **Codex**: Esc interrupts the turn, but a command it started keeps running until `/stop`.
   `codex exec` prints no hook messages.
 - **Pi**: Ctrl+C ends a headless run, but a command it started runs on until it finishes.
@@ -546,7 +585,7 @@ agent's own limits; afterwards, `te status` counts the redirects and "still stuc
 | [`docs`](docs/) | `PLUGIN.md` (design, verified agent behavior), `ARCHITECTURE.md` (how the package fits together) and `DROID.md` (the Factory Droid adapter) |
 | [`tests`](tests/) | Offline tests for the package and the plugin |
 
-The package is standard-library only. Run the tests with `python -m pytest tests` (add
+The package is standard-library only and needs Python 3.10 or later. Run the tests with `python -m pytest tests` (add
 `experiments/tests` for the benchmark side), and build a self-contained plugin bundle with
 `python3 scripts/build_plugin.py --out dist/marketplace`.
 

@@ -18,11 +18,14 @@ The package is found, in order:
                                          `source` (the clone a local marketplace was added
                                          from), or Codex's own checkout of a git marketplace,
                                          `<CODEX_HOME>/.tmp/marketplaces/<marketplace>`;
-  5. a Copilot or VS Code copy       -- for a copy under `<COPILOT_HOME>/installed-plugins/...`
+  5. a Copilot, VS Code or Grok copy -- for a copy under `<COPILOT_HOME>/installed-plugins/...`
                                          or VS Code's `agentPlugins/...`, the marketplace
                                          checkouts under the Copilot home and the sources its
                                          `config.json`, `marketplaces.json` or VS Code's
-                                         `installed.json` name;
+                                         `installed.json` name; for Grok Build's
+                                         `<GROK_HOME>/installed-plugins/<id>`, which drops the
+                                         `lib` symlink too (1.0.112), the source its
+                                         `installed-plugins/registry.json` records;
   6. Claude Code's marketplace       -- the source `~/.claude/plugins/known_marketplaces.json`
                                          records for this marketplace, which another agent's
                                          copy can share;
@@ -262,10 +265,40 @@ def _copilot_sources(copilot_home, market):
     return out
 
 
+def _grok_sources(grok_home, copy_id):
+    """The checkout a Grok Build copy was installed from: `registry.json` beside the copies
+    records, per copy id, the marketplace's `source_url_or_path` and the plugin directory's
+    `kind.source_path` (1.0.112). That copy's entry first, then any other holding the plugin."""
+    data = _json_load_relaxed(os.path.join(grok_home, "installed-plugins", "registry.json"))
+    repos = data.get("repos") if isinstance(data, dict) else None
+    if not isinstance(repos, dict):
+        return []
+    entries = [repos.get(copy_id)]
+    for key in sorted(repos):
+        entry = repos[key]
+        if key != copy_id and isinstance(entry, dict) and isinstance(entry.get("plugins"), dict) \
+                and "tokeneconomizer" in entry["plugins"]:
+            entries.append(entry)
+    out = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        market = entry.get("marketplace")
+        src = market.get("source_url_or_path") if isinstance(market, dict) else None
+        if isinstance(src, str) and "://" not in src:      # a git marketplace names its URL
+            out.append(src)
+        kind = entry.get("kind")
+        plugin_dir = kind.get("source_path") if isinstance(kind, dict) else None
+        if isinstance(plugin_dir, str) and plugin_dir:
+            out.append(os.path.dirname(os.path.normpath(plugin_dir)))
+    return out
+
+
 def _extra_sources(plugin_root):
-    """Package locations outside Claude/Codex's cache layout: Copilot `installed-plugins`,
-    VS Code's `agentPlugins` mirrors, cross-cache `~/.claude/plugins/known_marketplaces.json`
-    (`omp`/Copilot on Windows), and `<TOKENECONOMIZER_HOME>/src`."""
+    """Package locations outside Claude/Codex's cache layout: Copilot's and Grok Build's
+    `installed-plugins`, VS Code's `agentPlugins` mirrors, cross-cache
+    `~/.claude/plugins/known_marketplaces.json` (`omp`/Copilot on Windows), and
+    `<TOKENECONOMIZER_HOME>/src`."""
     out = []
     norm = os.path.normpath(plugin_root).rstrip(os.sep)
     parts = norm.split(os.sep)
@@ -278,6 +311,7 @@ def _extra_sources(plugin_root):
         if idx + 1 < len(parts):
             market = parts[idx + 1]
             out.extend(_copilot_sources(copilot_home, market))
+            out.extend(_grok_sources(copilot_home, market))
             if market == "_direct" and idx + 2 < len(parts):
                 out.extend(_copilot_sources(copilot_home, parts[idx + 2]))
 

@@ -15,7 +15,8 @@
  *                                             an omitted one would be recorded as removed
  *   tool_result         -> PostToolUse        the guard; a redirect is delivered as a steering
  *                                             message, a still-stuck notice as a UI notice
- *   agent_end           -> Stop               closes the turn
+ *   agent_end           -> Stop               closes the turn; may carry the feedback questions,
+ *                                             asked in Pi's own dialogs (`askFeedback`)
  *   session_shutdown    -> SessionEnd         hands the session to a detached fold
  *
  * Like the hooks on the other agents it fails open: a dispatcher that is missing, slow or
@@ -109,10 +110,49 @@ async function hook(payload: Record<string, unknown>, mode: string): Promise<any
 
 /** A notice in the UI; on stderr in print and JSON modes, which have no UI and keep stdout for
  * the reply and the event stream -- so a headless stop, too, says why it happened. */
-function notify(ctx: ExtensionContext, text: unknown) {
+function notify(ctx: ExtensionContext, text: unknown, level: "info" | "warning" = "info") {
   if (typeof text !== "string" || !text) return;
-  if (ctx.hasUI) ctx.ui.notify(text, "info");
+  if (ctx.hasUI) ctx.ui.notify(text, level);
   else console.error(text);
+}
+
+const ASK_TIMEOUT_MS = 120_000;
+
+/** The feedback questions the Stop answer carries (`feedback.dialog`), asked in Pi's own
+ * dialogs; on Share, `te feedback --send` with the answers (the comment on stdin), on "Don't
+ * ask again", `te config set feedback=off --global`. Escape or a timeout sends nothing. */
+async function askFeedback(q: any, ctx: ExtensionContext) {
+  const run_te = (argv: string[], input = "") =>
+    run("te", ["--host", "pi", "--cwd", ctx.cwd, ...argv], input, ctx.mode);
+  try {
+    const [share, , never] = q.share_choices;
+    const choice = await ctx.ui.select(q.share, q.share_choices, { timeout: ASK_TIMEOUT_MS });
+    if (choice === never) {
+      const out = await run_te(["config", "set", "feedback=off", "--global"]);
+      if (out.includes('"feedback": "off"')) {
+        notify(ctx, "TokenEconomizer will not ask for feedback again (feedback=off, in every repository).");
+      } else {
+        notify(ctx, out.trim() || "te: no output (is Python 3.10+ on PATH?)", "warning");
+      }
+      return;
+    }
+    if (choice !== share) return;
+    const useful = await ctx.ui.select(q.useful, Object.keys(q.useful_choices), { timeout: ASK_TIMEOUT_MS });
+    const comment = useful === undefined
+      ? undefined
+      : await ctx.ui.input(q.comment, undefined, { timeout: ASK_TIMEOUT_MS });
+    if (comment === undefined) {
+      notify(ctx, "TokenEconomizer feedback: nothing sent.");
+      return;
+    }
+    const argv = ["feedback", "--send", "--no-open", "--useful", q.useful_choices[useful]];
+    const out = (await run_te(comment.trim() ? [...argv, "--comment-stdin"] : argv, comment)).trim();
+    // The last paragraph: "Sent ..." or "Not sent (why) ..." with the form's link.
+    const last = out.split("\n\n").pop() || "te: no output (is Python 3.10+ on PATH?)";
+    notify(ctx, last, last.startsWith("Sent ") ? "info" : "warning");
+  } catch {
+    // A dialog this Pi lacks, or one that failed: no feedback, and the turn ends as it would.
+  }
 }
 
 const SOURCE: Record<string, string> = {
@@ -162,6 +202,7 @@ export const TE_COMMANDS: Record<string, { actions: string[]; flags: string[] }>
   },
   config: { actions: ["show", "set", "unset"], flags: ["--global"] },
   doctor: { actions: [], flags: [] },
+  feedback: { actions: [], flags: ["--useful", "--comment-stdin", "--send", "--no-open", "--json"] },
   repos: { actions: ["list", "migrate", "merge"], flags: ["--json", "--quiet"] },
   history: { actions: ["status", "import"], flags: ["--dry-run", "--status"] },
   repomap: { actions: ["show", "refresh"], flags: [] },
@@ -254,8 +295,27 @@ export default function tokeneconomizer(pi: ExtensionAPI) {
     notify(ctx, out?.systemMessage);
   });
 
-  pi.on("agent_end", async (_event, ctx) => {
-    await hook({ ...base(ctx), hook_event_name: "Stop", prompt_id: turn, stop_hook_active: false }, ctx.mode);
+  pi.on("agent_end", async (event, ctx) => {
+    // Questions only in the terminal UI (RPC's client may never answer one), and not after a
+    // turn that was aborted or failed.
+    const last = [...((event as any)?.messages ?? [])].reverse().find((m: any) => m?.role === "assistant");
+    const dialog = ctx.mode === "tui" && ctx.hasUI && !["aborted", "error"].includes(last?.stopReason);
+    const reply = (Array.isArray(last?.content) ? last.content : [])
+      .filter((c: any) => c?.type === "text")
+      .map((c: any) => c.text)
+      .join("\n");
+    const out = await hook(
+      {
+        ...base(ctx),
+        hook_event_name: "Stop",
+        prompt_id: turn,
+        stop_hook_active: false,
+        feedback_dialog: dialog,
+        last_assistant_message: reply,
+      },
+      ctx.mode,
+    );
+    if (dialog && out?.feedback) await askFeedback(out.feedback, ctx);
   });
 
   pi.on("session_shutdown", async (event, ctx) => {
@@ -263,7 +323,7 @@ export default function tokeneconomizer(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("te", {
-    description: "TokenEconomizer: status | microskills | config | repos (what it learned here, what it did)",
+    description: "TokenEconomizer: status | microskills | config | repos | feedback (what it learned here, what it did)",
     getArgumentCompletions: completeTe,
     handler: async (args, ctx) => {
       // `te` splits the line itself (shlex), so a quoted fact id with spaces stays one argument.
