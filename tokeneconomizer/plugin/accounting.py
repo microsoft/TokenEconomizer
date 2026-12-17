@@ -15,9 +15,28 @@ FALLBACK_WEIGHTS = dict(input=1.0, cache_read=0.10, cache_write=1.25, output=6.0
 
 
 def effective(usage):
-    """(effective_tokens, priced_by) for a usage breakdown; (None, "no_usage") without one."""
+    """(effective_tokens, priced_by) for a usage breakdown; (None, "no_usage") without one.
+
+    A breakdown that carries `by_model` ({model: breakdown}, as a session reader returns for a
+    session that used more than one model) is priced part by part, each by its own model: price
+    ratios differ by model, so the model the session used most cannot price the others. A part
+    with no model of its own is priced by the session's `model`. `priced_by` is "fallback" when
+    any part was."""
     if not usage or usage.get("input_tokens") is None:
         return None, "no_usage"
+    parts = usage.get("by_model")
+    if isinstance(parts, dict) and parts:
+        total, priced_by = 0, "model"
+        for model, part in parts.items():
+            eff, how = _effective_one(dict(part, model=model or usage.get("model")))
+            total += eff
+            if how == "fallback":
+                priced_by = how
+        return total, priced_by
+    return _effective_one(usage)
+
+
+def _effective_one(usage):
     rec = {k: usage.get(k) for k in ("input_tokens", "cache_read_input_tokens",
                                      "cache_creation_input_tokens", "output_tokens", "model")}
     # The 1-hour share of the cache writes, from a session reader's flat field or from an
