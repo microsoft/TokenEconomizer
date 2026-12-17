@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { createLoopGuard } from "./loopguard.mjs";
 
 const bootstrap = fileURLToPath(new URL("../scripts/te_bootstrap.py", import.meta.url));
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -8,12 +9,17 @@ const disabled = () => [process.env.TE_DISABLE, process.env.TE_SIDECALL]
   .some(v => /^(1|true|yes|on)$/i.test(v?.trim() ?? ""));
 const record = x => x !== null && typeof x === "object" && !Array.isArray(x);
 
+const scopeOf = ctx => digest([process.env.OPENCLAW_STATE_DIR, process.env.OPENCLAW_PROFILE, ctx.agentId]);
+const selected = (ctx, config) => !disabled() && ctx.agentId && config.agents?.includes(ctx.agentId);
+const blocked = event => event.result?.details?.status === "blocked" ||
+  event.result?.details?.result?.details?.status === "blocked";
+
 // Count one model-facing attempt, even if dispatch_action also emitted a
 // synthetic tool_call:<outer>:<name>:<n> event for its inner execution.
 function observation(event, ctx, config) {
   const run = event.runId ?? ctx.runId;
   const call = event.toolCallId ?? ctx.toolCallId;
-  if (disabled() || !ctx.agentId || !config.agents?.includes(ctx.agentId) ||
+  if (!selected(ctx, config) || blocked(event) ||
       !run || !call || !event.toolName || /^tool_call:.+:[^:]+:\d+$/.test(call)) return;
   const dispatch = event.toolName === "dispatch_action";
   const args = dispatch ? event.params?.args : event.params;
@@ -34,10 +40,11 @@ function observation(event, ctx, config) {
   const short = resolved.startsWith("mcp:") ? resolved.slice(4) : resolved;
   const name = /^[^:]+__[^:]+$/.test(short) ? "mcp:" + short.split("__")[0] + ":" + short : resolved;
   return {
-    scope: digest([process.env.OPENCLAW_STATE_DIR, process.env.OPENCLAW_PROFILE, ctx.agentId]),
+    scope: scopeOf(ctx),
     run: digest(run), call: digest(call), tool: digest(name),
     shape: digest([kind === "unknown" ? id : name, record(args) ? Object.keys(args).sort() : []]),
     kind, route: dispatch ? "dispatch" : "direct",
+    verifiedMcp: dispatch && details?.tool?.source === "mcp" && details.tool.id === name,
   };
 }
 
@@ -50,7 +57,7 @@ function hook(payload) {
     : ["/bin/sh", [fileURLToPath(new URL("../scripts/te-hook", import.meta.url))]];
   return new Promise(resolve => {
     const child = execFile(command, [...args, "--host", "openclaw"],
-      { timeout: 2500, maxBuffer: 8192, windowsHide: true, killSignal: "SIGKILL" },
+      { timeout: 2500, maxBuffer: 160 * 1024, windowsHide: true, killSignal: "SIGKILL" },
       (err, stdout) => {
         if (err) return resolve({});
         try { resolve(JSON.parse(stdout) ?? {}); } catch { resolve({}); }
@@ -63,18 +70,22 @@ function hook(payload) {
 // The error text sent to the model can be truncated. Use the dispatcher's
 // complete validation diagnostic. A different successful query in the same
 // run is never authority to infer a mapping from its values.
-function rejectsAliases(details, pairs) {
+function inputSchema(details) {
   const marker = ". Input schema: ";
   const message = details?.error;
-  if (typeof message !== "string" || !message.includes(marker)) return false;
+  if (typeof message !== "string" || !message.includes(marker)) return;
   try {
     const schema = JSON.parse(message.slice(message.indexOf(marker) + marker.length));
-    return record(schema.properties) && Array.isArray(schema.required) &&
-      pairs.every(([from, to]) => !Object.hasOwn(schema.properties, from) &&
-        Object.hasOwn(schema.properties, to) && schema.required.includes(to));
+    if (record(schema.properties) && Array.isArray(schema.required)) return schema;
   } catch {
-    return false;
+    // A partial diagnostic cannot establish a field name.
   }
+}
+
+function rejectsAliases(details, pairs) {
+  const schema = inputSchema(details);
+  return schema && pairs.every(([from, to]) => !Object.hasOwn(schema.properties, from) &&
+    Object.hasOwn(schema.properties, to) && schema.required.includes(to));
 }
 
 // Only exact configured names and their full MCP ids are valid retry targets.
@@ -159,29 +170,127 @@ export default {
       });
     }
 
-    if (config.mode === "correct") {
+    const active = config.mode === "active";
+    const guard = active && createLoopGuard();
+    const usage = new Map();
+    const schemas = new Map();
+    const prompted = new Set();
+
+    async function correct(event, ctx) {
+      const call = match(event, ctx, config);
+      if (!call) return;
+      const { scope, run, hybrid, mcpId, fields, mapped, pairs, args } = call;
+      if ((!hybrid && !pairs.length) || writes.has(scope)) return;
+      if (retirements.has(scope)) {
+        await save(scope, run, digest(fields), "forget");
+        return;
+      }
+      const idKey = digest("mcp-id");
+      const fieldKey = digest(fields);
+      const { learned } = await request({ op: "lookup", scope, run, shapes: [idKey, fieldKey] });
+      if (!Array.isArray(learned)) return;
+      const params = { ...event.params };
+      if (hybrid) {
+        if (!learned.includes(idKey)) return;
+        params.id = mcpId;
+      }
+      if (pairs.length && learned.includes(fieldKey)) {
+        params.args = Object.fromEntries(fields.map((k, i) => [mapped[i], args[k]]));
+      }
+      if (writes.has(scope) || retirements.has(scope)) return;
+      if (params.id !== event.params.id || params.args !== event.params.args) return { params };
+    }
+
+    if (active || config.mode === "correct") {
       api.on("before_tool_call", async (event, ctx) => {
-        const call = match(event, ctx, config);
-        if (!call) return;
-        const { scope, run, hybrid, mcpId, fields, mapped, pairs, args } = call;
-        if ((!hybrid && !pairs.length) || writes.has(scope)) return;
-        if (retirements.has(scope)) {
-          await save(scope, run, digest(fields), "forget");
-          return;
+        if (!selected(ctx, config)) return;
+        const edit = config.tools?.length ? await correct(event, ctx) : undefined;
+        const proposed = edit ? { ...event, ...edit } : event;
+        if (guard && guard.before(proposed, ctx)) {
+          const { intervene } = await request({ op: "guard" });
+          if (typeof intervene !== "boolean") return;
+          // Another call can make progress while we check the global settings.
+          if (intervene) return guard.before(proposed, ctx) ?? edit;
         }
-        const learned = async shape =>
-          (await request({ op: "lookup", scope, shape, run })).apply === true;
-        const params = { ...event.params };
-        if (hybrid) {
-          if (!await learned(digest("mcp-id"))) return;
-          params.id = mcpId;
+        return edit;
+      }, active ? undefined : options);
+    }
+
+    function identity(event, ctx) {
+      const run = ctx.runId ?? event.runId;
+      if (selected(ctx, config) && ctx.sessionId && run) {
+        return { scope: scopeOf(ctx), session: digest(ctx.sessionId), run: digest(run) };
+      }
+    }
+
+    function remember(event, item) {
+      const key = item.scope + item.run;
+      if (!usage.has(key) && usage.size >= 128) usage.delete(usage.keys().next().value);
+      const used = usage.get(key) ?? new Set();
+      const dispatch = event.toolName === "dispatch_action";
+      const id = dispatch ? event.result?.details?.tool?.name ?? event.params?.id : event.toolName;
+      if (typeof id !== "string") return;
+      const name = id.split(":").at(-1);
+      if (used.size <= 1024) used.add(digest(name));
+      usage.set(key, used);
+
+      // Only a complete host validation schema can supply field labels. Never
+      // save user-provided keys or values as text for a future prompt.
+      if (!dispatch || item.kind !== "invalid") return;
+      const schema = inputSchema(event.result?.details);
+      const fields = schema?.required;
+      if (!fields?.length || fields.length > 16 ||
+          !fields.every(f => typeof f === "string" && /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(f) &&
+            Object.hasOwn(schema.properties, f))) return;
+      const index = item.scope + digest(name);
+      if (!schemas.has(index) && schemas.size >= 256) schemas.delete(schemas.keys().next().value);
+      schemas.set(index, fields);
+    }
+
+    if (active) {
+      api.on("before_prompt_build", async (event, ctx) => {
+        const ids = identity(event, ctx);
+        const authority = ctx.toolAuthority;
+        if (!ids || event.continuity?.state === "resumed" ||
+            typeof authority?.list !== "function" || typeof authority.assertActive !== "function") return;
+        const key = ids.scope + ids.session;
+        if (prompted.has(key)) return;
+        let catalog;
+        try { catalog = authority.list(); } catch { return; }
+        if (!Array.isArray(catalog) || catalog.length > 1024) return;
+        const candidates = [];
+        for (const name of catalog) {
+          const fields = schemas.get(ids.scope + digest(name));
+          if (fields) candidates.push({ name, fields });
         }
-        if (pairs.length && await learned(digest(fields))) {
-          params.args = Object.fromEntries(fields.map((k, i) => [mapped[i], args[k]]));
-        }
-        if (writes.has(scope) || retirements.has(scope)) return;
-        if (params.id !== event.params.id || params.args !== event.params.args) return { params };
-      }, options);
+        const { context } = await request({ op: "render", ...ids, catalog, candidates });
+        if (typeof context !== "string") return;
+        try { authority.assertActive(); } catch { return; }
+        if (prompted.size >= 256) prompted.delete(prompted.values().next().value);
+        prompted.add(key);
+        if (context) return { prependContext: context };
+      }, { requiresToolAuthority: true });
+
+      api.on("agent_end", async (event, ctx) => {
+        const ids = identity(event, ctx);
+        if (!ids) return;
+        const key = ids.scope + ids.run;
+        const used = [...(usage.get(key) ?? [])];
+        usage.delete(key);
+        if (event.success !== true || !ctx.toolNames?.length || ctx.toolNames.length > 1024) return;
+        await draining;
+        await request({ op: "finish", ...ids, catalog: ctx.toolNames, used });
+      });
+
+      // Only a host that can defer the schema without revoking the tool
+      // invokes this hook. Never substitute toolsAllow or edit global settings.
+      api.on("before_tool_search", async (event, ctx) => {
+        const ids = identity(event, ctx);
+        const catalog = event.toolNames;
+        if (!ids || !Array.isArray(catalog) || !catalog.length || catalog.length > 1024) return;
+        const { defer } = await request({ op: "defer", ...ids, catalog });
+        if (Array.isArray(defer) && defer.length) return { defer: defer.filter(n => catalog.includes(n)) };
+      });
     }
 
     function learnCorrection(event, ctx) {
@@ -220,6 +329,11 @@ export default {
 
     api.on("after_tool_call", (event, ctx) => {
       const item = observation(event, ctx, config);
+      if (blocked(event)) return;
+      if (active && item) {
+        guard.after(event, ctx, item);
+        remember(event, item);
+      }
       const stats = item && observe(item);
       const correction = config.tools?.length && learnCorrection(event, ctx);
       if (stats || correction) return Promise.all([stats, correction]).then(() => undefined);

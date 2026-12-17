@@ -69,7 +69,8 @@ def build_openclaw(out):
     os.makedirs(os.path.join(target, "scripts"))
     shutil.copyfile(os.path.join(plugin, "openclaw", "openclaw.plugin.json"),
                     os.path.join(target, "openclaw.plugin.json"))
-    for rel in ("openclaw/index.mjs", "scripts/te_bootstrap.py", "scripts/te-hook"):
+    for rel in ("openclaw/index.mjs", "openclaw/loopguard.mjs",
+                "scripts/te_bootstrap.py", "scripts/te-hook"):
         shutil.copyfile(os.path.join(plugin, rel), os.path.join(target, rel))
     shutil.copytree(os.path.join(REPO, "tokeneconomizer"),
                     os.path.join(target, "lib", "tokeneconomizer"), ignore=IGNORE)

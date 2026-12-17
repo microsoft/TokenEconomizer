@@ -18,10 +18,12 @@ def test_openclaw_hooks(tmp_path):
     entry = package / "openclaw" / "index.mjs"
     assert (package / "openclaw.plugin.json").exists()
     env = dict(os.environ, TE_OPENCLAW_TEST_ENTRY=str(entry), TE_PYTHON=sys.executable)
-    for name in ("TE_SIDECALL", "TE_DISABLE", "TE_CORE_PATH"):
-        env.pop(name, None)
-    subprocess.run(["node", "--test", "tests/openclaw.test.mjs"], cwd=ROOT, env=env,
-                   timeout=60, check=True)
+    for name in list(env):
+        if name.startswith("TE_") and name not in ("TE_OPENCLAW_TEST_ENTRY", "TE_PYTHON"):
+            env.pop(name)
+    subprocess.run(["node", "--test", "--test-concurrency=1", "tests/openclaw.test.mjs",
+                    "tests/openclaw-loopguard.test.mjs", "tests/openclaw-active.test.mjs"], cwd=ROOT, env=env,
+                   timeout=180, check=True)
 
 
 def test_build_preserves_unrelated_directory(tmp_path):

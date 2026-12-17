@@ -28,7 +28,7 @@ def _bucket(rows, key, limit):
     return row
 
 
-def _learn(patterns, failure, target, run):
+def _learn(patterns, failure, target, run, verified_mcp):
     # A different invocation shape after a rejection is only a correlation.
     # This evidence is never consulted by the opt-in correction path below.
     kind, source = failure
@@ -41,15 +41,14 @@ def _learn(patterns, failure, target, run):
             patterns.pop(0)
         pattern = {"failure": failure, "target": target, "runs": [], "ready": False}
         patterns.append(pattern)
+    if verified_mcp:
+        pattern["verified_mcp"] = True
     runs = pattern["runs"]
     if pattern["ready"] or run in runs:
         return
     runs.append(run)
-    # Replay only the small set of distinct confirmations up to the firing gate.
-    fact = Lifecycle(source, high=False, drift=False)
-    for i in range(len(runs)):
-        fact.update(i, "confirm", fired=True, exercised=True, files=[])
-    pattern["ready"] = fact.injectable()
+    from .openclaw_facts import evidence
+    pattern["ready"] = evidence(source, runs).injectable()
 
 
 def _observe(store, events):
@@ -83,6 +82,12 @@ def _observe(store, events):
         else:
             past = {"key": key, "kinds": []}
         kind = e["kind"]
+        # Retire hints when the working shape is rejected, or the previously
+        # rejected shape starts working. A transport failure proves neither.
+        if kind in ("unknown", "invalid"):
+            patterns[:] = [p for p in patterns if p["target"] != e["shape"]]
+        elif kind == "ok":
+            patterns[:] = [p for p in patterns if p["failure"][1] != e["shape"]]
         increments = ["calls", e["route"], kind]
         if kind not in ("ok", "incomplete"):
             if kind in past["kinds"]:
@@ -96,8 +101,8 @@ def _observe(store, events):
         elif kind == "ok" and "failures" in past:
             increments.append("recoveries")
             for rejected, shape in past.pop("failures").items():
-                _learn(patterns, [rejected, shape], e["shape"], run)
-            tool["learned"] = sum(p["ready"] for p in patterns)
+                _learn(patterns, [rejected, shape], e["shape"], run, e.get("verifiedMcp") is True)
+        tool["learned"] = sum(p["ready"] for p in patterns)
         if past["kinds"]:
             recent.append(past)
             del recent[:-MAX_RECENT]
@@ -111,23 +116,59 @@ def _observe(store, events):
 
 
 def dispatch(event, env):
-    """The native hook supplies digests and outcome categories, never tool payloads."""
+    """Keep content out of the store. Only the optional catalog hooks need labels."""
     op = event.get("op")
-    if op != "observe" and not _digests(event, ("scope", "shape", "run")):
-        return {}
     root = state_root(env)
-    if not load_config(root, env=env).enabled:
+    cfg = load_config(root, env=env)
+    if not cfg.enabled:
         return {"disabled": True}
+    if op == "guard":
+        return {"intervene": not cfg.shadow and cfg.loopguard != "off"}
+    if cfg.shadow and op == "lookup":
+        return {"learned": []}
     store = Store(os.path.join(root, "openclaw"))
-    with store.locked("observations" if op == "observe" else "state", timeout=0.25) as locked:
+    shared = op in ("observe", "render", "finish", "defer")
+    with store.locked("observations" if shared else "state", timeout=0.25) as locked:
         if not locked:
             return {}
         if op == "observe":
             return _observe(store, event.get("events"))
-        scope, shape, run = event["scope"], event["shape"], event["run"]
+        if shared:
+            if not _digests(event, ("scope", "session", "run")):
+                return {}
+            state = store.read("observations.json", {})
+            agent = state.get(event["scope"], {})
+            if op == "render":
+                from .openclaw_facts import render
+                if cfg.shadow or "envfacts" not in cfg.microskills:
+                    return {"context": ""}
+                return {"context": render(agent, event, cfg)}
+            from .openclaw_catalog import deferred, finish
+            if op == "finish":
+                if cfg.toolprune == "off":
+                    return {"recorded": False}
+                recorded = finish(_bucket(state, event["scope"], MAX_SCOPES), event)
+                if recorded:
+                    store.write("observations.json", state)
+                return {"recorded": recorded}
+            if cfg.shadow or cfg.toolprune != "auto":
+                return {"defer": []}
+            return {"defer": deferred(agent, event, cfg)}
+        if not _digests(event, ("scope", "run")):
+            return {}
+        scope, run = event["scope"], event["run"]
         name = "corrections.json"
         state = store.read(name, {})
         rules = state.get(scope, {})
+        if op == "lookup":
+            shapes = event.get("shapes")
+            if not isinstance(shapes, list) or len(shapes) > 2:
+                return {}
+            return {"learned": [key for key in shapes if isinstance(key, str) and key in rules
+                                and Lifecycle.from_dict(rules[key]["fact"]).injectable()]}
+        if not _digests(event, ("shape",)):
+            return {}
+        shape = event["shape"]
         if op == "forget":
             # A schema rejection on the corrected shape invalidates all paths to it.
             if state.pop(scope, None) is not None:
@@ -136,8 +177,6 @@ def dispatch(event, env):
         entry = rules.get(shape, {})
         fact = (Lifecycle.from_dict(entry["fact"]) if entry
                 else Lifecycle(shape, high=True, drift=False))
-        if op == "lookup":
-            return {"apply": fact.injectable()}
         if op != "confirm" or fact.injectable() or run in entry.get("runs", []):
             return {"ready": fact.injectable()}
         # An exercise is an observed repair of this exact shape. Distinct gateway

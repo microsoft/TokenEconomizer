@@ -742,9 +742,9 @@ model's context has now been observed.
 
 The experimental adapter observes **all tools** that OpenClaw reports through
 `after_tool_call` for the agents you select. This covers direct tools and tools invoked
-through Tool Search, including tools added later. It does not need a catalog, transcript
+through Tool Search, including tools added later. Observation requires no catalog, transcript
 access, prompt changes or model calls. Calls rejected before OpenClaw emits a hook are
-invisible. The adapter does not hide tools or interrupt a running task.
+invisible. Active interventions are opt-in.
 
 **Install.** From the repository root, build a self-contained directory with Python 3.10+
 and link it into OpenClaw. Review the local plugin when prompted. Keep the linked directory
@@ -820,6 +820,64 @@ runs the hook can adjust those names while preserving values. Colliding fields a
 unavailable hooks leave calls unchanged. A rejected canonical call retires the rule.
 Switch back to `"observe"` to stop applying corrections, or disable the plugin to stop
 observing too.
+
+### Active mode
+
+To enable the three mechanisms together, use the following plugin entry and set
+`TE_MICROSKILLS=envfacts` in the gateway environment. The shared micro-skills
+setting defaults to off. This adapter makes no secondary model calls.
+
+```json
+{
+  "tokeneconomizer": {
+    "enabled": true,
+    "hooks": {
+      "allowPromptModification": true,
+      "allowConversationAccess": true,
+      "allowModelRequest": false
+    },
+    "config": { "mode": "active", "agents": ["reader"] }
+  }
+}
+```
+
+The two grants allow OpenClaw to send prompt and completion events to this plugin.
+It ignores the prompt, messages and tool output text. The local Python process
+receives tool names and validated field labels when needed. The stored history
+contains only digests, ordinals, flags and counts. Use a separate state root per
+gateway. Agents are scoped by OpenClaw state directory, profile and agent ID.
+Active mode also applies the corrections above **only** if you supply `tools`.
+
+- **Micro-skills.** After four distinct runs with the same rejection and recovery,
+  a new session can receive a short hint for a tool in its authorized catalog.
+  Field names must match both a complete validation schema and a successful
+  shape. Schema labels stay in memory. After a process restart the hint can
+  still identify a confirmed MCP spelling or suggest checking the schema.
+  Conflicting recoveries suppress a hint. The shared fact and token limits apply.
+- **Loop guard.** Three failed attempts with identical tool and arguments cause
+  a fourth matching attempt in that run to return guidance without executing.
+  Different arguments are eligible immediately. A success clears the run's
+  failures. Blocked attempts do not count as new failures. The guard keeps
+  argument fingerprints in memory only. Set `TE_LOOPGUARD=off` to disable it.
+- **Tool pruning.** Successful turns with a reported catalog contribute one
+  exposure per offered tool. A tool used even once, including a failed call,
+  stays visible while its history is retained. The default threshold is ten
+  completed turns across at least two sessions or five distinct sessions.
+  The current session is excluded. `toolprune_protect` accepts name patterns.
+  A supporting embedded host can move eligible automatic schemas to Tool Search
+  at the next fresh listing. Tools remain searchable, describable and callable.
+  Explicit placement and existing pinned listings are preserved. No deny list
+  or host settings are written. Only `toolprune=auto` returns placement hints.
+
+OpenClaw 2026.12.8 lacks `before_tool_search`. It can log an unknown-hook warning
+and skip deferral. Hints and the guard work independently. For placement, use
+an OpenClaw build that includes the hook, with structured Tool Search and automatic
+placement. Check the first request of a fresh session and then search for and
+invoke a deferred tool. A successful registration alone cannot establish savings.
+
+Set `TE_SHADOW=1` to keep collecting evidence without applying any intervention.
+Return to `observe` and revoke the two grants for the minimal observation path.
+Start a new session to get a new listing after changing placement settings.
 
 ## What to expect
 

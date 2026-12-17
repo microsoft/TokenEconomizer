@@ -78,8 +78,9 @@ redirect it writes) run through your own agent, on the same plan or login, and t
 included in its reports. What it learns stays on your machine, in `~/.tokeneconomizer`.
 
 An experimental [OpenClaw adapter](plugin/README.md#openclaw) observes direct and dispatched
-tool calls for selected agents. It tracks repeated failures and successful retries. Corrections
-for explicitly configured read-only tools are optional.
+tool calls for selected agents. Its optional active mode can add learned tool hints,
+interrupt identical failed attempts and defer unused schemas on hosts with the Tool Search
+placement hook. Corrections require a separate list of approved read-only tools.
 
 **Feedback.** Tell us how it went in [this short form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform), any time,
 with or without the plugin. The plugin also asks now and then, and sends nothing unless you

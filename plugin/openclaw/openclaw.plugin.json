@@ -1,7 +1,7 @@
 {
   "id": "tokeneconomizer",
   "name": "TokenEconomizer",
-  "description": "Observe tool usage and repeated failures for selected agents. Optionally correct approved read tools.",
+  "description": "Observe tool usage for selected agents. Optionally add learned guidance, defer unused tools and interrupt repeated failed calls.",
   "activation": {
     "onStartup": true
   },
@@ -13,7 +13,8 @@
         "type": "string",
         "enum": [
           "observe",
-          "correct"
+          "correct",
+          "active"
         ],
         "default": "observe"
       },

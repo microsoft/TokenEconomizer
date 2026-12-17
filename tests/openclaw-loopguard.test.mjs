@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const entry = process.env.TE_OPENCLAW_TEST_ENTRY;
+const { createLoopGuard } = await import(entry
+  ? new URL("./loopguard.mjs", pathToFileURL(entry)) : "../plugin/openclaw/loopguard.mjs");
+
+const ctx = { agentId: "private-agent", runId: "private-run" };
+const direct = { toolName: "private-read", params: { list: [1, 2], query: "private-query" } };
+const dispatch = {
+  toolName: "dispatch_action",
+  params: { id: "private-id", args: { filters: [{ from: 1, to: 2 }], active: true } },
+};
+
+function finish(guard, event, call, kind = "error", context = ctx) {
+  guard.after({ ...event, toolCallId: call }, context, {
+    call: createHash("sha256").update(call).digest("hex"), kind,
+  });
+}
+
+test("three distinct failures block only the identical direct call until progress", () => {
+  const guard = createLoopGuard();
+  for (const id of ["one", "two", "three"]) {
+    assert.equal(guard.before(direct, ctx), undefined);
+    finish(guard, direct, id);
+  }
+  const decision = guard.before(direct, ctx);
+  assert.equal(decision.block, true);
+  assert.match(decision.blockReason, /three times/);
+  assert.doesNotMatch(JSON.stringify(decision), /private-/);
+  assert.equal(guard.before({ ...direct, toolName: "other" }, ctx), undefined);
+  assert.equal(guard.before({ ...direct, params: { ...direct.params, list: [2, 1] } }, ctx), undefined);
+  assert.equal(guard.before({ ...direct, params: { ...direct.params, query: "new" } }, ctx), undefined);
+  assert.equal(guard.before(direct, { ...ctx, runId: "next" }), undefined);
+  assert.equal(guard.before(direct, { ...ctx, agentId: "other" }), undefined);
+  assert.equal(guard.before(direct, {}), undefined);
+  assert.equal(guard.before({ ...direct, runId: "other-run" }, ctx), undefined);
+  assert.equal(guard.before({ ...direct, runId: ctx.runId }, { agentId: ctx.agentId }).block, true);
+  assert.equal(createLoopGuard().before(direct, ctx), undefined);
+  finish(guard, dispatch, "different-failure", "invalid");
+  assert.deepEqual(guard.before(direct, ctx), decision);
+  finish(guard, dispatch, "progress", "ok");
+  assert.equal(guard.before(direct, ctx), undefined);
+});
+
+test("dispatch_action includes the exact id and all JSON values, independent of object order", () => {
+  const guard = createLoopGuard();
+  const reordered = { ...dispatch, params: {
+    args: { active: true, filters: [{ to: 2, from: 1 }] }, id: dispatch.params.id,
+  } };
+  finish(guard, dispatch, "one", "unknown");
+  finish(guard, reordered, "two", "invalid");
+  assert.equal(guard.before(dispatch, ctx), undefined);
+  finish(guard, dispatch, "three", "error");
+  assert.equal(guard.before(reordered, ctx).block, true);
+  assert.equal(guard.before({ ...dispatch, params: { ...dispatch.params, id: "other" } }, ctx), undefined);
+  const changed = { ...dispatch.params.args, filters: [{ from: 1, to: "2" }] };
+  assert.equal(guard.before({ ...dispatch, params: { ...dispatch.params, args: changed } }, ctx), undefined);
+  assert.equal(guard.before({ toolName: dispatch.params.id, params: dispatch.params.args }, ctx), undefined);
+});
+
+test("duplicate, nested, incomplete and blocked completions neither count nor clear failures", () => {
+  const guard = createLoopGuard();
+  const blocked = { ...direct, error: "blocked", result: { details: { status: "blocked" } } };
+  finish(guard, direct, "a");
+  finish(guard, direct, "b");
+  finish(guard, direct, "a");
+  finish(guard, direct, "tool_call:wrapper:private-read:1");
+  finish(guard, direct, "missing", "incomplete");
+  finish(guard, blocked, "veto");
+  assert.equal(guard.before(direct, ctx), undefined);
+  finish(guard, direct, "c");
+  assert.equal(guard.before(direct, ctx).block, true);
+  assert.equal(guard.before({ ...direct, toolCallId: "tool_call:wrapper:private-read:2" }, ctx), undefined);
+  finish(guard, blocked, "blocked-again", "ok");
+  finish(guard, { ...dispatch, result: { details: { result: blocked.result } } }, "inner", "ok");
+  assert.equal(guard.before(direct, ctx).block, true);
+  finish(guard, direct, "progress", "ok");
+  for (const id of ["a", "b", "c"]) finish(guard, direct, id);
+  assert.equal(guard.before(direct, ctx), undefined);
+});
+
+test("malformed input fails open and old failures are evicted", () => {
+  const guard = createLoopGuard();
+  const cycle = {};
+  cycle.self = cycle;
+  for (const [i, params] of [cycle, { x: 1n }, { x: undefined }].entries()) {
+    const bad = { ...direct, params };
+    for (const id of ["a", "b", "c"]) finish(guard, bad, id + i);
+    assert.equal(guard.before(bad, ctx), undefined);
+  }
+  for (const id of ["one", "two", "three"]) finish(guard, direct, id);
+  assert.equal(guard.before({ ...direct, params: cycle }, ctx), undefined);
+  assert.equal(guard.before(direct, ctx).block, true);
+  for (let i = 0; i < 64; i++) finish(guard, { ...direct, params: { i } }, String(i));
+  assert.equal(guard.before(direct, ctx), undefined);
+  for (const id of ["four", "five", "six"]) finish(guard, direct, id);
+  assert.equal(guard.before(direct, ctx).block, true);
+  for (let i = 0; i < 128; i++) finish(guard, direct, "a", "error", { ...ctx, runId: String(i) });
+  assert.equal(guard.before(direct, ctx), undefined);
+});
+
+test("active registration blocks a fourth call, honors global settings and omits vetoes from stats", async t => {
+  const home = mkdtempSync(join(tmpdir(), "te-openclaw-guard-"));
+  const env = { ...process.env };
+  const vars = ["HOME", "TOKENECONOMIZER_HOME", "OPENCLAW_STATE_DIR", "TE_DISABLE", "TE_SIDECALL",
+    "TE_SHADOW", "TE_LOOPGUARD", "TE_SPIRAL", "TE_PYTHON"];
+  t.after(() => {
+    for (const key of vars) {
+      if (key in env) process.env[key] = env[key];
+      else delete process.env[key];
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+  for (const key of vars) if (key !== "TE_PYTHON") delete process.env[key];
+  process.env.HOME = process.env.TOKENECONOMIZER_HOME = process.env.OPENCLAW_STATE_DIR = home;
+
+  const { default: plugin } = await import(entry ? pathToFileURL(entry) : "../plugin/openclaw/index.mjs");
+  const hooks = {};
+  plugin.register({
+    pluginConfig: { agents: [ctx.agentId], mode: "active" },
+    on: (hook, fn, options) => {
+      if (hook === "before_tool_call") assert.equal(options?.matcher, undefined);
+      hooks[hook] = fn;
+    },
+  });
+  const before = (context = ctx) =>
+    hooks.before_tool_call({ ...dispatch, toolCallId: "next" }, context);
+  const fail = toolCallId => hooks.after_tool_call({
+    ...dispatch, toolCallId, error: "Unknown tool id: private-id",
+  }, ctx);
+  await Promise.all([fail("one"), fail("two")]);
+  assert.equal(await before(), undefined);
+  const pending = fail("three");
+  const decision = await before();
+  await pending;
+  assert.equal(decision?.block, true);
+  assert.doesNotMatch(JSON.stringify(decision), /private-/);
+  assert.equal(await before({ ...ctx, agentId: "another" }), undefined);
+  await hooks.after_tool_call({
+    ...dispatch, toolCallId: "next", error: decision.blockReason,
+    result: { details: { status: "blocked", deniedReason: "plugin-before-tool-call" } },
+  }, ctx);
+  const stats = readFileSync(join(home, "openclaw", "observations.json"), "utf8");
+  assert.doesNotMatch(stats, /private-/);
+  const [agent] = Object.values(JSON.parse(stats));
+  assert.equal(agent.calls, 3);
+  assert.equal(agent.unknown, 3);
+
+  process.env.TE_SHADOW = "1";
+  assert.equal(await before(), undefined);
+  delete process.env.TE_SHADOW;
+  writeFileSync(join(home, "config.json"), '{"loopguard":"off"}');
+  assert.equal(await before(), undefined);
+  writeFileSync(join(home, "config.json"), "{}");
+  assert.deepEqual(await before(), decision);
+  process.env.TE_PYTHON = join(home, "missing-python");
+  assert.equal(await before(), undefined);
+});
