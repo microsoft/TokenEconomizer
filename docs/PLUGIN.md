@@ -905,7 +905,7 @@ WebSocket with a scripted local model on macOS (the Electron UI itself was not r
   call also writes a session log of its own, so side calls stay off until `droid_sidecall` is
   on (or `TE_DROID_SIDECALL=1`).
 
-**DeepSeek Harness (dsh) 0.2.2-rc.5 -- adapter built 2026-11-24, partially verified:**
+**DeepSeek Harness (dsh) 0.2.2-rc.5 and 0.3.0-rc.2 -- adapter built 2026-11-24, verified live:**
 
 * dsh's plugins are Cordis modules on its event bus, loaded from a profile's bundles. dsh also
   publishes a Claude Code hook bridge, `@deepseek-ai/dsh-hooks-claude-code` (0.0.1-rc.5, not
@@ -916,9 +916,14 @@ WebSocket with a scripted local model on macOS (the Electron UI itself was not r
   ranges pin one exact version), mounted by one `insert` row in its bundle patch. It turns
   `agent/created` into `SessionStart`, the first `agent/pre-step` of a person's prompt into
   `UserPromptSubmit`, `tools/post-execute` into `PostToolUse`, `agent/status` idle into `Stop`,
-  and `agent/disposed` (or a headless run's end) into `SessionEnd`, each one call of
-  `scripts/te-hook --host dsh`. Subagents (`header.origin` `subagent`, or a delegation depth)
-  are left alone.
+  and `agent/disposed` (or the process's `exit`) into `SessionEnd`, each one call of
+  `scripts/te-hook --host dsh`, one at a time per session. A headless run also ends there, not at
+  its first idle: a settled subagent wakes the parent for more turns (dsh-headless waits on
+  `whenIdle()` and then the subagent tree). `Stop` carries the `reason.kind` of the turn's
+  `turn/end` event, and only `completed` is a normal end: a turn stopped with the stop button
+  (`aborted`) is not recorded into the envelope. dsh does not await `agent/status` listeners, so
+  a prompt can open the next turn while `Stop` runs; the plugin clears the turn key only if it is
+  unchanged. Subagents (`header.origin` `subagent`, or a delegation depth) get no hooks.
 * **Context.** The session-start manual is registered as a system-prompt section (`order`
   10150, after dsh's last own section, `WEB_SURFACE` at 10100, and before the persona suffix
   at 10200), which dsh evaluates on every assemble. The system prompt is assembled
@@ -929,15 +934,19 @@ WebSocket with a scripted local model on macOS (the Electron UI itself was not r
   read, so the plugin records each event as dsh commits it (`session/event`, as dsh's own
   headless `--json` stream does) and appends what the fold reads of it to
   `<state>/dsh-sessions/<session id>.jsonl`: a person's prompts, the replies' text and tool calls
-  with each step's usage (no timed stream, no reasoning), the tool results, and the model.
+  with each step's usage and model (no timed stream, no reasoning), the usage of attempts that
+  committed no message (`assistant/attempt`, from the stream's last `usage` chunk, as dsh's own
+  headless accounting adds them), the tool results, and the model. A subagent's steps and
+  attempts go to the export of the top-level session it belongs to, as `usage` records.
   Compaction's replacement copies are skipped. A resumed session continues its file, and its
   prompts are counted from it, since dsh does not publish the restored events again.
   `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash`
   to `Bash`, `pwsh`, the shell tool on Windows, to `PowerShell`, `apply_patch` to `Edit`,
   `subagent` to `Task`, ...). A prompt is a user message whose source is `user`. A shell command
   that exits non-zero comes back as a result that is not an error, its text ending
-  `[exit code: N]`; the reader counts it as failed. Usage is the sum of each step's `TokenUsage`,
-  whose counts are disjoint;
+  `[exit code: N]`; the reader counts a `bash` or `pwsh` call as failed when the result's first
+  text block (the command's own output; a redirect is appended after it) ends so. Usage is the
+  sum of every request's `TokenUsage`, whose counts are disjoint, also split by model (`by_model`);
   `reasoningTokens` is not added to output. No DeepSeek price is in the table, so cost is the
   labelled fallback. Nothing imports sessions from before the plugin.
 * **Offline, tested here:** the reader, tool names, usage, the headless reply, the host, the side
@@ -945,7 +954,9 @@ WebSocket with a scripted local model on macOS (the Electron UI itself was not r
   five sessions reaching the sixth session's section, a redirect reaching the tool result, and
   the plugin doing nothing for a subagent or under `TE_SIDECALL`; and the reader, the host and
   the plugin over an export recorded from a live 0.2.2-rc.5 session on Windows, trimmed
-  (`tests/fixtures/dsh-0.2.2-rc.5-session.jsonl`). `tests/test_dsh.py` and
+  (`tests/fixtures/dsh-0.2.2-rc.5-session.jsonl`); and the raw `session/event` payloads of a live
+  0.3.0-rc.2 run with a subagent, trimmed and scrubbed, through `slimEvent` and the reader
+  (`tests/fixtures/dsh-0.3.0-rc.2-events.jsonl`). `tests/test_dsh.py` and
   `tests/test_live_hooks.py` cover each.
 * **Verified on 0.2.2-rc.5,** headless with no model key: `--dump-config` lists the plugin's row;
   a run fires all four events and the session is folded with one prompt; with a fact in place
@@ -968,6 +979,12 @@ WebSocket with a scripted local model on macOS (the Electron UI itself was not r
   ended a headless run with exit code 130, and the session was still folded (`exit`). A side
   call with the overlay and `--permission-mode read-only` answered, and the model reported no
   write tool and a read-only file policy.
+* **Verified live on 0.3.0-rc.2, 2026-12-18,** headless on Windows with DeepSeek V4.1 Flash: a
+  turn ran a failing `pwsh` command and a subagent that read a file, and the parent took two more
+  steps after the subagent settled. The session was folded once, at `agent/disposed`, its one
+  turn closed by `Stop` with `completed`; the export held the parent's five steps and the
+  subagent's four as `usage` records, all priced under one model. Those raw `session/event`
+  payloads are the 0.3.0-rc.2 fixture.
 * **Side call.** `dsh --profile headless --patch <overlay> --permission-mode read-only --json -`,
   the prompt on stdin, the overlay turning off every tool row (shell, files, search, skills,
   subagents, web, MCP resources and the rest) and the first-prompt session title, which makes a
@@ -1145,7 +1162,7 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   (macOS). No tool pruning: the TUI has no persistent per-tool setting (Factory issue #65). Side
   calls are off until `droid_sidecall` is on; see `docs/DROID.md`.
 * **DeepSeek Harness (experimental)** — micro-skills, the loop guard and session cost, on dsh
-  0.2.2-rc.5 (macOS, headless runs). No tool pruning and no history import. Side calls are off
+  0.2.2-rc.5 (macOS and Windows) and 0.3.0-rc.2 (Windows), headless and in the web UI. No tool pruning and no history import. Side calls are off
   unless `TE_DSH_SIDECALL=1`.
 * **Known gaps:**
   * `codex exec` prints no hook messages, so a headless Codex run shows no notice; `te status`

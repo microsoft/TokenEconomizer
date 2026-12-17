@@ -42,7 +42,8 @@ agent behavior, and `docs/ARCHITECTURE.md` for how the package fits together.
 - Settings keep their earlier names as aliases (`inject`, `untool`, `spiral`, ...; see
   `tokeneconomizer/plugin/config.py`); write new code against the current names.
 - No run outputs in the repository: transcripts, rows, streams, figures rendered from runs and
-  tables derived from them stay out of git (`.gitignore`). The one exception is the paper's
+  tables derived from them stay out of git (`.gitignore`), except the trimmed, scrubbed agent
+  sessions under `tests/fixtures/` that the readers are tested on. The one exception is the paper's
   headline results in `README.md` (the line under the badges, the Results section, and the
   teaser's closing results, which read `docs/assets/results_overview.py`'s `ROWS`; that script
   also draws `results_overview.*`, which the README no longer shows): quoted from the paper's

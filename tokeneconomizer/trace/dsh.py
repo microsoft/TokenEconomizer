@@ -11,9 +11,14 @@ the fields below kept:
     prompt (`source.kind == "user"`), not for context a package injected;
   * `assistant/message`: `data.message.content` holds `text` blocks and `tool-call` blocks
     `{id, name, arguments}`, `arguments` being the JSON text the model wrote; `data.usage` is
-    the step's `TokenUsage`. dsh's timed `stream` and reasoning blocks are left out;
+    the step's `TokenUsage` and `data.model` the model that wrote it. dsh's timed `stream` and
+    reasoning blocks are left out;
+  * `assistant/attempt`: `data.usage`, the usage of a request that committed no message (a
+    retried or failed attempt), which is billed all the same;
+  * `usage`: `data.usage` and `data.model` of one step of a subagent this session started;
   * `tool/result`: `data.message` is `{toolCallId, content, isError}`; a shell command that
-    exits non-zero is not an `isError` result but one whose text ends `[exit code: N]`;
+    exits non-zero is not an `isError` result but one whose first text block (the command's
+    own output; the guard's redirect is appended after it) ends `[exit code: N]`;
   * `request/context`: `data.model`, the provider's model id for the requests after it (the
     plugin also writes dsh's `request/header` model this way).
 
@@ -28,6 +33,8 @@ already handle, with dsh's tool names mapped to Claude's (`TOOL_NAMES`).
 import json
 import os
 import re
+
+from .usage import FIELDS, split_by_model
 
 # dsh's built-in tools by the Claude Code names the readers key on. Their arguments already
 # use Claude's names (bash and pwsh `command`; read/write/edit `file_path`, edit `old_string`
@@ -126,7 +133,16 @@ def _model_of(ev, current):
 _EXIT_MARKER = re.compile(r"\[exit code: (-?\d+)\]")
 
 
-def _exit_failed(text):
+_SHELLS = ("bash", "pwsh")
+
+
+def _exit_failed(name, content):
+    """Whether a shell call's own output (the result's first text block) ends in a non-zero
+    exit marker. Any other tool's text (a `read` of a file that ends in one) is not a command."""
+    if name not in _SHELLS or not isinstance(content, list):
+        return False
+    first = next((b for b in content if isinstance(b, dict) and b.get("type") == "text"), None)
+    text = str((first or {}).get("text") or "")
     return any(m != "0" for m in _EXIT_MARKER.findall(text[-300:]))
 
 
@@ -151,7 +167,7 @@ def dsh_session_to_claude(path, out_path):
     if not events:
         return None
     cwd = header.get("cwd") if isinstance(header.get("cwd"), str) else ""
-    model, n = None, 0
+    model, n, names = None, 0, {}
     with open(out_path, "w", encoding="utf-8") as out:
         for ev in events:
             model = _model_of(ev, model)
@@ -171,12 +187,13 @@ def dsh_session_to_claude(path, out_path):
                     if b.get("type") == "text" and b.get("text"):
                         blocks.append({"type": "text", "text": str(b["text"])})
                     elif b.get("type") == "tool-call":
+                        names[b.get("id")] = str(b.get("name") or "")
                         blocks.append({"type": "tool_use", "id": b.get("id"),
                                        "name": claude_tool_name(b.get("name")),
                                        "input": _arguments(b.get("arguments"))})
                         n += 1
                 rec = {"id": msg.get("id"), "role": "assistant", "content": blocks,
-                       "model": model}
+                       "model": d.get("model") or model}
                 usage = _usage(d.get("usage"))
                 if usage:
                     rec["usage"] = usage
@@ -192,29 +209,34 @@ def dsh_session_to_claude(path, out_path):
                 out.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{
                     "type": "tool_result", "tool_use_id": msg.get("toolCallId"),
                     "content": text,
-                    "is_error": bool(msg.get("isError")) or _exit_failed(text)}]}}) + "\n")
+                    "is_error": bool(msg.get("isError")) or _exit_failed(
+                        names.get(msg.get("toolCallId")), msg.get("content"))}]}}) + "\n")
     return n
 
 
 def dsh_session_usage(path):
-    """Token breakdown of a dsh session: the sum of every step's usage, the step count, and
-    the model most of them ran on. dsh records no cost of its own."""
-    totals = {"input_tokens": 0, "cache_read_input_tokens": 0,
-              "cache_creation_input_tokens": 0, "output_tokens": 0}
-    requests, models, model = 0, {}, None
+    """Token breakdown of a dsh session: the sum of the usage of every request it and its
+    subagents made (committed steps, retried or failed attempts), the request count, the model
+    most of them ran on, and `by_model`, the same split by model. dsh records no cost of its
+    own."""
+    totals = dict.fromkeys(FIELDS, 0)
+    rows, models, model = [], {}, None
     for ev in _load(path)[1]:
         model = _model_of(ev, model)
-        if ev.get("type") != "assistant/message":
+        if ev.get("type") not in ("assistant/message", "assistant/attempt", "usage"):
             continue
-        u = _usage(_data(ev).get("usage"))
+        d = _data(ev)
+        u = _usage(d.get("usage"))
         if not u:
             continue
-        requests += 1
+        m = str(d["model"]) if d.get("model") else model
+        rows.append(dict(u, model=m))
         for k in totals:
             totals[k] += u[k]
-        if model:
-            models[model] = models.get(model, 0) + 1
-    totals.update(requests=requests, model=max(models, key=models.get) if models else None)
+        if m:
+            models[m] = models.get(m, 0) + 1
+    totals.update(requests=len(rows), model=max(models, key=models.get) if models else None,
+                  by_model=split_by_model(rows, FIELDS))
     return totals
 
 

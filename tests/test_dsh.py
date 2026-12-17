@@ -113,7 +113,9 @@ def test_prompt_count_and_usage(tmp_path):
     # Three steps; dsh's counts are disjoint, so nothing is subtracted.
     assert u == {"input_tokens": 300, "cache_read_input_tokens": 2700,
                  "cache_creation_input_tokens": 0, "output_tokens": 60, "requests": 3,
-                 "model": "deepseek-flash"}
+                 "model": "deepseek-flash", "by_model": {"deepseek-flash": {
+                     "input_tokens": 300, "cache_read_input_tokens": 2700,
+                     "cache_creation_input_tokens": 0, "output_tokens": 60}}}
     assert trace.dsh_session_usage(str(tmp_path / "missing.json"))["requests"] == 0
     assert trace.dsh_session_to_claude(str(tmp_path / "missing.json"), str(tmp_path / "o")) \
         is None
@@ -323,8 +325,13 @@ result.sectionText = result.sections.map((s) => s.text()).join('\n')
 const prompt = { id: 'u1', role: 'user', content: [{ type: 'text', text: spec.prompt }],
                  source: { kind: 'user' } }
 for (const e of spec.events) await emit('session/event', agent.session, e)
+// Events of other sessions: a subagent's, under its own header.
+for (const [header, e] of spec.foreign ?? []) await emit('session/event', { id: header.id, header }, e)
 result.preStep = []
 result.tools = []
+// `overlap`: dsh does not await `agent/status` listeners, so the next prompt starts while the
+// last turn's Stop hook still runs.
+const idle = []
 for (const turn of spec.turns) {
   const step = await waterfall('agent/pre-step', [{ agent, messages: [prompt], turn: 1, step: 1 }],
                                { kind: 'enter', messages: [prompt] })
@@ -337,18 +344,25 @@ for (const turn of spec.turns) {
     const d = await waterfall('tools/post-execute', [exec, res], { kind: 'accept' })
     result.tools.push(d.content ? d.content.map((b) => b.text) : null)
   }
-  await emit('agent/status', { agent, status: 'idle' })
+  await emit('session/event', agent.session, { type: 'turn/end',
+                                              data: { turn: 1, reason: { kind: spec.reason } } })
+  const stop = emit('agent/status', { agent, status: 'idle' })
+  if (spec.overlap) idle.push(stop)
+  else await stop
 }
+await Promise.all(idle)
 await emit('agent/disposed', { agent })
 console.log(JSON.stringify(result))
 '''
 
 
 def _drive(tmp_path, state, repo, sid, extra_env=None, depth=0, turns=(TEST_CALLS,),
-           events=None):
-    """One session through the plugin: a prompt-turn per entry of `turns`, each its calls.
-    `events` are the session events dsh commits (by default one prompt and `TEST_CALLS`)."""
+           events=None, reason="completed", overlap=False, foreign=()):
+    """One session through the plugin: a prompt-turn per entry of `turns`, each its calls,
+    ending with `reason`. `events` are the session events dsh commits (by default one prompt
+    and `TEST_CALLS`), `foreign` (header, event) pairs of other sessions."""
     spec = {"sid": sid, "cwd": str(repo), "prompt": "run the tests", "depth": depth,
+            "reason": reason, "overlap": overlap, "foreign": list(foreign),
             "events": _events("run the tests", TEST_CALLS) if events is None else events,
             "turns": [[{"id": f"c{i}", "name": n, "args": a, "result": r, "isError": e,
                         "exitCode": x} for i, (n, a, r, e, x) in enumerate(t)] for t in turns]}
@@ -466,3 +480,148 @@ def test_the_plugin_package_mounts_one_row():
     assert "dependencies" not in pkg and "peerDependencies" not in pkg
     patch = open(os.path.join(REPO, "plugin", "dsh", "cordis.patch.yml")).read()
     assert "name: tokeneconomizer-dsh" in patch and "id: tokeneconomizer" in patch
+
+
+# ---- review round 3 ----------------------------------------------------------------------------
+def _session_state(state, sid):
+    return json.loads(next(state.glob(f"repos/*/dsh/sessions/{sid}.json")).read_text())
+
+
+def test_a_failed_command_still_reads_as_failed_after_a_redirect(tmp_path):
+    nudge = "Process check (automated): " + "x" * 480
+    calls = [("bash", {"command": "pytest -q"}, "1 failed\n[exit code: 1]", False, 1),
+             ("read", {"file_path": "/r/log.txt"}, "last line\n[exit code: 1]", False, None)]
+    evs = _events("test", calls)
+    for e in evs:
+        if e["type"] == "tool/result" and e["data"]["message"]["toolCallId"] == "c0":
+            e["data"]["message"]["content"].append({"type": "text", "text": nudge})
+    path = tmp_path / "s.jsonl"
+    path.write_text("".join(json.dumps(ln) + "\n" for ln in [{"header": {"id": "s"}}, *evs]))
+    out = tmp_path / "trace.jsonl"
+    trace.dsh_session_to_claude(str(path), str(out))
+    results = [b for ln in out.read_text().splitlines() for b in json.loads(ln)["message"][
+        "content"] if isinstance(b, dict) and b.get("type") == "tool_result"]
+    # The shell's own block decides; a file that ends in the marker is not a failed command.
+    assert [(r["tool_use_id"], r["is_error"]) for r in results] == [("c0", True), ("c1", False)]
+
+
+def test_only_a_completed_turn_is_a_normal_stop():
+    host = hosts.Dsh()
+    assert host.stopped_normally({"reason": "completed"})
+    for reason in ("aborted", "error", "max-tokens", ""):
+        assert not host.stopped_normally({"reason": reason})
+
+
+def test_usage_counts_attempts_and_subagents_by_model(tmp_path):
+    u = {"inputTokens": 10, "outputTokens": 2, "cacheReadTokens": 0}
+    recs = [{"header": {"id": "s"}},
+            {"type": "request/context", "data": {"model": "flash"}},
+            {"type": "assistant/attempt", "data": {"usage": u}},
+            {"type": "assistant/message", "data": {"usage": u, "message": {"content": []}}},
+            {"type": "usage", "data": {"usage": u, "model": "pro", "subagent": True}}]
+    path = tmp_path / "s.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    out = trace.dsh_session_usage(str(path))
+    assert out["requests"] == 3 and out["input_tokens"] == 30 and out["model"] == "flash"
+    assert {m: p["input_tokens"] for m, p in out["by_model"].items()} == {"flash": 20, "pro": 10}
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_the_root_export_takes_retried_attempts_and_subagent_usage(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    u = {"inputTokens": 7, "outputTokens": 1}
+    stream = [{"type": "text-chunks", "time0": 0, "index": 0, "dt": [], "texts": []},
+              {"type": "chunk", "time": 1, "chunk": {"type": "usage", "usage": u}}]
+    child = {"id": "child", "origin": "subagent", "parentSession": "session-a",
+             "delegationDepth": 1}
+    grandchild = {"id": "grand", "origin": "subagent", "parentSession": "child",
+                  "delegationDepth": 2}
+    reply = {"type": "assistant/message", "data": {"usage": u, "stream": [], "message": {
+        "id": "m", "content": [{"type": "text", "text": "done"}],
+        "source": {"kind": "model", "provider": "p", "model": "deepseek-pro"}}}}
+    attempt = {"type": "assistant/attempt", "data": {"turn": 1, "step": 1, "stream": stream}}
+    _drive(tmp_path, state, repo, "session-a",
+           events=[attempt, *_events("run the tests", TEST_CALLS)],
+           foreign=[(child, reply), (grandchild, reply), (child, attempt)])
+    path = state / "dsh-sessions" / "session-a.jsonl"
+    kinds = [json.loads(ln).get("type") for ln in path.read_text().splitlines()[1:]]
+    assert kinds.count("assistant/attempt") == 1 and kinds.count("usage") == 3
+    assert not (state / "dsh-sessions" / "child.jsonl").exists()
+    out = trace.dsh_session_usage(str(path))
+    assert out["requests"] == 3 + 1 + 3
+    assert out["by_model"]["deepseek-pro"]["input_tokens"] == 14
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_headless_session_ends_when_dsh_disposes_it_not_at_its_first_idle(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    _drive(tmp_path, state, repo, "session-h", extra_env={"TE_DSH_MODE": "headless"},
+           turns=[TEST_CALLS, TEST_CALLS])
+    s = _session_state(state, "session-h")
+    assert s["end_reason"] == "disposed"
+    assert [(t["turn_key"], t["tool_calls"]) for t in s["turns"]] == [
+        ("session-h:1", 2), ("session-h:2", 2)]
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_prompt_during_the_last_stop_keeps_its_turn_key(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    _drive(tmp_path, state, repo, "session-o", turns=[TEST_CALLS, TEST_CALLS], overlap=True)
+    s = _session_state(state, "session-o")
+    # The second turn closes at its own Stop, not as a turn left open at SessionEnd.
+    assert [(t["turn_key"], t["tool_calls"], t["resolved_proxy"]) for t in s["turns"]] == [
+        ("session-o:1", 2, True), ("session-o:2", 2, True)]
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_a_stopped_turn_does_not_count_as_resolved(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    _drive(tmp_path, state, repo, "session-s", reason="aborted")
+    assert [t["resolved_proxy"] for t in _session_state(state, "session-s")["turns"]] == [False]
+    _drive(tmp_path, state, repo, "session-c")
+    assert [t["resolved_proxy"] for t in _session_state(state, "session-c")["turns"]] == [True]
+
+
+# The raw `session/event` payloads of one live dsh 0.3.0-rc.2 headless run on Windows (DeepSeek
+# V4.1 Flash through an OpenAI-compatible provider), each with its session's header: a failing
+# `pwsh` command and a subagent that read a file. Trimmed: injected context, reasoning and
+# non-ASCII reply text read "(trimmed)", a request header keeps only its model, an assistant
+# stream only its usage chunk; paths are replaced. Through `slimEvent` and the reader, so a
+# change in dsh's own format shows here.
+RAW = os.path.join(REPO, "tests", "fixtures", "dsh-0.3.0-rc.2-events.jsonl")
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_raw_dsh_events_go_through_the_plugin_and_the_reader(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    pairs = [json.loads(ln) for ln in open(RAW, encoding="utf-8")]
+    root = next(p["header"]["id"] for p in pairs if not p["header"].get("origin"))
+    _drive(tmp_path, state, repo, root, events=[], turns=(),
+           foreign=[(p["header"], p["event"]) for p in pairs])
+    path = str(state / "dsh-sessions" / f"{root}.jsonl")
+    assert sorted(os.listdir(state / "dsh-sessions")) == [f"{root}.jsonl"]
+    assert trace.dsh_session_header(path)["cwd"] == "C:\\work\\dsh-live"
+    assert trace.dsh_prompt_count(path) == 1
+    out = tmp_path / "trace.jsonl"
+    trace.dsh_session_to_claude(path, str(out))
+    results = {b["tool_use_id"]: b["is_error"] for ln in out.read_text().splitlines()
+               for b in json.loads(ln)["message"]["content"]
+               if isinstance(b, dict) and b.get("type") == "tool_result"}
+    uses = [(b["name"], b["id"]) for ln in out.read_text().splitlines()
+            if json.loads(ln)["type"] == "assistant"
+            for b in json.loads(ln)["message"]["content"] if b["type"] == "tool_use"]
+    # Only the top-level session's calls; the failing command reads as failed.
+    assert [(n, results[i]) for n, i in uses] == [
+        ("skill", False), ("PowerShell", True), ("Task", False), ("wait_agent", False)]
+    u = trace.dsh_session_usage(path)
+    model = "opencode-go/deepseek-v4.1-flash"
+    # Five steps of its own and four of the subagent's.
+    assert u["requests"] == 5 + 4 and u["model"] == model
+    assert list(u["by_model"]) == [model]
+    assert u["by_model"][model]["input_tokens"] == u["input_tokens"] > 0
+

@@ -18,13 +18,14 @@
  *   tools/post-execute     -> PostToolUse        the guard; a redirect is appended to the tool
  *                                                result the model reads next
  *   agent/status idle      -> Stop               closes the turn, with the path of the export
+ *                                                and why the turn ended (`turn/end`)
  *   session/event          (no hook)             appends the parts of each committed event the
  *                                                fold reads to the session's JSONL export
- *   agent/disposed, a headless run's end, or the process exiting
+ *   agent/disposed, or the process exiting
  *                          -> SessionEnd         hands the session to a detached fold
  *
- * Subagents (`header.origin === 'subagent'`, or a delegation depth) are left alone: they are
- * part of the session that started them.
+ * Subagents (`header.origin === 'subagent'`, or a delegation depth) get no hooks: they are part
+ * of the session that started them, whose export takes their usage.
  *
  * Plain JavaScript that imports no dsh package, so it needs no build step and is not bound to
  * the exact dsh version its packages' peer ranges would pin. Like the hooks on the other agents
@@ -148,13 +149,25 @@ const textBlocks = (content) => (Array.isArray(content) ? content : [])
   .filter((b) => b?.type === 'text' && typeof b.text === 'string')
   .map((b) => ({ type: 'text', text: b.text }))
 
+/** The usage of an attempt's stream: its last `usage` chunk, as dsh-headless reads it. */
+export function streamUsage(stream) {
+  if (!Array.isArray(stream)) return undefined
+  for (let i = stream.length - 1; i >= 0; i--) {
+    const r = stream[i]
+    if (r?.type === 'chunk' && r.chunk?.type === 'usage' && r.chunk.usage) return r.chunk.usage
+  }
+  return undefined
+}
+
 const modelOf = (event) => event.type === 'request/context' ? event.data?.model
   : event.data?.header?.config?.model
 
 /** The part of a committed session event the fold reads (`trace/dsh.py`), or null for one it
- * does not: a person's prompt; a reply's text and tool calls with the step's usage (no timed
- * `stream`, no reasoning); a tool result; the model a request names. Only append-origin
- * messages count: a replacement (compaction) is a model-only copy of earlier ones. */
+ * does not: a person's prompt; a reply's text and tool calls with the step's usage and model (no
+ * timed `stream`, no reasoning); the usage of an attempt that committed no message (a retried
+ * or failed request, billed all the same); a tool result; the model a request names. Only
+ * append-origin messages count: a replacement (compaction) is a model-only copy of earlier
+ * ones. */
 export function slimEvent(event) {
   const d = event?.data
   if (!d || typeof d !== 'object') return null
@@ -171,7 +184,13 @@ export function slimEvent(event) {
         b?.type === 'text' && b.text ? [{ type: 'text', text: b.text }]
           : b?.type === 'tool-call' ? [{ type: 'tool-call', id: b.id, name: b.name,
                                          arguments: b.arguments }] : [])
-      return { type: event.type, data: { usage: d.usage, message: { id: msg.id, content } } }
+      const model = msg.source?.model
+      return { type: event.type, data: { usage: d.usage ?? streamUsage(d.stream),
+        ...(model ? { model: String(model) } : {}), message: { id: msg.id, content } } }
+    }
+    case 'assistant/attempt': {
+      const usage = streamUsage(d.stream)
+      return usage ? { type: event.type, data: { usage } } : null
     }
     case 'tool/result': {
       const msg = d.message
@@ -230,10 +249,31 @@ function pluginMessage(text) {
   })
 }
 
+/** What a subagent's event adds to the export of the session that started it: its usage, as a
+ * `usage` record with the model that served it, or null. */
+export function subagentUsage(event) {
+  const rec = slimEvent(event)
+  if (rec?.type !== 'assistant/message' && rec?.type !== 'assistant/attempt') return null
+  if (!rec.data.usage) return null
+  return { type: 'usage', data: { usage: rec.data.usage, subagent: true,
+                                  ...(rec.data.model ? { model: rec.data.model } : {}) } }
+}
+
 export function apply(ctx) {
   // Both are set when the process starts (a side call's nested dsh), so nothing is subscribed.
   if (disabled()) return
-  const sessions = new Map()     // session id -> {agent, manual, prompts, turn}
+  const sessions = new Map()     // session id -> {agent, manual, prompts, turn, reason}
+  const roots = new Map()        // subagent session id -> the top-level session that owns it
+  const queues = new Map()       // session id -> the last dispatcher call queued for it
+
+  // One session's calls run one at a time, in the order its events came, as an agent runs its
+  // hooks: dsh does not await `agent/status` listeners, so a prompt can start while the last
+  // turn's Stop is still in the dispatcher.
+  const send = (sid, payload) => {
+    const call = (queues.get(sid) ?? Promise.resolve()).then(() => hook(payload))
+    queues.set(sid, call)
+    return call
+  }
 
   const base = (agent, transcript = '') => ({
     session_id: String(agent.session.header?.id ?? agent.session.id ?? ''),
@@ -258,10 +298,26 @@ export function apply(ctx) {
   ctx.on('session/event', (session, event) => {
     try {
       const header = session?.header
-      if (!header || isSubagent({ session })) return
+      if (!header) return
+      const id = String(header.id ?? session.id ?? '')
+      if (isSubagent({ session })) {
+        // A child's usage is billed to the top-level session; a grandchild's parent is a child.
+        const parent = String(header.parentSession ?? '')
+        const root = roots.get(parent) ?? parent
+        if (!root) return
+        roots.set(id, root)
+        const rec = subagentUsage(event)
+        if (rec) appendExport({ id: root, cwd: header.cwd }, [rec])
+        return
+      }
+      if (event?.type === 'turn/end') {
+        // Committed before the agent goes idle; `Stop` sends it.
+        const st = sessions.get(id)
+        if (st) st.reason = String(event.data?.reason?.kind ?? '')
+        return
+      }
       const rec = slimEvent(event)
       if (!rec) return
-      const id = String(header.id ?? session.id ?? '')
       if (rec.type === 'request/context') {
         if (models.get(id) === rec.data.model) return
         models.set(id, rec.data.model)
@@ -284,9 +340,9 @@ export function apply(ctx) {
     // A resumed conversation keeps counting from the prompts already exported for it, so turn
     // keys stay unique.
     const prompts = exportedPrompts(sid)
-    const st = { agent, manual: '', prompts, turn: '' }
+    const st = { agent, manual: '', prompts, turn: '', reason: '' }
     sessions.set(sid, st)
-    const out = await hook({ ...base(agent), hook_event_name: 'SessionStart', source })
+    const out = await send(sid, { ...base(agent), hook_event_name: 'SessionStart', source })
     st.manual = out?.hookSpecificOutput?.additionalContext ?? ''
     notify(out?.systemMessage)
     if (!st.manual) return
@@ -310,9 +366,11 @@ export function apply(ctx) {
     const st = sessions.get(sid)
     if (!st || st.ending) return
     st.ending = true
-    await hook({ ...base(st.agent, transcript(sid)), hook_event_name: 'SessionEnd', reason })
+    await send(sid, { ...base(st.agent, transcript(sid)), hook_event_name: 'SessionEnd',
+                     reason })
     // Dropped only once handed over: a process that exits first sends it from `exit`.
     sessions.delete(sid)
+    queues.delete(sid)
   }
 
   // Where the process ends without `agent/disposed` (a killed TUI, a headless run torn down),
@@ -359,7 +417,8 @@ export function apply(ctx) {
       if (!st) return decision
       st.prompts += 1
       st.turn = `${sid}:${st.prompts}`
-      const out = await hook({
+      st.reason = ''
+      const out = await send(sid, {
         ...base(agent),
         hook_event_name: 'UserPromptSubmit',
         prompt_id: st.turn,
@@ -381,11 +440,12 @@ export function apply(ctx) {
       const agent = exec?.agent
       if (decision?.kind !== 'accept' || decision.value !== undefined) return decision
       if (!agent?.session || isSubagent(agent)) return decision
-      const st = sessions.get(base(agent).session_id)
+      const sid = base(agent).session_id
+      const st = sessions.get(sid)
       const content = decision.content ?? result?.content ?? []
       const value = result?.value && typeof result.value === 'object' ? result.value : {}
       const exit = typeof value.exitCode === 'number' ? value.exitCode : undefined
-      const out = await hook({
+      const out = await send(sid, {
         ...base(agent),
         hook_event_name: 'PostToolUse',
         prompt_id: st?.turn ?? '',
@@ -411,18 +471,21 @@ export function apply(ctx) {
       if (!agent?.session || isSubagent(agent)) return
       const sid = base(agent).session_id
       const st = sessions.get(sid)
-      if (!st?.turn) return
+      const turn = st?.turn
+      if (!turn) return
       // The export is current at every turn's end and its path sent with `Stop`, so a session
-      // whose process is killed is still folded later.
-      await hook({
+      // whose process is killed is still folded later. dsh does not await this listener, so a
+      // prompt can open the next turn while the hook runs; its key is left alone. A headless
+      // run's session ends at `agent/disposed` or `exit`: a settled subagent can wake it for
+      // more turns after this one.
+      await send(sid, {
         ...base(agent, transcript(sid)),
         hook_event_name: 'Stop',
-        prompt_id: st.turn,
+        prompt_id: turn,
+        reason: st.reason,
         stop_hook_active: false,
       })
-      st.turn = ''
-      // A headless run ends right after its one task, so the session is handed over now.
-      if (mode() === 'headless') await end(sid, 'headless')
+      if (st.turn === turn) st.turn = ''
     } catch {
       /* fail open */
     }

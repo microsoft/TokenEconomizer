@@ -354,7 +354,10 @@ def _guard_turn(env, repo, sid, key, calls, host):
     rkey = "tool_result" if host == "copilot" else "tool_response"
     call(env, dict(base, hook_event_name="UserPromptSubmit", prompt="go"), host)
     outs = [call(env, _post(base, n, i, r, rkey), host) for n, i, r in calls]
-    call(env, dict(base, hook_event_name="Stop", stop_hook_active=False), host)
+    stop = dict(base, hook_event_name="Stop", stop_hook_active=False)
+    if host == "dsh":
+        stop["reason"] = "completed"            # the turn's `turn/end` reason, as the plugin sends
+    call(env, stop, host)
     return outs
 
 

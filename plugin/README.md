@@ -741,7 +741,7 @@ model's context has now been observed.
 
 ## DeepSeek Harness (dsh)
 
-Experimental, tested on dsh 0.2.2-rc.5 (macOS) only.
+Experimental, tested on dsh 0.2.2-rc.5 (macOS and Windows) and 0.3.0-rc.2 (Windows).
 
 **1. Install.** dsh loads plugins from each profile's bundles. From the clone, add the plugin
 folder by link, once per profile you run (`headless`, `web`, ...):
@@ -764,9 +764,10 @@ that need no model call.
 (`plugin/dsh/index.js`) that imports no dsh package; it runs the same hook dispatcher as the other
 agents. Learned facts become a `tokeneconomizer` section of the system prompt, after dsh's own;
 prompt-time context enters that step as a user message; a redirect is appended to the tool result.
-Subagents are left alone. At the end of each turn the plugin writes the session's header and
-events to `~/.tokeneconomizer/dsh-sessions/<session id>.json`, and folds and prices the session
-from it. The pricing table has no DeepSeek models, so cost is labelled `fallback`.
+Subagents get no hooks; their usage counts toward the session that started them. As dsh commits
+each event, the plugin appends what it needs of it to
+`~/.tokeneconomizer/dsh-sessions/<session id>.jsonl`, and folds and prices the session from that
+file when dsh disposes of it or the process exits. The pricing table has no DeepSeek models, so cost is labelled `fallback`.
 
 **What does not.** Tool pruning, and history import (dsh keeps no session log the plugin can
 read, so only sessions run with the plugin are learned from). **Model calls** run
@@ -778,8 +779,12 @@ one run fires `SessionStart`, `UserPromptSubmit`, `Stop` and `SessionEnd`, and t
 folded with one prompt; a learned fact appears in the system message dsh builds, after its own
 sections. **Verified live on 2026-11-24** in the web UI with a live model: a learned fact
 reached the model, which ran the command it names; sessions were folded and priced; a session
-reopened after a restart kept its turn count. **Not yet verified:** the loop guard redirecting a
-live turn, and the side call. The third-party `dsh-tui` 0.2.19 cannot connect to dsh 0.2.x (it
+reopened after a restart kept its turn count. **Verified live on 2026-12-01** on Windows, headless
+and in the web UI: the loop guard judged a turn stuck through the side call and the redirect
+reached the tool result the model read next; the side call answered with every tool off.
+**Verified live on 0.3.0-rc.2 (2026-12-18)**, headless on Windows: a run whose subagent read a
+file was folded once at `agent/disposed`, with the subagent's usage in the session's cost and the
+turn's `completed` end reason. The third-party `dsh-tui` 0.2.19 cannot connect to dsh 0.2.x (it
 speaks the older `/api` protocol).
 
 ## What to expect

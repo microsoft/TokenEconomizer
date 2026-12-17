@@ -53,9 +53,9 @@ so no extra API key is needed and the call is billed where the session is:
     `TE_DROID_SIDECALL=1`): Droid writes a session log of its own for the call, and cannot be
     left with no tool at all. Its usage is read from the call's result or from the settings file
     beside that log.
-  * DeepSeek Harness: `dsh --profile headless --json -` in a throwaway directory, with a
-    `--patch` overlay that disables every tool row of the base profile (`dsh_overlay`), on the
-    profile's default model unless `dsh_paid_model` names one. OFF unless `TE_DSH_SIDECALL=1`:
+  * DeepSeek Harness: `dsh --profile headless --permission-mode read-only --json -` in a
+    throwaway directory, with a `--patch` overlay that disables every tool row of the base
+    profile (`dsh_overlay`), on the profile's default model unless `dsh_paid_model` names one. OFF unless `TE_DSH_SIDECALL=1`:
     the run writes a session log of its own under `~/.dsh/sessions`.
 
 Every side call but Hermes's runs with `TE_SIDECALL=1`, which the plugin's hook entry point treats as "do
@@ -1084,8 +1084,7 @@ def droid_call(prompt, model="", cli="droid", timeout=TIMEOUT_S):
 
 def dsh_enabled(env=None):
     """Whether `TE_DSH_SIDECALL` allows dsh side calls. OFF by default: a headless dsh run
-    writes a session log of its own under `~/.dsh/sessions`, and the tool-free profile it runs
-    with is not yet verified against a live model."""
+    writes a session log of its own under `~/.dsh/sessions`."""
     env = os.environ if env is None else env
     return str(env.get("TE_DSH_SIDECALL") or "").strip().lower() in ("1", "true", "yes", "on")
 

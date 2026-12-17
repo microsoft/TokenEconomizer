@@ -1615,7 +1615,9 @@ class Dsh(Host):
       * dsh's tool names (`bash`, or `pwsh` on Windows, `read`, `edit`, ...) with their own
         arguments, and `tool_response = {content, isError, exit_code}`, `exit_code` from the
         shell result;
-      * dsh's mode in `TE_DSH_MODE`: `headless` (`dsh --profile headless`) or `interactive`.
+      * dsh's mode in `TE_DSH_MODE`: `headless` (`dsh --profile headless`) or `interactive`;
+      * with `Stop`, `reason`: the `reason.kind` of the turn's `turn/end` event (`completed`,
+        `aborted`, `error`, `max-tokens`, ...).
 
     The person works in dsh's web or terminal UI, which does not show a plugin's messages, so
     notices go through the model (`relays_notices`). A resumed session is a new agent whose
@@ -1626,12 +1628,16 @@ class Dsh(Host):
     # ends the turn and aborts its running command; Ctrl+C ends a headless run (exit 130).
     interrupt = "Click the stop button in the message box to stop it."
     end_run = "Press Ctrl+C to end the run."
-    prompt_context = True              # the plugin adds it to the agent's section
+    prompt_context = True              # the plugin adds it to that step as a user message
     relays_notices = True
     keeps_start_context = False
 
     def turn_key(self, p):
         return str(p.get("prompt_id") or "")
+
+    def stopped_normally(self, p):
+        # A turn stopped with the stop button ends `aborted`; only `completed` is a normal end.
+        return (p or {}).get("reason") == "completed"
 
     def tool_call(self, p):
         name, args, text, code = super().tool_call(p)

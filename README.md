@@ -318,7 +318,7 @@ uninstalling, using Copilot with your own model key, and troubleshooting.
 | Hermes Agent (experimental) | 0.22.5; the terminal UI on 1.0.2 | not tested |
 | Antigravity CLI (experimental) | agy 1.5.1 and 1.5.2, Windows 11, macOS and Linux | not tested |
 | Factory Droid (experimental) | 0.233.0, macOS (below) | not tested |
-| DeepSeek Harness (experimental) | dsh 0.2.2-rc.5, macOS (below) | not tested |
+| DeepSeek Harness (experimental) | dsh 0.2.2-rc.5 and 0.3.0-rc.2, Windows and macOS (below) | not tested |
 
 The commands above were tested on the oldest and newest version in each range; newer versions
 have not been tested yet.
@@ -356,11 +356,11 @@ have not been tested yet.
   repeated it). Droid's TUI has no persistent per-tool setting (Factory issue #65), so tool
   pruning is not available; its session logs are read for micro-skills and the loop guard, and
   priced from the usage Droid writes beside each log. See [its notes](docs/DROID.md).
-- **DeepSeek Harness (dsh)** support is experimental: it was tested on 0.2.2-rc.5 only, on
-  macOS, in headless runs and in the web UI with a live model. A learned fact reaching the model
-  (which then ran the command it names), folding, session cost and resumed sessions were
-  observed there; the loop guard redirecting a live turn and the side call were not. Tool
-  pruning is not available. See [its notes](plugin/README.md#deepseek-harness-dsh).
+- **DeepSeek Harness (dsh)** support is experimental: it was tested on 0.2.2-rc.5 (macOS and
+  Windows) and 0.3.0-rc.2 (Windows), in headless runs and in the web UI with a live model. A
+  learned fact reaching the model (which then ran the command it names), folding, session cost
+  with subagents, resumed sessions, the loop guard redirecting a live turn and the side call were
+  observed there. Tool pruning is not available. See [its notes](plugin/README.md#deepseek-harness-dsh).
 
 ### Everyday commands
 
