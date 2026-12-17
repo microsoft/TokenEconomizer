@@ -404,6 +404,12 @@ servers: firecrawl, grep, ctx7, graphify, rea, cloudflare, github, …):
   service's other plugins — this one included — cannot fire inside them) and `bash`, `edit`,
   `webfetch`, `websearch` denied; a `read`, `task` or `*` denial stalls 1.19.5 at start-up. On
   2.x a reply that used no tool carries no usage, so its cost is estimated.
+* Slash commands (2.x only; reported live on 2.5.1 in #411, 2026-12-15): `ctx.command.transform`
+  registers `/tokeneconomizer/status`, `microskills`, `config` and `repos` (the same
+  `CommandInvocation` type is in `@opencode/plugin` 2.2.5). A command's `execute` returns
+  nothing to show, so the plugin runs `te --host opencode --cwd <directory> --argline …` and
+  submits its output with `ctx.session.prompt`, asking the model to show it verbatim: one model
+  turn, as on Claude Code. 1.x has no command transform.
 
 **End to end, as a new user, 2026-10-14** — on each agent a fresh home followed `README.md` and
 this plugin's guide step by step (Claude Code 2.1.300, Codex 0.153.1, Copilot CLI 1.0.83, Pi

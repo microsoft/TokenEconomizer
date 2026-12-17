@@ -476,9 +476,11 @@ dispatcher, so it cannot make the first one work. On 2.x the variable must reach
 `opencode service restart` from a shell where it is set (see below).
 
 **2. Check it.** Run a session, then `~/.tokeneconomizer/bin/te --host opencode status` in the
-repository. opencode has no plugin slash commands, so every command runs from a terminal. Tool
-pruning does not apply. Micro-skills is off by default: `te --host opencode config set
-microskills=on` (or `envfacts`, without model calls).
+repository, or `/tokeneconomizer/status` in an opencode 2.x session. On 2.x the plugin also
+registers `/tokeneconomizer/microskills`, `/tokeneconomizer/config` and
+`/tokeneconomizer/repos`; on 1.x every command runs from a terminal. Tool pruning does not
+apply. Micro-skills is off by default: `te --host opencode config set microskills=on` (or
+`envfacts`, without model calls).
 
 **Environment variables on 2.x.** opencode 2.x runs plugins in its background service, not in
 the terminal you start it from, so a `TE_` variable you set there (`TE_DISABLE=1`, `TE_PYTHON`,
@@ -822,7 +824,7 @@ How to run them:
 | Codex | `$tokeneconomizer:<command>` (`status`, `microskills`, `toolprune`, `config`, `repos`, `feedback`) | `~/.tokeneconomizer/bin/te --host codex <command>` |
 | Copilot CLI | `/tokeneconomizer:<command>` (interactive mode) | `~/.tokeneconomizer/bin/te --host copilot <command>` |
 | Pi | `/te <command>` | `~/.tokeneconomizer/bin/te --host pi <command>` |
-| opencode | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host opencode <command>` |
+| opencode | 2.x: `/tokeneconomizer/<command>` (`status`, `microskills`, `config`, `repos`); 1.x: none | `~/.tokeneconomizer/bin/te --host opencode <command>` |
 | Grok Build | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host grok <command>` |
 | Hermes Agent | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host hermes <command>` |
 | Antigravity CLI | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host antigravity <command>` (on Windows: `<plugin>\scripts\te.cmd --host antigravity <command>`, in the repository) |

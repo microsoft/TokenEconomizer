@@ -250,8 +250,10 @@ ln -s "$PWD/TokenEconomizer/plugin/opencode/tokeneconomizer.ts" ~/.config/openco
 
 The one file serves both generations: opencode 1.x reads its `server` entry, 2.x its `setup`.
 Start `opencode` and send a prompt, then check in the repository with
-`~/.tokeneconomizer/bin/te --host opencode status`. opencode has no plugin commands, so the
-plugin's commands run from a terminal.
+`~/.tokeneconomizer/bin/te --host opencode status`, or in an opencode 2.x session with
+`/tokeneconomizer/status` (the plugin also registers `/tokeneconomizer/microskills`,
+`/tokeneconomizer/config` and `/tokeneconomizer/repos`). On 1.x the plugin's commands run from a
+terminal.
 
 **Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI, the terminal
 UI, the Desktop app, one-shot runs, gateway sessions and `cron`)
@@ -347,7 +349,7 @@ commands. They have the same names on every agent; only the way you type them di
 | Claude Code, Copilot CLI | `/tokeneconomizer:<command>` |
 | Codex | `$tokeneconomizer:<command>` |
 | Pi | `/te <command>` |
-| opencode | from a terminal: `~/.tokeneconomizer/bin/te --host opencode <command>` |
+| opencode | 2.x: `/tokeneconomizer/<command>` (`status`, `microskills`, `config`, `repos`); 1.x: from a terminal, `~/.tokeneconomizer/bin/te --host opencode <command>` |
 | Cursor Agent | from a terminal: `~/.tokeneconomizer/bin/te --host cursor <command>` |
 | Grok Build | from a terminal: `~/.tokeneconomizer/bin/te --host grok <command>` |
 | Hermes Agent | from a terminal: `~/.tokeneconomizer/bin/te --host hermes <command>` |
