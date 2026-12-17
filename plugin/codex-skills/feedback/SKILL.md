@@ -9,7 +9,7 @@ description: >
 1. Unless the user already said whether TokenEconomizer is useful (then ask only the other two), ask them these three questions in one message, worded exactly, and wait for the answers:
    - "Share a summary of what TokenEconomizer did in this repository (counts only: no names, paths, commands or facts), with your answers below, with its authors?" Share, Not now, or Don't ask again.
    - "Is TokenEconomizer genuinely useful?" Yes, Somewhat, No, or Can't tell yet.
-   - "Anything you'd like to tell the authors?" (optional)
+   - "Anything you'd like to tell the authors? (e.g. what kind of workflow you use the plugin for)" (optional)
 2. By the answer to the first question:
    - Share: run the block for your shell from the repository root, with ANSWER replaced by `yes`, `somewhat`, `no` or `cant-tell`. Only if the user gave a comment, pass it on standard input with `--comment-stdin`: in sh, end the command with ` --comment-stdin <<'TE_FEEDBACK_COMMENT_END'`, then the comment exactly as given, then a line `TE_FEEDBACK_COMMENT_END`; in PowerShell, put `@'`, the comment, and `'@ |` on the lines before the command, and add ` --comment-stdin` to its end.
    - Don't ask again: run the block with `config set feedback=off --global` in place of `feedback --send --useful ANSWER`.

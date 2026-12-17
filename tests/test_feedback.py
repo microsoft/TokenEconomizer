@@ -195,10 +195,11 @@ def test_a_person_at_a_terminal_gets_the_three_questions(env, repo, monkeypatch,
     seed(env, repo, 12, nudges=1)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
-    feed = iter(answers)
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(feed))
+    feed, prompts = iter(answers), []
+    monkeypatch.setattr("builtins.input", lambda prompt="": prompts.append(prompt) or next(feed))
     assert cli.main(["--cwd", repo, "--host", "opencode", "feedback"]) == 0
     out = capsys.readouterr().out
+    assert any(feedback.COMMENT_Q in p for p in prompts) == (want not in ("off", None))
     if want == "off":
         assert sent == [] and "will not ask again" in out
         assert ctx_for(env, repo).config.feedback == "off"
@@ -411,6 +412,7 @@ def test_claude_code_asks_at_the_end_of_a_turn_once(env, repo):
     assert "e.g. that the user is not available), run nothing" in why
     assert "with no answer preselected" in why and "ask even if the user asked for a short" in why
     assert "For I'll type one with nothing typed, ask for the comment" in why
+    assert f'"{feedback.COMMENT_Q} Type it as your own answer." / No comment / I\'ll type one' in why
     # By its path, no `${...}` for the agent to warn about before it runs.
     assert f"`{te} --host claude --cwd" in why and ("${" not in why) == POSIX
     assert "systemMessage" not in out
@@ -440,6 +442,7 @@ def test_codex_asks_in_a_message_and_runs_the_command_escalated(env, repo):
     assert "if they reply about something else, run nothing" in why
     assert "Reply like: Share, Somewhat, <comment>" in why        # one line to answer with
     assert "free text" in why and "I'll type one" not in why       # a comment is just written
+    assert f'3. Comment (optional): "{feedback.COMMENT_Q}", free text' in why
     assert call(env, {"hook_event_name": "Stop", "session_id": "a", "cwd": repo,
                       "turn_id": "at", "stop_hook_active": True}, "codex") == {}
 
@@ -590,6 +593,7 @@ def test_pi_gets_the_questions_for_its_own_dialogs(env, repo):
     assert q["useful_choices"] == {"Yes": "yes", "Somewhat": "somewhat", "No": "no",
                                    "Can't tell yet": "cant-tell"}
     assert set(q["useful_choices"].values()) == set(feedback.USEFUL)
+    assert q["comment"] == feedback.COMMENT_Q + " Enter to skip."
     assert "decision" not in out
     assert turn(env, repo, "c", "pi", feedback_dialog=True) == {}      # once
 
@@ -693,7 +697,8 @@ def test_each_command_runs_te_feedback_with_an_answer_the_parser_takes():
             args = cli.build_parser().parse_args(["feedback", "--send", "--useful", word,
                                                   "--comment-stdin"])
             assert args.useful == word and args.send and args.comment_stdin
-        for words in ("Is TokenEconomizer genuinely useful?", "Share", "Don't ask again",
+        for words in ("Is TokenEconomizer genuinely useful?", f'"{feedback.COMMENT_Q}"',
+                      "Share", "Don't ask again",
                       "config set feedback=off --global", "TE_FEEDBACK_COMMENT_END",
                       "Do not summarize"):
             assert words in text, words

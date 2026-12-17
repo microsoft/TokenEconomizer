@@ -649,7 +649,7 @@ def _feedback_questions():
     print()
     useful = _choose("Is TokenEconomizer genuinely useful? ", feedback.USEFUL)
     try:
-        comment = input("\nAnything you'd like to tell the authors? (Enter for none) ").strip()
+        comment = input(f"\n{feedback.COMMENT_Q}\n(Enter for none) ").strip()
     except EOFError:
         comment = ""
     return share, useful, comment or None
