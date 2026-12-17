@@ -3,6 +3,7 @@
 
     python scripts/build_plugin.py [--out dist/marketplace] [--zip]
     python scripts/build_plugin.py --droid [--out dist/tokeneconomizer-droid]
+    python scripts/build_plugin.py --openclaw [--out dist/openclaw]
 
 Why a build step at all. Loaded in place -- `claude --plugin-dir plugin/`, or this repository
 added as a local-directory marketplace -- the plugin finds the core package one level up, in the
@@ -53,6 +54,32 @@ def build(out):
         json.dump(market, fh, indent=2)
         fh.write("\n")
     return plugin_out
+
+
+def build_openclaw(out):
+    """OpenClaw captures the plugin directory before importing its entry point.
+    Keep the Python launcher and core inside the same captured tree."""
+    target = os.path.join(os.path.abspath(out), "tokeneconomizer")
+    if os.path.exists(target):
+        if not os.path.isfile(os.path.join(target, "openclaw.plugin.json")):
+            raise SystemExit(f"Refusing to overwrite a non-OpenClaw directory: {target}")
+        shutil.rmtree(target)
+    plugin = os.path.join(REPO, "plugin")
+    os.makedirs(os.path.join(target, "openclaw"))
+    os.makedirs(os.path.join(target, "scripts"))
+    shutil.copyfile(os.path.join(plugin, "openclaw", "openclaw.plugin.json"),
+                    os.path.join(target, "openclaw.plugin.json"))
+    for rel in ("openclaw/index.mjs", "scripts/te_bootstrap.py", "scripts/te-hook"):
+        shutil.copyfile(os.path.join(plugin, rel), os.path.join(target, rel))
+    shutil.copytree(os.path.join(REPO, "tokeneconomizer"),
+                    os.path.join(target, "lib", "tokeneconomizer"), ignore=IGNORE)
+    with open(os.path.join(plugin, "package.json"), encoding="utf-8") as fh:
+        version = json.load(fh)["version"]
+    with open(os.path.join(target, "package.json"), "w", encoding="utf-8") as fh:
+        json.dump({"name": "tokeneconomizer", "version": version, "private": True,
+                   "openclaw": {"extensions": ["./openclaw/index.mjs"]}}, fh, indent=2)
+        fh.write("\n")
+    return target
 
 
 def build_droid(out):
@@ -123,18 +150,27 @@ def build_droid(out):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default=os.path.join(REPO, "dist", "marketplace"))
-    ap.add_argument("--droid", action="store_true",
-                    help="write a Factory Droid marketplace instead "
-                         "(default <out>: dist/tokeneconomizer-droid)")
+    ap.add_argument("--out")
+    target = ap.add_mutually_exclusive_group()
+    target.add_argument("--openclaw", action="store_true",
+                        help="write a standalone OpenClaw plugin (default <out>: dist/openclaw)")
+    target.add_argument("--droid", action="store_true",
+                        help="write a Factory Droid marketplace instead "
+                             "(default <out>: dist/tokeneconomizer-droid)")
     ap.add_argument("--zip", action="store_true",
                     help="also write <out>/../tokeneconomizer-plugin.zip of the plugin directory")
     args = ap.parse_args(argv)
-    if args.droid and args.out == os.path.join(REPO, "dist", "marketplace"):
-        args.out = os.path.join(REPO, "dist", "tokeneconomizer-droid")
-    plugin_out = build_droid(args.out) if args.droid else build(args.out)
+    builder, default = build, "marketplace"
+    if args.openclaw:
+        builder, default = build_openclaw, "openclaw"
+    elif args.droid:
+        builder, default = build_droid, "tokeneconomizer-droid"
+    if args.out is None:
+        args.out = os.path.join(REPO, "dist", default)
+    plugin_out = builder(args.out)
     print(f"plugin bundle: {plugin_out}")
-    print(f"marketplace:   {os.path.abspath(args.out)}")
+    if not args.openclaw:
+        print(f"marketplace:   {os.path.abspath(args.out)}")
     if args.zip:
         base = os.path.join(os.path.dirname(os.path.abspath(args.out)), "tokeneconomizer-plugin")
         path = shutil.make_archive(base, "zip", root_dir=os.path.dirname(plugin_out),

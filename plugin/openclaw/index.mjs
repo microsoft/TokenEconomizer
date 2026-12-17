@@ -1,0 +1,169 @@
+// Native OpenClaw hooks. Only the outer dispatcher covers failures that occur
+// before a target runs. Nested tool events would count some invocations twice.
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const bootstrap = fileURLToPath(new URL("../scripts/te_bootstrap.py", import.meta.url));
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const disabled = () => [process.env.TE_DISABLE, process.env.TE_SIDECALL]
+  .some(v => /^(1|true|yes|on)$/i.test(v?.trim() ?? ""));
+const record = x => x !== null && typeof x === "object" && !Array.isArray(x);
+
+// A macOS gateway may put the system Python 3.9 first. The shared launcher
+// probes versioned executables when there is no explicit interpreter.
+function hook(payload) {
+  const explicit = process.env.TE_PYTHON;
+  const [command, args] = explicit || process.platform === "win32"
+    ? [explicit || "python", ["-I", "-B", bootstrap, "hook"]]
+    : ["/bin/sh", [fileURLToPath(new URL("../scripts/te-hook", import.meta.url))]];
+  return new Promise(resolve => {
+    const child = execFile(command, [...args, "--host", "openclaw"],
+      { timeout: 2500, maxBuffer: 8192, windowsHide: true, killSignal: "SIGKILL" },
+      (err, stdout) => {
+        if (err) return resolve({});
+        try { resolve(JSON.parse(stdout) ?? {}); } catch { resolve({}); }
+      });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(payload));
+  }).catch(() => ({}));
+}
+
+// The error text sent to the model can be truncated. Use the dispatcher's
+// complete validation diagnostic. A different successful query in the same
+// run is never authority to infer a mapping from its values.
+function rejectsAliases(details, pairs) {
+  const marker = ". Input schema: ";
+  const message = details?.error;
+  if (typeof message !== "string" || !message.includes(marker)) return false;
+  try {
+    const schema = JSON.parse(message.slice(message.indexOf(marker) + marker.length));
+    return record(schema.properties) && Array.isArray(schema.required) &&
+      pairs.every(([from, to]) => !Object.hasOwn(schema.properties, from) &&
+        Object.hasOwn(schema.properties, to) && schema.required.includes(to));
+  } catch {
+    return false;
+  }
+}
+
+// Only exact configured names and their full MCP ids are valid retry targets.
+// "mcp:server__tool" is a common hybrid of the two presentations.
+function match(event, ctx, config) {
+  const run = event.runId ?? ctx.runId;
+  if (disabled() || event.toolName !== "dispatch_action" || !run ||
+      !ctx.agentId || !config.agents?.includes(ctx.agentId)) return;
+  const { id, args = {} } = event.params ?? {};
+  if (typeof id !== "string" || !record(args)) return;
+  for (const { name, aliases = {} } of config.tools ?? []) {
+    const mcpId = name.includes("__") ? "mcp:" + name.split("__")[0] + ":" + name : null;
+    const hybrid = mcpId && id === "mcp:" + name;
+    if (id !== name && !hybrid && id !== mcpId) continue;
+    const fields = Object.keys(args).sort();
+    const pairs = fields.filter(k => Object.hasOwn(aliases, k)).map(k => [k, aliases[k]]);
+    const mapped = fields.map(k => Object.hasOwn(aliases, k) ? aliases[k] : k);
+    if (new Set(mapped).size !== fields.length) return;
+    const scope = digest([process.env.OPENCLAW_STATE_DIR, process.env.OPENCLAW_PROFILE,
+      ctx.agentId, name, Object.entries(aliases).sort(), [...mapped].sort()]);
+    return { scope, run: digest(run), name, args, fields, mapped, pairs, hybrid, mcpId };
+  }
+}
+
+export default {
+  id: "tokeneconomizer",
+  name: "TokenEconomizer",
+  register(api) {
+    const config = api.pluginConfig ?? {};
+    const pending = new Map();
+    const writes = new Map();
+    const retirements = new Set();
+    const options = { matcher: ["dispatch_action"] };
+    let warned = false;
+    async function request(payload) {
+      const result = await hook(payload);
+      if (!warned && !Object.keys(result).length) {
+        warned = true;
+        api.logger?.warn("TokenEconomizer hook unavailable. Check Python 3.10+, TE_PYTHON and the state directory.");
+      }
+      return result;
+    }
+
+    // OpenClaw delivers observations asynchronously. A new attempt should
+    // see a pending retirement before it consults the persisted evidence.
+    function save(scope, run, shape, op) {
+      const write = Promise.resolve(writes.get(scope)).then(async () => {
+        if (op === "forget" || retirements.has(scope)) {
+          const result = await request({ op: "forget", scope, shape, run });
+          if (!result.retired) {
+            retirements.add(scope);
+            return;
+          }
+          retirements.delete(scope);
+        }
+        if (op === "confirm") await request({ op, scope, shape, run });
+      });
+      writes.set(scope, write);
+      return write.finally(() => {
+        if (writes.get(scope) === write) writes.delete(scope);
+      });
+    }
+
+    if (config.mode === "correct") {
+      api.on("before_tool_call", async (event, ctx) => {
+        const call = match(event, ctx, config);
+        if (!call) return;
+        const { scope, run, hybrid, mcpId, fields, mapped, pairs, args } = call;
+        if ((!hybrid && !pairs.length) || writes.has(scope)) return;
+        if (retirements.has(scope)) {
+          await save(scope, run, digest(fields), "forget");
+          return;
+        }
+        const learned = async shape =>
+          (await request({ op: "lookup", scope, shape, run })).apply === true;
+        const params = { ...event.params };
+        if (hybrid) {
+          if (!await learned(digest("mcp-id"))) return;
+          params.id = mcpId;
+        }
+        if (pairs.length && await learned(digest(fields))) {
+          params.args = Object.fromEntries(fields.map((k, i) => [mapped[i], args[k]]));
+        }
+        if (writes.has(scope) || retirements.has(scope)) return;
+        if (params.id !== event.params.id || params.args !== event.params.args) return { params };
+      }, options);
+    }
+
+    api.on("after_tool_call", (event, ctx) => {
+      const call = match(event, ctx, config);
+      if (!call) return;
+      const { scope, run, name, hybrid, mcpId, fields, pairs } = call;
+      const key = run + scope;
+      const { error, result } = event;
+      const details = result?.details;
+      const invalid = /^Invalid arguments for tool\b/i.test(error ?? "");
+      const unknown = /^Unknown tool id:/i.test(error ?? "");
+      if ((hybrid && unknown) || (!hybrid && invalid && pairs.length && rejectsAliases(details, pairs))) {
+        // Only hashes survive the callback. Distinguish an id correction
+        // from the subsequent field correction, even within one run.
+        if (!pending.has(key) && pending.size >= 256) pending.delete(pending.keys().next().value);
+        const shapes = pending.get(key) ?? new Set();
+        if (shapes.size < 8) shapes.add(hybrid ? digest("mcp-id") : digest(fields));
+        pending.set(key, shapes);
+        return;
+      }
+      const target = details?.tool;
+      const nested = details?.result;
+      const ok = !error && !result?.isError && details?.status !== "error" &&
+        target?.name === name && !nested?.isError && nested?.details?.status !== "error" &&
+        Array.isArray(nested?.content);
+      if ((ok && (hybrid || pairs.length)) || (!hybrid && (unknown || (invalid && !pairs.length)))) {
+        pending.delete(key);
+        return save(scope, run, digest(fields), "forget");
+      }
+      if (!ok || !pending.has(key)) return;
+      const shapes = pending.get(key);
+      pending.delete(key);
+      if (target.source !== "mcp" || target.id !== mcpId) shapes.delete(digest("mcp-id"));
+      return Promise.all([...shapes].map(shape => save(scope, run, shape, "confirm")));
+    }, options);
+  },
+};

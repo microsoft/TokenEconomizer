@@ -2,14 +2,15 @@
 
 How to install and use TokenEconomizer in Claude Code, Codex, the GitHub Copilot CLI, Pi, Cursor
 (experimental), Grok Build (experimental), opencode (experimental), Hermes Agent (experimental),
-the Antigravity CLI (experimental) and Factory Droid (experimental). What the plugin does and
+the Antigravity CLI (experimental) and Factory Droid (experimental). For OpenClaw, see the
+[experimental Tool Search adapter](#openclaw). What the plugin does and
 why is in the [main README](../README.md); its design and the verified behaviour of each agent are
 in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
 
 - [Before you start](#before-you-start)
 - Install and use it on [Claude Code](#claude-code) · [Codex](#codex) ·
   [Copilot CLI](#copilot-cli) · [Pi](#pi) · [Cursor](#cursor) · [Grok Build](#grok-build) · [opencode](#opencode) ·
-  [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid)
+  [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid) · [OpenClaw](#openclaw)
 - [What to expect](#what-to-expect) · [Commands](#commands) · [Settings](#settings)
 - [Repository map](#repository-map) · [Using with rtk](#using-with-rtk) ·
   [Model calls and API keys](#model-calls-and-api-keys) · [Troubleshooting](#troubleshooting)
@@ -736,6 +737,69 @@ Droid has no setting for none at all. With it off, `microskills=envfacts` still 
 (`bb18c4fc`) received the 793-character block as `hookSpecificOutput.additionalContext`, and the
 model repeated it verbatim. The hook output is covered by tests; Droid appending it to the
 model's context has now been observed.
+
+## OpenClaw
+
+The experimental adapter covers Tool Search calls through `dispatch_action` (tested with
+OpenClaw 2026.12.8). It uses the micro-skill lifecycle for two kinds of correction. It can
+recognize a malformed MCP identifier such as `mcp:calendar__list_events` and it can rename
+arguments according to aliases you specify. Direct tool calls, prompt injection, tool pruning
+and loop intervention are outside this adapter's scope.
+
+**Install.** From the repository root, build a self-contained directory with Python 3.10+
+and link it into OpenClaw. Review the local plugin when prompted. Keep the linked directory
+in place and rebuild it after updating the checkout.
+
+```sh
+python3 scripts/build_plugin.py --openclaw
+openclaw plugins install --link "$PWD/dist/openclaw/tokeneconomizer"
+```
+
+**Start in observation mode.** Merge this example into `plugins.entries` in your OpenClaw
+configuration. Use your own agent ID and the exact registered name of a **read-only** tool.
+The operator chooses the tools and verifies the meaning of each alias. The adapter cannot
+determine whether a tool has side effects. Leave either list empty to observe nothing.
+
+```json
+{
+  "tokeneconomizer": {
+    "enabled": true,
+    "config": {
+      "mode": "observe",
+      "agents": ["reader"],
+      "tools": [
+        {
+          "name": "calendar__list_events",
+          "aliases": { "start": "start_date", "end": "end_date" }
+        }
+      ]
+    }
+  }
+}
+```
+
+Reload the gateway after changing the configuration. Check the registered hooks with
+`openclaw plugins inspect tokeneconomizer --runtime --json`. In the default `observe` mode
+only `after_tool_call` runs. If Python cannot be found, set `TE_PYTHON` to an absolute
+interpreter path in the gateway environment.
+
+**What counts.** A rejected call and a successful retry must occur in the same run for the
+same agent, configured tool and resulting set of fields. For aliases, the dispatcher's
+schema must omit each old name and require its replacement. For an MCP identifier, the
+successful result must identify the exact registered MCP target. Repeated retries count
+once per run. A changed value never becomes part of a rule.
+
+**Enable corrections.** Set `mode` to `"correct"` to also register `before_tool_call`.
+After four distinct confirmed runs, matching calls can use the learned names. Values stay
+as supplied. Colliding fields pass through unchanged. A rejected canonical call retires
+the rule. Switch back to `"observe"` to stop applying corrections, or disable the plugin
+to stop observing too.
+
+The adapter makes no model calls. Only an operation and hashes of the scope, input shape
+and run ID go to Python. The local evidence file is
+`~/.tokeneconomizer/openclaw/corrections.json` (or under `TOKENECONOMIZER_HOME`).
+It holds hashes and lifecycle metadata. Tool values, error text and conversation history
+are excluded. If the hook is unavailable, the original call proceeds.
 
 ## What to expect
 

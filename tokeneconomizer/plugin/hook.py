@@ -1,7 +1,7 @@
 """The entry point every plugin hook executes: hook JSON on stdin, hook JSON on stdout.
 
     python -m tokeneconomizer.plugin.hook [--host antigravity|claude|codex|copilot|cursor|droid|grok|
-                                                  hermes|opencode|pi] [--event NAME]
+                                                  hermes|openclaw|opencode|pi] [--event NAME]
 
 It never fails the agent. Whatever goes wrong -- unreadable input, a full disk, a bug -- the hook
 prints `{}` (which changes nothing) and records the traceback in `<state root>/errors.log`. It
@@ -25,6 +25,10 @@ def _truthy(v):
 
 def run(payload, env, host_hint=None):
     """Handle one hook payload; returns the output dict (no I/O, so tests call it directly)."""
+    if host_hint == "openclaw":
+        # Reduced tool observations only. This host has no coding transcript to fold.
+        from .openclaw import dispatch
+        return dispatch(payload, env)
     from . import hosts
     from .context import LiveContext
     from .controller import LiveController

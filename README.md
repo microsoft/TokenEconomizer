@@ -77,6 +77,9 @@ carries on as if it were not installed. Its model calls (the fact proposer, and 
 redirect it writes) run through your own agent, on the same plan or login, and their cost is
 included in its reports. What it learns stays on your machine, in `~/.tokeneconomizer`.
 
+An experimental [OpenClaw adapter](plugin/README.md#openclaw) learns repeated tool name
+and argument corrections for selected read-only tools. It starts in observation mode.
+
 **Feedback.** Tell us how it went in [this short form](https://docs.google.com/forms/d/e/1FAIpQLSfeAvjSm4W-rXuTJmCHlrSqeS4Y82dfwkhrAwKZLaa3s-75CQ/viewform), any time,
 with or without the plugin. The plugin also asks now and then, and sends nothing unless you
 choose Share ([Feedback](#feedback)).
