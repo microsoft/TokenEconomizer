@@ -180,6 +180,32 @@ def test_fm_call_that_cannot_start_returns_none(tmp_path, monkeypatch):
     assert sidecall.fm_call("q") == (None, 0)
 
 
+MODELS, AVAILABLE = ["/usr/bin/fm", "models"], ["/usr/bin/fm", "available"]
+# What `fm models` prints on macOS 27.2.1 outside the Terminal app (#360), exit status 1.
+FM_MODELS_PCC_OUT = ("  Apple Foundation Models\n"
+                     "  \x1b[32m✓\x1b[0m system (AFM 3 Core Advanced)\n"
+                     "  ✗ pcc                           (Private Cloud Compute is not available in "
+                     "this context. Please use the Terminal app.)\n")
+
+
+def fake_fm(monkeypatch, answers, macos=True, installed=True):
+    """`fm` answering each subcommand with (exit status, stdout), or raising; the argv it ran."""
+    ran = []
+
+    def run(cmd, **k):
+        ran.append(cmd)
+        a = answers[cmd[-1]]
+        if isinstance(a, BaseException):
+            raise a
+        return subprocess.CompletedProcess(cmd, a[0], stdout=a[1], stderr="")
+    monkeypatch.setattr(sidecall, "_fm_ok", {})
+    monkeypatch.setattr(sidecall, "_macos", lambda: macos)
+    monkeypatch.setattr(sidecall.os, "access", lambda p, m: installed and p == "/usr/bin/fm")
+    monkeypatch.setattr(sidecall.shutil, "which", lambda *a, **k: pytest.fail("looked up PATH"))
+    monkeypatch.setattr(sidecall.subprocess, "run", run)
+    return ran
+
+
 @pytest.mark.real_sidecalls
 @pytest.mark.parametrize("macos, installed, rc, out, ok", [
     (True, False, 0, "System model available", False),
@@ -189,15 +215,63 @@ def test_fm_call_that_cannot_start_returns_none(tmp_path, monkeypatch):
     (True, True, 1, "", False),
 ])
 def test_fm_available_runs_usr_bin_fm_on_macos_only(monkeypatch, macos, installed, rc, out, ok):
-    ran = []
-    monkeypatch.setattr(sidecall, "_fm_ok", {})
-    monkeypatch.setattr(sidecall, "_macos", lambda: macos)
-    monkeypatch.setattr(sidecall.os, "access", lambda p, m: installed and p == "/usr/bin/fm")
-    monkeypatch.setattr(sidecall.shutil, "which", lambda *a, **k: pytest.fail("looked up PATH"))
-    monkeypatch.setattr(sidecall.subprocess, "run", lambda cmd, **k: ran.append(cmd) or
-                        subprocess.CompletedProcess(cmd, rc, stdout=out, stderr=""))
+    # An `fm` whose `models` names no `system` line is asked `available`, by its old rule.
+    ran = fake_fm(monkeypatch, {"models": (rc, out), "available": (rc, out)}, macos, installed)
     assert sidecall.fm_available() is ok
-    assert ran == ([["/usr/bin/fm", "available"]] if macos and installed else [])
+    assert ran == ([MODELS, AVAILABLE] if macos and installed else [])
+
+
+@pytest.mark.real_sidecalls
+@pytest.mark.parametrize("rc, out, ok", [
+    (1, FM_MODELS_PCC_OUT, True),                 # #360: pcc unavailable, system ready
+    (0, "  Apple Foundation Models\n  ✓ system (AFM 3 Core Advanced)\n  ✓ pcc\n", True),
+    (1, "  Apple Foundation Models\n  ✗ system (Apple Intelligence is not enabled.)\n"
+        "  ✗ pcc (Private Cloud Compute is not available in this context.)\n", False),
+])
+def test_fm_available_reads_the_system_line_not_the_exit_status(monkeypatch, rc, out, ok):
+    ran = fake_fm(monkeypatch, {"models": (rc, out)})
+    assert sidecall.fm_available() is ok
+    assert ran == [MODELS]
+
+
+@pytest.mark.real_sidecalls
+def test_fm_available_asks_an_fm_without_models_the_old_way(monkeypatch):
+    ran = fake_fm(monkeypatch, {"models": (64, "Error: Unexpected argument 'models'"),
+                                "available": (0, "System model available")})
+    assert sidecall.fm_available() is True and ran == [MODELS, AVAILABLE]
+
+
+@pytest.mark.real_sidecalls
+def test_fm_available_is_false_when_fm_hangs(monkeypatch):
+    ran = fake_fm(monkeypatch, {"models": subprocess.TimeoutExpired(MODELS, 30)})
+    assert sidecall.fm_available() is False and ran == [MODELS]
+
+
+@pytest.mark.real_sidecalls
+@pytest.mark.parametrize("answers, installed, logged", [
+    ({"models": (1, FM_MODELS_PCC_OUT)}, True, None),
+    ({"models": (1, "  ✗ system (Apple Intelligence is not enabled.)\n")}, True,
+     "(fm models: ✗ system (Apple Intelligence is not enabled.))"),
+    ({"models": (64, ""), "available": (0, "System model unavailable: modelNotReady")}, True,
+     "(fm available: exit 0: System model unavailable: modelNotReady)"),
+    ({}, False, "(not installed)"),
+])
+def test_an_unusable_fm_leaves_one_line_in_errors_log(monkeypatch, answers, installed, logged):
+    lines = []
+    fake_fm(monkeypatch, answers, installed=installed)
+    monkeypatch.setattr(sidecall, "_log", lines.append)
+    sidecall.fm_available()
+    sidecall.fm_available()                          # once per process
+    assert len(lines) == (1 if logged else 0)
+    assert not logged or logged in lines[0] and "agent's CLI" in lines[0]
+
+
+@pytest.mark.real_sidecalls
+def test_fm_off_macos_logs_nothing(monkeypatch):
+    lines = []
+    fake_fm(monkeypatch, {}, macos=False)
+    monkeypatch.setattr(sidecall, "_log", lines.append)
+    assert sidecall.fm_available() is False and lines == []
 
 
 # ---- the judge reads the local verdict -----------------------------------------------------
