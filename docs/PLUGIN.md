@@ -49,15 +49,18 @@ stays pending. The next session start in the same repository or
 `te --host copilot fold --session <id>` can retry it. If the log is still missing on an attempt
 at least ten minutes after the session ended, the fold records it as unreadable.
 
-**Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, so the
+**Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, and so do
+Droid, Pi and its fork omp (whose sessions are Pi's: it loads the same extension, per #166), so the
 sessions a repository ran before the plugin was installed can be folded too: `te history
 import`, which the first session start in a repository runs by itself when `history_import` is
 on (it is off by default). Which
 logs are the repository's is decided as for a live session, by `repo_identity` of the directory
 each log records; where that directory is gone, by an exact match of the log's folder with the
-one Claude Code derives from the repository's root. A log written in the last ten minutes, one
+one Claude Code derives from the repository's root (Pi does not move a log with its directory,
+so there it is left out). A log written in the last ten minutes, one
 already folded or recorded by the plugin's hooks, one with no prompt, one over 256 MB, one older
-than `history_days`, and a one-prompt SDK run (`claude -p`) are left out, and the newest
+than `history_days`, and a one-prompt SDK run (`claude -p`; Pi's log does not tell one) are left
+out, and the newest
 `history_max_sessions` are folded, oldest first. Folding treats each session as the newest so
 far, so the import keeps time order: it runs only into a store with nothing folded yet (otherwise
 `history.json` records the skip, and `te history import` refuses with the reason); it holds the
@@ -367,7 +370,8 @@ servers: firecrawl, grep, ctx7, graphify, rea, cloudflare, github, …):
   empty, where 19.1.1 had warned) and offered the model no tool (it could name none; 516
   input tokens, where 19.1.1's 96 tools had made 171,429). The plugin's own `pi_call` through
   `omp` returned its text and usage (`trace.pi_json_reply`), 528 effective tokens.
-* Not yet exercised: installing the plugin into omp and a session in it.
+* Not yet exercised here: installing the plugin into omp and a session in it. #166 reports
+  omp loading the Pi extension and its sessions folding under `pi`.
 
 **opencode 1.19.5 and 2.2.0 — verified live, 2026-10-29** (scripted local model endpoint; on
 1.19.5 also the free `opencode/big-pickle`; the 2.x entry also runs against 2.2.5 in CI):
@@ -937,11 +941,13 @@ Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
   `merged/`, displaced learned state to `premerge-*`. `te repos merge KEY [INTO]` joins two by
   hand, for state whose checkouts are gone.
 
-Besides the logs of the sessions whose hooks it sees, the plugin reads Claude Code's own logs
+Besides the logs of the sessions whose hooks it sees, the plugin reads the agent's own logs
 once per repository, for the import of its earlier sessions (with `history_import` on, or `te
 history import`; off by default):
 the head of each log under `~/.claude/projects/` (or `CLAUDE_CONFIG_DIR`, and `history_dirs`), to
-tell which are the repository's, and those in full.
+tell which are the repository's, and those in full. On Droid it reads `~/.factory/sessions/`, and
+on Pi `~/.pi/agent/sessions/` (or `PI_CODING_AGENT_DIR`) and `~/.omp/agent/sessions/`, the same
+way.
 
 The state directory, like the agents' own session logs it is derived from, is private to you:
 the plugin creates it `0700` and its files `0600`, and tightens a looser one it finds.

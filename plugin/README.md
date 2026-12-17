@@ -354,10 +354,11 @@ using your clone's full path; `git pull` in the clone updates it.
 
 **2. Check it.** Start a new Pi session and type `/te status`. The commands are `/te status`,
 `/te microskills`, `/te config …` and `/te repos`; from a terminal, inside the repository,
-`~/.tokeneconomizer/bin/te --host pi <command>`. Tool pruning does not apply: Pi loads four
-tools. In print and JSON modes the plugin's notices go to stderr. A turn that is still stuck
-after the loop guard's redirect gets a notice: press **Esc** to abort it, or Ctrl+C to end a
-`pi -p` run (a command Pi started then runs on until it finishes).
+`~/.tokeneconomizer/bin/te --host pi <command>`. oh-my-pi (`omp`) loads the same extension; its
+sessions count as Pi's, and in a shell `omp` runs, `te` picks `pi` by itself. Tool pruning does
+not apply: Pi loads four tools. In print and JSON modes the plugin's notices go to stderr. A turn
+that is still stuck after the loop guard's redirect gets a notice: press **Esc** to abort it, or
+Ctrl+C to end a `pi -p` run (a command Pi started then runs on until it finishes).
 
 **3. Work normally.** See [What to expect](#what-to-expect).
 
@@ -370,7 +371,8 @@ same calls: inside an omp session it is preferred, and with no `pi` on PATH `pi_
 to it; a side call leaves out the flags that CLI reports unknown (`--no-prompt-templates`,
 `--no-mcp`). Only `omp` 19.2.0 or newer is chosen -- there `--no-tools` turns MCP off as well --
 and what has been run on omp itself is one such side call on 19.4.0, its text and usage read
-back ([docs/PLUGIN.md](../docs/PLUGIN.md)); the plugin is not yet installed into omp.
+back ([docs/PLUGIN.md](../docs/PLUGIN.md)); an omp session with the plugin loaded has not been
+run here (#166 reports one).
 
 **Update.** `pi update --extensions` (plain `pi update` does not update extensions).
 
@@ -805,7 +807,7 @@ repository is not used by Codex there), while settings are shared by every agent
 | `config set KEY=VALUE … [--global]` | change settings for this repository (or every one); see [Settings](#settings) |
 | `config unset KEY … [--global]` | remove the setting at this level, so the global value (or the default) applies |
 | `repomap` / `repomap refresh` | the cached repository map / make it now (see [Repository map](#repository-map)) |
-| `history` / `history import [--dry-run]` | Claude Code: what the import of this repository's earlier sessions did / run it now, or say what it would read (see [Earlier sessions](#earlier-sessions)) |
+| `history` / `history import [--dry-run]` | Claude Code, Droid, Pi: what the import of this repository's earlier sessions did / run it now, or say what it would read (see [Earlier sessions](#earlier-sessions)) |
 | `repos` | every repository it keeps state for: how it was identified, its sessions per agent, the checkouts seen |
 | `repos migrate` | file state an earlier version recorded under the repository it belongs to (runs by itself, once, after an upgrade) |
 | `repos merge KEY [INTO]` | merge one repository's state into another's (default: this one), for state whose checkouts are gone |
@@ -923,15 +925,19 @@ of the preset. A value you set with `loopguard.<name>` wins over both. Defaults 
 | `repomap_python` | auto | the Python that has aider installed |
 | `repomap_timeout` | `8` | seconds the first prompt may wait for a ranked map before the cached one is used |
 
-<a id="earlier-sessions"></a>**Earlier sessions** (Claude Code). Claude Code keeps every
-session's log (`~/.claude/projects/`, or under `CLAUDE_CONFIG_DIR`). With `history_import` on
+<a id="earlier-sessions"></a>**Earlier sessions** (Claude Code, Droid, Pi). Claude Code keeps every
+session's log (`~/.claude/projects/`, or under `CLAUDE_CONFIG_DIR`); so do Droid
+(`~/.factory/sessions/`), Pi (`~/.pi/agent/sessions/`, or under `PI_CODING_AGENT_DIR`) and omp
+(`~/.omp/agent/sessions/`), whose sessions are read as Pi's. With `history_import` on
 (it is off by default), the first session start in a repository where nothing has been folded
 yet reads that repository's earlier sessions from there, in a background `te history import`,
 oldest first and each once, without any model call; `history import` does the same by hand. A log
 belongs to the repository its recorded directory is in; when that directory no longer exists,
-to the repository whose root Claude Code would file under the same folder name (an exact match).
+to the repository whose root Claude Code would file under the same folder name (an exact match;
+a Pi or omp log is then left out).
 Left out: a log written in the last ten minutes, one the plugin already saw, one with no prompt,
-one over 256 MB, one older than `history_days`, and a one-prompt `claude -p` or SDK run. A
+one over 256 MB, one older than `history_days`, and a one-prompt `claude -p` or SDK run (Pi's
+logs do not tell a `pi -p` run apart, so those are read). A
 repository that already has folded sessions is not imported into (`history import` says why), so
 that earlier sessions are never learned after later ones; a session that ends during the import is
 folded after it. A deny list that rests on those earlier sessions is only proposed, even with
@@ -946,7 +952,7 @@ first session there ends.
 | `history_import` | `false` | `true`: a repository's first session start reads its earlier sessions |
 | `history_max_sessions` | `200` | the most recent earlier sessions read |
 | `history_days` | `365` | how far back, in days |
-| `history_dirs` | none | further Claude Code `projects` folders to read, separated by commas |
+| `history_dirs` | none | further folders of logs to read, separated by commas: Claude Code `projects` folders, Pi and omp `sessions` folders |
 
 **Other settings:**
 

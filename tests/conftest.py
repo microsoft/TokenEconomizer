@@ -48,6 +48,7 @@ def _no_real_history(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
 
 
 @pytest.fixture(autouse=True)
