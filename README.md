@@ -347,7 +347,7 @@ commands. They have the same names on every agent; only the way you type them di
 | Claude Code, Copilot CLI | `/tokeneconomizer:<command>` |
 | Codex | `$tokeneconomizer:<command>` |
 | Pi | `/te <command>` |
-| opencode | from a terminal: `~/.tokeneconomizer/bin/te --host opencode <command>` |
+| opencode | 2.x: `/tokeneconomizer/<command>` (`status`, `microskills`, `config`, `repos`); 1.x: from a terminal, `~/.tokeneconomizer/bin/te --host opencode <command>` |
 | Cursor Agent | from a terminal: `~/.tokeneconomizer/bin/te --host cursor <command>` |
 | Grok Build | from a terminal: `~/.tokeneconomizer/bin/te --host grok <command>` |
 | Hermes Agent | from a terminal: `~/.tokeneconomizer/bin/te --host hermes <command>` |
