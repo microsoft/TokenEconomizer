@@ -289,14 +289,21 @@ def codex_session_meta(rollout_path):
     return meta
 
 
+# The counts of a Codex `TokenUsage` that only grow while a session runs (`total_tokens` is left out:
+# a context-window reset sets it to the window's size).
+_COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens",
+           "reasoning_output_tokens")
+
+
 def codex_session_usage(rollout_path):
-    """Token breakdown of a Codex session from its last cumulative `token_count`.
+    """Token breakdown of a Codex session from its cumulative `token_count` totals: the last one,
+    plus the last one before each reset that a context-window overflow makes.
 
     Fresh input is the grand input total less both cache fields. Codex's `output_tokens` already
     holds the reasoning tokens (its `total_tokens` is input plus output, and its own "tokens used"
     adds nothing for reasoning), so output is taken as reported; `reasoning_output_tokens` is kept
     as information only."""
-    total = None
+    total, before = None, {}
     requests = 0
     for line in _lines(rollout_path):
         if '"token_count"' not in line:
@@ -312,23 +319,29 @@ def codex_session_usage(rollout_path):
             continue
         info = p.get("info") or {}
         if info.get("total_token_usage"):
+            new = info["total_token_usage"]
+            if total and any(int(new.get(k) or 0) < int(total.get(k) or 0) for k in _COUNTS):
+                # A turn that overflowed the context window sets the totals to the window's size
+                # and every count to 0 (`TokenUsageInfo::fill_to_context_window`), and later calls
+                # add to that: what was spent before the reset is kept.
+                before = {k: before.get(k, 0) + int(total.get(k) or 0) for k in _COUNTS}
             # Codex re-sends the totals it has when nothing new was used (a rate-limit snapshot,
-            # the estimate after compaction); a model call always adds to them.
-            if info["total_token_usage"] != total:
+            # the estimate after compaction); a model call always adds to them, and the reset is
+            # none.
+            if new != total and any(int(new.get(k) or 0) for k in _COUNTS):
                 requests += 1
-            total = info["total_token_usage"]
+            total = new
     meta = codex_session_meta(rollout_path)
     if not total:
         return {"input_tokens": None, "cache_read_input_tokens": None,
                 "cache_creation_input_tokens": None, "output_tokens": None,
                 "requests": 0, "model": meta.get("model")}
-    inp = int(total.get("input_tokens") or 0)
-    cached = int(total.get("cached_input_tokens") or 0)
-    cw = int(total.get("cache_write_input_tokens") or 0)
-    reasoning = int(total.get("reasoning_output_tokens") or 0)
+    count = {k: before.get(k, 0) + int(total.get(k) or 0) for k in _COUNTS}
+    inp, cached = count["input_tokens"], count["cached_input_tokens"]
+    cw, reasoning = count["cache_write_input_tokens"], count["reasoning_output_tokens"]
     return {"input_tokens": max(0, inp - cached - cw),
             "cache_read_input_tokens": cached,
             "cache_creation_input_tokens": cw,
-            "output_tokens": int(total.get("output_tokens") or 0),
+            "output_tokens": count["output_tokens"],
             "reasoning_output_tokens": reasoning,
             "requests": requests, "model": meta.get("model")}

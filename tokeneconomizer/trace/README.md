@@ -18,6 +18,7 @@ session as an ordered list of `(tool_name, args, result_text, success)` calls th
 | `hermes.py` | Hermes Agent sessions: a copy of a session's `state.db` rows without the conversation's words, written as a Claude transcript; usage |
 | `pi.py` | Pi's session tree: the active branch, written as a Claude transcript; usage |
 | `jsonl.py` | line and record readers shared by the above |
+| `usage.py` | a session's usage split by model (`by_model`), shared by the usage readers |
 
 A new agent needs a reader here and nothing else: once its log reads as `(name, args, result,
 ok)` calls, every mechanism handles it.

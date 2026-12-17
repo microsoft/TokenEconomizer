@@ -49,6 +49,8 @@ person can tune by hand:
                                    edit tool's file as edited;
   * loopguard_aggr              -- the guard's threshold preset;
   * loopguard_nudges            -- redirects per prompt-turn before the guard only notifies;
+  * loopguard_single_pass       -- when on (default off), ask the stuck judge for the redirect
+                                   in the same model call if judge and redirect share a route;
   * loopguard.<name>            -- one guard threshold, pinned over the preset and over what the
                                    repository's history learned (LOOPGUARD_KEYS);
   * repomap, repomap_tokens, repomap_python, repomap_timeout -- the opt-in repository map;
@@ -84,7 +86,13 @@ person can tune by hand:
   * history_dirs                -- further folders of logs to read: Claude Code `projects`
                                    folders, beside `$CLAUDE_CONFIG_DIR/projects` (else
                                    `~/.claude/projects`), or Pi and omp `sessions` folders,
-                                   beside `~/.pi/agent/sessions` and `~/.omp/agent/sessions`.
+                                   beside `~/.pi/agent/sessions` and `~/.omp/agent/sessions`;
+  * feedback                    -- "ask" (the default): once the plugin has run for a while
+                                   and acted in some sessions, it now and then asks for feedback,
+                                   at the end of a turn or with a line at a session start
+                                   (see `feedback.py` for when, how, and how rarely); "off"
+                                   never asks, and leaves the pointer out of `te status`.
+                                   `te feedback` works either way.
 
 The names before the mechanisms were renamed are read too, so an existing config file keeps
 working: `inject` (microskills), `untool` (toolprune), `spiral` (loopguard), with their
@@ -115,12 +123,13 @@ LOCAL_ROLES = ("judge", "nudge", "proposer")
 TOOLPRUNE = ("off", "propose", "auto")
 LOOPGUARD = ("off", "nudge", "stop")
 REPOMAP = ("off", "on", "start")
+FEEDBACK = ("off", "ask")
 MODES = ("auto", "interactive", "headless")
 AGGR = ("conservative", "default", "aggressive")
 
 # What `on` turns each mechanism to, and the words read as on / off.
 ON_VALUE = {"microskills": "envfacts+distiller", "toolprune": "auto", "loopguard": "nudge",
-            "repomap": "on"}
+            "repomap": "on", "feedback": "ask"}
 _ON = ("on", "true", "yes", "1", "enable", "enabled")
 _OFF = ("off", "false", "no", "0", "disable", "disabled")
 # Values renamed with their mechanism.
@@ -203,6 +212,7 @@ class LiveConfig:
     loopguard: str = "nudge"
     loopguard_aggr: str = "default"
     loopguard_nudges: int = 1
+    loopguard_single_pass: bool = False
     loopguard_thresholds: dict = field(default_factory=dict)
     repomap: str = "off"
     repomap_tokens: int = 2048
@@ -231,12 +241,14 @@ class LiveConfig:
     history_max_sessions: int = 200
     history_days: int = 365
     history_dirs: list = field(default_factory=list)
+    feedback: str = "ask"
     shadow: bool = False
     vocabulary: str = "auto"
     warnings: list = field(default_factory=list)
 
     _CHOICES = {"mode": MODES, "microskills": MICROSKILLS, "toolprune": TOOLPRUNE,
                 "loopguard": LOOPGUARD, "repomap": REPOMAP, "loopguard_aggr": AGGR,
+                "feedback": FEEDBACK,
                 "local_model": LOCAL_MODELS,
                 "vocabulary": ("auto", "generic", "python-git", "node-web"),
                 # Each CLI's own words (Claude Code 2.1.319, Codex 0.167.0); whether a model
@@ -374,12 +386,14 @@ _ENV = {"TE_MODE": "mode", "TE_SHADOW": "shadow",
         "TE_TOOLPRUNE_PROTECT": "toolprune_protect", "TE_TOOL_ROLES": "tool_roles",
         "TE_LOOPGUARD": "loopguard", "TE_LOOPGUARD_AGGR": "loopguard_aggr",
         "TE_LOOPGUARD_NUDGES": "loopguard_nudges",
+        "TE_LOOPGUARD_SINGLE_PASS": "loopguard_single_pass",
         "TE_REPOMAP": "repomap", "TE_REPOMAP_TOKENS": "repomap_tokens",
         "TE_REPOMAP_PYTHON": "repomap_python", "TE_REPOMAP_TIMEOUT": "repomap_timeout",
         "TE_PI_EXTENSIONS": "pi_extensions", "TE_PI_CLI": "pi_cli",
         "TE_HERMES_CLI": "hermes_cli",
         "TE_HISTORY_IMPORT": "history_import", "TE_HISTORY_MAX_SESSIONS": "history_max_sessions",
-        "TE_HISTORY_DAYS": "history_days", "TE_HISTORY_DIRS": "history_dirs"}
+        "TE_HISTORY_DAYS": "history_days", "TE_HISTORY_DIRS": "history_dirs",
+        "TE_FEEDBACK": "feedback"}
 _ENV_THRESHOLDS = ("TE_SPIRAL_THRESHOLDS", "TE_LOOPGUARD_THRESHOLDS")
 
 

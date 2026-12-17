@@ -19,6 +19,7 @@ import os
 import re
 
 from .jsonl import records as _copilot_events
+from .usage import FIELDS, split_by_model
 
 _COPILOT_EXIT_RE = re.compile(r"<shellId: [^>]*?completed with exit code (-?\d+)>")
 
@@ -80,7 +81,7 @@ def copilot_session_usage(path):
     """Token breakdown of a Copilot session from its `session.shutdown` events."""
     totals = {"input_tokens": 0, "cache_read_input_tokens": 0,
               "cache_creation_input_tokens": 0, "output_tokens": 0}
-    requests, models, seen, tool_defs = 0, {}, False, None
+    requests, models, seen, tool_defs, rows = 0, {}, False, None, []
     for ev in _copilot_events(path):
         if ev.get("type") != "session.shutdown":
             continue
@@ -89,10 +90,12 @@ def copilot_session_usage(path):
             u = (m or {}).get("usage") or {}
             inp = int(u.get("inputTokens") or 0)
             cr, cw = int(u.get("cacheReadTokens") or 0), int(u.get("cacheWriteTokens") or 0)
-            totals["input_tokens"] += max(0, inp - cr - cw)
-            totals["cache_read_input_tokens"] += cr
-            totals["cache_creation_input_tokens"] += cw
-            totals["output_tokens"] += int(u.get("outputTokens") or 0)
+            row = {"input_tokens": max(0, inp - cr - cw), "cache_read_input_tokens": cr,
+                   "cache_creation_input_tokens": cw,
+                   "output_tokens": int(u.get("outputTokens") or 0), "model": model}
+            rows.append(row)
+            for k in totals:
+                totals[k] += row[k]
             n = int(((m or {}).get("requests") or {}).get("count") or 0)
             requests += n
             models[model] = models.get(model, 0) + n
@@ -104,7 +107,7 @@ def copilot_session_usage(path):
         out.update(requests=0, model=copilot_session_meta(path).get("model"))
         return out
     totals.update(requests=requests, model=max(models, key=models.get) if models else None,
-                  tool_definitions_tokens=tool_defs)
+                  tool_definitions_tokens=tool_defs, by_model=split_by_model(rows, FIELDS))
     return totals
 
 
@@ -138,9 +141,12 @@ def copilot_turns(path):
     return turns
 
 
-def copilot_prompt_count(path):
-    """How many prompts a Copilot session ran: one `user.message` event each."""
-    return sum(1 for ev in _copilot_events(path) if ev.get("type") == "user.message")
+def copilot_prompt_count(path, skip=None):
+    """How many prompts a Copilot session ran: one `user.message` event each, but for those
+    whose text starts with `skip` (a hook's own text that continued a turn, which Copilot logs
+    as a prompt)."""
+    return sum(1 for ev in _copilot_events(path) if ev.get("type") == "user.message"
+               and not (skip and str((ev.get("data") or {}).get("content") or "").startswith(skip)))
 
 
 
