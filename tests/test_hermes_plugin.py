@@ -294,7 +294,7 @@ def test_a_result_with_no_place_for_a_redirect_is_left_alone(raw):
 
 # ---- which sessions are followed ---------------------------------------------------------------
 @pytest.mark.parametrize("source,created", [("tool", "tool"), ("subagent", "subagent"),
-                                            ("local", "tui"), ("local", "acp"),
+                                            ("local", "acp"), ("local", "desktop"),
                                             ("unknown", "unknown")])
 def test_only_sessions_a_person_or_a_schedule_started_are_followed(bridge, home, tmp_path, source,
                                                                    created):
@@ -315,6 +315,53 @@ def test_a_gateway_or_cron_session_is_followed_from_its_recorded_directory(bridg
     assert bridge.fake.events() == ["SessionStart", "UserPromptSubmit"]
     assert {c["_cwd"] for c in bridge.fake.calls} == {str(tmp_path)}
     assert bridge.fake.calls[0]["_mode"] == ("oneshot" if source == "cron" else "cli")
+
+@pytest.mark.parametrize("source,created", [("local", "tui"), ("tui", "tui"), ("tui", None)])
+def test_a_terminal_ui_session_is_followed_as_a_conversation_from_its_recorded_directory(
+        bridge, home, tmp_path, source, created):
+    """Hermes 1.0.2 records a terminal UI session as `local`, created `tui`, with its directory;
+    its sidecar writes `tui` for both, and a database older than `created_source` has `tui`
+    alone."""
+    home.session("u", source=source, created=created, cwd=str(tmp_path))
+    bridge.section({"session_id": "u"})
+    bridge.pre_llm_call(session_id="u", user_message="hi", turn_id="t")
+    assert bridge.fake.events() == ["SessionStart", "UserPromptSubmit"]
+    assert {(c["_cwd"], c["_mode"]) for c in bridge.fake.calls} == {(str(tmp_path), "cli")}
+
+def test_a_terminal_ui_session_ends_once_when_its_viewer_closes_it(bridge, home, tmp_path):
+    """The gateway's close: a finalize, then for `/new` a reset naming the session left."""
+    home.session("u", source="local", created="tui", cwd=str(tmp_path))
+    bridge.section({"session_id": "u"})
+    bridge.pre_llm_call(session_id="u", user_message="hi", turn_id="t")
+    bridge.on_session_end(session_id="u", completed=True)
+    assert bridge.fake.events()[-1] == "Stop"
+    bridge.on_session_finalize(session_id="u", reason="tui_close")
+    bridge.on_session_reset(session_id=None, old_session_id="u", reason="new_session")
+    assert bridge.fake.events().count("SessionEnd") == 1
+
+@pytest.mark.parametrize("source,created", [("local", "tui"), ("tui", None)])
+def test_a_reset_that_names_only_the_terminal_ui_session_it_opens_ends_nothing(
+        bridge, home, tmp_path, source, created):
+    """The TUI sidecar fires `on_session_reset` with the id of the session it opens or rebuilds,
+    and no `old_session_id`; ending that session would fold it before its first turn."""
+    home.session("u", source=source, created=created, cwd=str(tmp_path))
+    bridge.on_session_reset(session_id="u")
+    bridge.section({"session_id": "u"})
+    bridge.pre_llm_call(session_id="u", user_message="hi", turn_id="t")
+    bridge.on_session_reset(session_id="u")
+    assert bridge.fake.events() == ["SessionStart", "UserPromptSubmit"]
+
+def test_a_terminal_ui_session_with_no_recorded_directory_borrows_none(home, tmp_path):
+    """A `/bg` task's row is `tui`, created `tui`, with no `cwd`, while Hermes scopes the chat's
+    directory to its turn: it is no conversation of its own and is never finalized, so neither the
+    scoped directory nor a routed one stands in for a terminal UI session's, as for `cli`."""
+    fake = FakeDispatcher()
+    b = plugin.Bridge(call=fake, home=lambda: home.path, session_cwd=lambda: str(tmp_path))
+    home.session("bg_1", source="tui", created="tui", cwd=None)
+    home.route("agent:main:local:dm:bg", "bg_1", str(tmp_path))
+    assert b.section({"session_id": "bg_1"}) == ""
+    assert b.pre_llm_call(session_id="bg_1", user_message="hi", turn_id="t") is None
+    assert fake.calls == []
 
 def test_a_gateway_session_never_borrows_the_gateways_directory(bridge, home, tmp_path,
                                                                 monkeypatch):
