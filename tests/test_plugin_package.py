@@ -837,6 +837,24 @@ def test_the_codex_marketplace_source_is_read_in_either_toml_string_form(tmp_pat
     assert source('source = "/home/me/TokenEconomizer"') == ["/home/me/TokenEconomizer"]
 
 
+def test_a_single_quoted_codex_marketplace_section_is_matched(tmp_path):
+    """A TOML table name may be quoted either way: `[marketplaces.'tokeneconomizer']` is the
+    same table as `[marketplaces."tokeneconomizer"]` (fix d20578d)."""
+    sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
+    try:
+        import te_bootstrap
+    finally:
+        sys.path.pop(0)
+    home = tmp_path / "codex"
+    home.mkdir()
+    copy = home / "plugins" / "cache" / "tokeneconomizer" / "tokeneconomizer" / "0.1.0"
+    for header in ("[marketplaces.'tokeneconomizer']", '[marketplaces."tokeneconomizer"]'):
+        (home / "config.toml").write_text(
+            f'{header}\nsource_type = "local"\nsource = "/home/me/TokenEconomizer"\n',
+            encoding="utf-8")
+        assert te_bootstrap._marketplace_sources(str(copy))[1:] == ["/home/me/TokenEconomizer"]
+
+
 def test_a_claude_install_copy_without_symlinks_finds_the_core_in_its_marketplace(tmp_path):
     """On a checkout without symlinks (Windows), `lib/tokeneconomizer` is a file holding the
     link's target, and Claude Code's install copy (`~/.claude/plugins/cache/...`) carries that
@@ -1157,6 +1175,10 @@ def _run_opencode_v2_script(tmp_path, driver_js, hook_script_body):
     te_hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{bootstrap}" hook "$@"\n',
                        encoding="utf-8")
     os.chmod(te_hook, 0o755)
+    te_cli = root / "scripts" / "te"
+    te_cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{bootstrap}" cli "$@"\n',
+                      encoding="utf-8")
+    os.chmod(te_cli, 0o755)
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     env = dict(os.environ,
@@ -1371,3 +1393,72 @@ console.log(JSON.stringify({
     )
     assert len(next_exported["messages"]) == 2
     assert next_exported["messages"][1]["parts"][0]["tool"] == ""
+
+
+def test_opencode_v2_registers_slash_commands_and_returns_cli_output(tmp_path):
+    """opencode 2.x's command transform gives the plugin `/tokeneconomizer/<command>`; each
+    command runs `te` with the typed arguments and submits its output to the session."""
+    hook_py = (
+        "import sys\n"
+        "if sys.argv[1] == 'cli':\n"
+        "    print('CLI:' + '|'.join(sys.argv[2:]))\n"
+        "else:\n"
+        "    print('{}')\n"
+    )
+    driver = """
+const { pathToFileURL } = await import("node:url");
+const plugin = (await import(pathToFileURL(process.argv[1]).href)).default;
+const work = process.argv[2];
+const defs = {};
+const sent = [];
+const teardown = await plugin.setup({
+  location: { directory: work },
+  command: {
+    transform: async (cb) => {
+      cb({ add: (definition) => { defs[definition.name] = definition; } });
+    },
+  },
+  session: {
+    hook: async () => {},
+    prompt: async (input) => { sent.push(input); },
+  },
+  tool: { hook: async () => {} },
+  event: {
+    subscribe: async function* ({ signal }) {
+      while (!signal.aborted) await new Promise((r) => setTimeout(r, 10));
+    },
+  },
+});
+
+await defs["tokeneconomizer/status"].execute({
+  sessionID: "s1", prompt: { text: "" }, delivery: "steer",
+});
+await defs["tokeneconomizer/config"].execute({
+  sessionID: "s1", prompt: { text: "set microskills=on" }, delivery: "queue",
+});
+
+teardown();
+console.log(JSON.stringify({
+  names: Object.keys(defs),
+  descriptions: Object.values(defs).map((d) => d.description),
+  sent,
+}));
+"""
+    got = _run_opencode_v2_script(tmp_path, driver, hook_py)
+    assert sorted(got["names"]) == [
+        "tokeneconomizer/config",
+        "tokeneconomizer/microskills",
+        "tokeneconomizer/repos",
+        "tokeneconomizer/status",
+    ]
+    assert all(got["descriptions"])
+    assert len(got["sent"]) == 2
+    status = got["sent"][0]
+    assert status["sessionID"] == "s1"
+    assert status["delivery"] == "steer"
+    assert "CLI:--host|opencode|--cwd|" in status["text"]
+    assert "|--argline|status\n" in status["text"]
+    assert "Show this output verbatim" in status["text"]
+    config = got["sent"][1]
+    assert config["delivery"] == "queue"
+    assert "|--argline|config set microskills=on\n" in config["text"]

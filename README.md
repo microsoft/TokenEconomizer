@@ -174,7 +174,8 @@ Copilot updates, run `/tokeneconomizer:toolprune refresh-catalog`.
 pi install git:github.com/microsoft/TokenEconomizer
 ```
 
-Start `pi` and run `/te status`.
+Start `pi` and run `/te status`. oh-my-pi (`omp`), a Pi fork, loads the same extension, and its
+sessions are kept with Pi's (as reported in #166; not yet run here).
 
 **Factory Droid** (experimental; micro-skills, the loop guard and session cost, not tool pruning)
 
@@ -265,11 +266,13 @@ ln -s "$PWD/TokenEconomizer/plugin/opencode/tokeneconomizer.ts" ~/.config/openco
 
 The one file serves both generations: opencode 1.x reads its `server` entry, 2.x its `setup`.
 Start `opencode` and send a prompt, then check in the repository with
-`~/.tokeneconomizer/bin/te --host opencode status`. opencode has no plugin commands, so the
-plugin's commands run from a terminal.
+`~/.tokeneconomizer/bin/te --host opencode status`, or in an opencode 2.x session with
+`/tokeneconomizer/status` (the plugin also registers `/tokeneconomizer/microskills`,
+`/tokeneconomizer/config` and `/tokeneconomizer/repos`). On 1.x the plugin's commands run from a
+terminal.
 
-**Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI and one-shot
-runs)
+**Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI, the terminal
+UI, the Desktop app, one-shot runs, gateway sessions and `cron`)
 
 ```sh
 git clone https://github.com/microsoft/TokenEconomizer.git
@@ -312,7 +315,7 @@ uninstalling, using Copilot with your own model key, and troubleshooting.
 | Cursor Agent (experimental) | 3.24.9 and cursor-agent 2026.11.05, macOS and Linux (below) | not tested |
 | Grok Build (experimental) | 1.0.70 | not tested |
 | opencode (experimental) | 1.19.5 and 2.2.0 | not tested |
-| Hermes Agent (experimental) | 0.22.5 | not tested |
+| Hermes Agent (experimental) | 0.22.5; the terminal UI on 1.0.2 | not tested |
 | Antigravity CLI (experimental) | agy 1.5.1 and 1.5.2, Windows 11, macOS and Linux | not tested |
 | Factory Droid (experimental) | 0.233.0, macOS (below) | not tested |
 | DeepSeek Harness (experimental) | dsh 0.2.2-rc.5, macOS (below) | not tested |
@@ -340,10 +343,11 @@ have not been tested yet.
   public interface, and only micro-skills' LLM-free facts are supported: the plugin makes no model call
   through `agy`. See [its limits](plugin/README.md#antigravity-cli).
 - **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
-  model and one free real model, on the classic CLI and one-shot runs only. Micro-skills and a
-  redirect reaching a real model are verified there; the still-stuck notice reaching a person is
-  not. Its other surfaces (the Ink TUI, the Desktop app, messaging platforms, cron) and
-  subagents are ignored, and tool pruning is not available. See
+  model and one free real model, on the classic CLI and one-shot runs only; the terminal UI on
+  1.0.2, with a scripted model. Micro-skills and a redirect reaching a real model are verified
+  there; the still-stuck notice reaching a person is not. Desktop on 1.0.3 was run against the real
+  gateway with a scripted model, not in the app itself; gateway and `cron` sessions have offline
+  coverage only. ACP and subagents are ignored, and tool pruning is not available. See
   [its limits](plugin/README.md#hermes-agent).
 - **Factory Droid** support is experimental: it was tested on 0.233.0 only, on macOS. Droid
   documents the hook contract this adapter uses, and the plugin's own hook output is covered by
@@ -368,7 +372,7 @@ commands. They have the same names on every agent; only the way you type them di
 | Claude Code, Copilot CLI | `/tokeneconomizer:<command>` |
 | Codex | `$tokeneconomizer:<command>` |
 | Pi | `/te <command>` |
-| opencode | from a terminal: `~/.tokeneconomizer/bin/te --host opencode <command>` |
+| opencode | 2.x: `/tokeneconomizer/<command>` (`status`, `microskills`, `config`, `repos`); 1.x: from a terminal, `~/.tokeneconomizer/bin/te --host opencode <command>` |
 | Cursor Agent | from a terminal: `~/.tokeneconomizer/bin/te --host cursor <command>` |
 | Grok Build | from a terminal: `~/.tokeneconomizer/bin/te --host grok <command>` |
 | Hermes Agent | from a terminal: `~/.tokeneconomizer/bin/te --host hermes <command>` |
@@ -475,13 +479,13 @@ repository have been idle for *q* minutes (or, at the latest, a day after the li
 conversation resumed after its tools change must write its whole history to the prompt cache again
 instead of reading it, and after an idle hour that cache has expired anyway.
 
-On Claude Code, the plugin can also learn from a repository's earlier sessions, read from Claude
-Code's own logs oldest first and without any model call. This is off by default, and a
-repository's history is read only before the plugin has learned from any session there, so turn
-it on right after installing: with `config set history_import=on --global`, the first session in
-each repository reads that repository's earlier sessions in the background (see [Earlier
-sessions](plugin/README.md#earlier-sessions)). A deny list that rests on those earlier sessions
-waits for `toolprune apply`, even under `auto`.
+On Claude Code, Droid and Pi (omp too), the plugin can also learn from a repository's earlier
+sessions, read from the agent's own logs oldest first and without any model call. This is off by
+default, and a repository's history is read only before the plugin has learned from any session
+there, so turn it on right after installing: with `config set history_import=on --global`, the
+first session in each repository reads that repository's earlier sessions in the background (see
+[Earlier sessions](plugin/README.md#earlier-sessions)). A deny list that rests on those earlier
+sessions waits for `toolprune apply`, even under `auto`.
 
 Besides `on` and `off`, two modes are useful: `toolprune=propose` only proposes the deny list, and
 nothing changes until you run `toolprune apply`; `microskills=envfacts` learns facts only from

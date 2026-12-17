@@ -1,11 +1,12 @@
 """Importing a repository's sessions from before the plugin, from the agent's own session logs.
 
 The plugin learns from sessions it sees end. Claude Code keeps every session's log
-(`~/.claude/projects/<folder>/<session id>.jsonl`, or under `$CLAUDE_CONFIG_DIR`), so the
-sessions a repository ran before the plugin was installed can be folded too, once, and learning
-starts at install rather than some sessions later. `te history import` does it; with
-`history_import` on (it is off by default), the first session start in a repository starts it
-by itself, in a detached process.
+(`~/.claude/projects/<folder>/<session id>.jsonl`, or under `$CLAUDE_CONFIG_DIR`), and so do
+Droid, Pi and its fork omp (where: each host's `history` in `hosts.py`), so the sessions a
+repository ran before the plugin was installed can be folded too, once, and learning starts at
+install rather than some sessions later. `te history import` does it; with `history_import` on
+(it is off by default), the first session start in a repository starts it by itself, in a
+detached process.
 
 Which logs are this repository's: each log's recorded directory is keyed with `repo_identity`,
 as a live session's is. Where that directory no longer exists (a moved checkout, a renamed
@@ -16,6 +17,7 @@ taken for `widget`. Left out: a log written in the last `fold.STALE_S` (its sess
 running), one already folded or recorded by the plugin's own hooks, one with no prompt, one over
 `MAX_BYTES`, one older than `history_days`, and a one-prompt SDK run (`claude -p`, a script),
 whose restricted tools and long autonomous turns say little about the person's own sessions.
+(Pi's log does not tell a `pi -p` run apart, so those are read.)
 The newest `history_max_sessions` are kept, and folded oldest first.
 
 Time order is the point of most of what follows. Folding treats each session as the newest so
@@ -218,7 +220,7 @@ def _still_eligible(ctx, item):
     """Why a planned session is no longer to be imported (a resumed plan), or None."""
     sid = ctx.host.safe_session_id(item.get("id")) if isinstance(item, dict) else None
     path = item.get("path") if isinstance(item, dict) else None
-    if sid is None or not isinstance(path, str) or os.path.basename(path) != f"{sid}.jsonl":
+    if sid is None or not isinstance(path, str) or ctx.host.log_session_id(path) != sid:
         return "unsafe_id"
     if sid in (ctx.store.read("folded.json") or {}):
         return "already_folded"

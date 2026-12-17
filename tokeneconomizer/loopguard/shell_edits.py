@@ -152,6 +152,10 @@ def _sed_script_flag(t):
     return _short_script_flag(t, "ef", "i")
 
 
+# GNU sed is installed as `gsed` on macOS (Homebrew), next to the system's BSD `sed`.
+_SEDS = {"sed", "gsed"}
+
+
 # perl options whose value is the rest of the word: `-Ilib`, `-Mwarnings`, `-CSD`, `-F/,/` ...
 _PERL_VALUE_LETTERS = "IMmxdDCF"
 
@@ -301,7 +305,7 @@ def shell_edit_targets(cmd):
     found = [w for w in writes if _SOURCE_FILE.search(w)]
     for tokens in _bare(cmds):
         head = tokens[0].rsplit("/", 1)[-1]
-        if head == "sed":
+        if head in _SEDS:
             found += _inplace_files(
                 tokens, lambda t: bool(re.match(r"^(?:-[a-zA-Z]*i|--in-place)", t)),
                 _sed_script_flag)

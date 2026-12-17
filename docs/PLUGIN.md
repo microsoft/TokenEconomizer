@@ -49,15 +49,18 @@ stays pending. The next session start in the same repository or
 `te --host copilot fold --session <id>` can retry it. If the log is still missing on an attempt
 at least ten minutes after the session ended, the fold records it as unreadable.
 
-**Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, so the
+**Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, and so do
+Droid, Pi and its fork omp (whose sessions are Pi's: it loads the same extension, per #166), so the
 sessions a repository ran before the plugin was installed can be folded too: `te history
 import`, which the first session start in a repository runs by itself when `history_import` is
 on (it is off by default). Which
 logs are the repository's is decided as for a live session, by `repo_identity` of the directory
 each log records; where that directory is gone, by an exact match of the log's folder with the
-one Claude Code derives from the repository's root. A log written in the last ten minutes, one
+one Claude Code derives from the repository's root (Pi does not move a log with its directory,
+so there it is left out). A log written in the last ten minutes, one
 already folded or recorded by the plugin's hooks, one with no prompt, one over 256 MB, one older
-than `history_days`, and a one-prompt SDK run (`claude -p`) are left out, and the newest
+than `history_days`, and a one-prompt SDK run (`claude -p`; Pi's log does not tell one) are left
+out, and the newest
 `history_max_sessions` are folded, oldest first. Folding treats each session as the newest so
 far, so the import keeps time order: it runs only into a store with nothing folded yet (otherwise
 `history.json` records the skip, and `te history import` refuses with the reason); it holds the
@@ -344,6 +347,32 @@ settings would be):
 * Not yet exercised: `pi install git:github.com/…` against GitHub itself, which needs the
   root manifest pushed.
 
+**oh-my-pi (`omp`) — side calls verified live, 2026-12-01** (the person's own omp 19.4.0 and a
+temp install of the npm package `@oh-my-pi/pi-coding-agent` 19.1.1, both against an isolated
+copy of the person's agent dir in `PI_CODING_AGENT_DIR`, whose `mcp.json` holds their MCP
+servers: firecrawl, grep, ctx7, graphify, rea, cloudflare, github, …):
+
+* omp 19.1.1 rejects `--no-mcp` and `--no-prompt-templates` in one line, `Error: unknown flags:
+  --no-prompt-templates, --no-mcp`, so `pi_call`'s retry runs without both. That run still
+  started the person's MCP servers (stderr: `Warning: MCP server "gitlab" failed to connect:
+  HTTP 403 …`, `Warning: MCP server "coderabbit" failed to connect: HTTP 401 …`) and offered
+  the model 96 of their tools (`mcp__cloudflare_docs`, `mcp__github_search_repositories`,
+  `mcp__firecrawl_search`, `mcp__playwright_browser_navigate`, `mcp__rea_open_binary`, …;
+  171,429 input tokens). omp's own internal model calls turn MCP off with an SDK option
+  (`enableMCP: false`, `src/commit/agentic/agent.ts` in the package), which the CLI cannot
+  pass -- so omp before 19.2.0 cannot host a side call, and `pi_cli` does not choose it.
+* From 19.2.0 `--no-tools` is omp's own MCP off ("allow only the built-in tools named in
+  `--tools`; load no MCP, LSP, extensions, custom tools or memory"; in source it sets
+  `restrictToolNames`, which makes `enableMCP` false), and `PI_FLAGS` already passes it.
+* On 19.4.0, `pi_call`'s exact command after the retry — `omp --print --mode json
+  --no-session --no-tools --no-extensions --no-skills --no-context-files --offline --
+  <prompt>` in a throwaway directory — started none of the person's MCP servers (stderr
+  empty, where 19.1.1 had warned) and offered the model no tool (it could name none; 516
+  input tokens, where 19.1.1's 96 tools had made 171,429). The plugin's own `pi_call` through
+  `omp` returned its text and usage (`trace.pi_json_reply`), 528 effective tokens.
+* Not yet exercised here: installing the plugin into omp and a session in it. #166 reports
+  omp loading the Pi extension and its sessions folding under `pi`.
+
 **opencode 1.19.5 and 2.2.0 — verified live, 2026-10-29** (scripted local model endpoint; on
 1.19.5 also the free `opencode/big-pickle`; the 2.x entry also runs against 2.2.5 in CI):
 
@@ -375,6 +404,12 @@ settings would be):
   service's other plugins — this one included — cannot fire inside them) and `bash`, `edit`,
   `webfetch`, `websearch` denied; a `read`, `task` or `*` denial stalls 1.19.5 at start-up. On
   2.x a reply that used no tool carries no usage, so its cost is estimated.
+* Slash commands (2.x only; reported live on 2.5.1 in #411, 2026-12-15): `ctx.command.transform`
+  registers `/tokeneconomizer/status`, `microskills`, `config` and `repos` (the same
+  `CommandInvocation` type is in `@opencode/plugin` 2.2.5). A command's `execute` returns
+  nothing to show, so the plugin runs `te --host opencode --cwd <directory> --argline …` and
+  submits its output with `ctx.session.prompt`, asking the model to show it verbatim: one model
+  turn, as on Claude Code. 1.x has no command transform.
 
 **End to end, as a new user, 2026-10-14** — on each agent a fresh home followed `README.md` and
 this plugin's guide step by step (Claude Code 2.1.300, Codex 0.153.1, Copilot CLI 1.0.83, Pi
@@ -760,6 +795,34 @@ was not.)
   portable Agent Plugin carries no hooks. `llm_request` middleware did remove a tool from the wire
   (20 to 19), and `sessions.tool_names` records each session's list, so it is a possible route.
 
+**Hermes Agent 1.0.2 -- verified 2026-12-11**, the terminal UI only, from the source at its tag and
+from a `hermes --tui` run with an isolated `HERMES_HOME` against the scripted endpoint the tests
+use.
+
+* A TUI session's row is `source` `local`, `created_source` `tui`, with the directory it was
+  started in as `cwd`. `HERMES_TUI=1` and `display.interface: tui` start the same TUI
+  (`hermes_cli/main.py`). The plugin follows `created_source` `tui` as it does `cli`.
+* Hooks run as for the classic CLI: in a two-turn session the guard saw the first turn's three
+  tool calls, and `/exit` folded it once, as one two-turn session.
+* Closing a TUI session through the gateway fires `on_session_finalize`, then for `/new`
+  `on_session_reset` with `old_session_id` (`gateway/session_viewer_close.py`). The TUI's sidecar
+  (`tui_gateway/`) also fires `on_session_reset` with only the id of the session it opens or
+  rebuilds (`tui_gateway/session_registry.py`), and finalizes that session when it closes.
+* A TUI chat can be moved to another folder by the `desktop_project` tool at the end of a turn
+  (`gateway/local_desktop_ui.py`), which a CLI chat cannot.
+
+**Hermes Agent 1.0.3 -- Desktop, reported in #402, 2026-12-14**, against the real gateway over
+WebSocket with a scripted local model on macOS (the Electron UI itself was not run):
+
+* Desktop sessions' rows in `state.db` have `source` `gui` or `local`; both have
+  `created_source` `desktop`. The plugin follows `created_source` `desktop` as it does `cli`.
+* The same sidecar as the terminal UI's (`tui_gateway/session_registry.py`) fires
+  `on_session_reset` with only the id of the session it opens or rebuilds; closing the session
+  with `session.detach` finalizes it, then fires a reset naming it as `old_session_id`. Two
+  two-turn conversations each folded once, with two prompts and two requests.
+* A fact seeded in `injection.json` between the two conversations was in both system prompts
+  of the second and in neither of the first.
+
 **Grok Build 1.0.70 -- verified 2026-11-05**, from its docs (`user-guide/10-hooks.md`, `09-plugins.md`,
 `14-headless-mode.md`) and from hook payloads and session files of live `grok -p` runs:
 
@@ -957,11 +1020,13 @@ Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
   `merged/`, displaced learned state to `premerge-*`. `te repos merge KEY [INTO]` joins two by
   hand, for state whose checkouts are gone.
 
-Besides the logs of the sessions whose hooks it sees, the plugin reads Claude Code's own logs
+Besides the logs of the sessions whose hooks it sees, the plugin reads the agent's own logs
 once per repository, for the import of its earlier sessions (with `history_import` on, or `te
 history import`; off by default):
 the head of each log under `~/.claude/projects/` (or `CLAUDE_CONFIG_DIR`, and `history_dirs`), to
-tell which are the repository's, and those in full.
+tell which are the repository's, and those in full. On Droid it reads `~/.factory/sessions/`, and
+on Pi `~/.pi/agent/sessions/` (or `PI_CODING_AGENT_DIR`) and `~/.omp/agent/sessions/`, the same
+way.
 
 The state directory, like the agents' own session logs it is derived from, is private to you:
 the plugin creates it `0700` and its files `0600`, and tightens a looser one it finds.
@@ -1048,8 +1113,9 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   never gets it), and the ledger counts it as injected from `SessionStart`. A turn interrupted
   with Ctrl+C is closed by the next prompt, not by an event. Side calls leave a session under
   `~/.grok/sessions/`; xAI models are priced on the fallback curve.
-* **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, one-shot
-  runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`; verified with a scripted model and one free real model. Its limits are listed in
+* **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, the terminal
+  UI, Desktop, one-shot runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`;
+  verified with a scripted model and one free real model. Its limits are listed in
   `plugin/README.md`.
 * **Antigravity CLI (`agy`, experimental)** — micro-skills' LLM-free facts, tested against
   `agy` 1.5.1 and 1.5.2 on Windows 11, macOS, and Linux, using its installed hook documentation;

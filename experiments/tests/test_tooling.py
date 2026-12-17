@@ -387,6 +387,30 @@ def test_inspect_usage_counts_goal_items(tmp_path):
     assert u["attempted"]["goals"] == 2 and u["completed"]["goals"] == 2
 
 
+def test_inspect_usage_counts_codex_namespaced_tools(tmp_path):
+    names = {"goals": ("goals__create_goal", "goals__get_goal", "goals__update_goal"),
+             "collaboration": ("multi_agent_v1__spawn_agent", "collaboration__send_message"),
+             "request_user_input": ("message_user__request_user_input",)}
+    items = []
+    for name in (n for group in names.values() for n in group):
+        items += [{"type": "function_call", "id": f"direct-{name}", "status": "completed",
+                   "name": name},
+                  {"type": "custom_tool_call", "id": f"exec-{name}", "status": "completed",
+                   "name": "exec", "input": f"await tools.{name}({{}});"}]
+    # Another server's tool, a tool in the wrong namespace and shell text are not the package.
+    items += [{"type": "function_call", "id": "other", "status": "completed",
+               "name": "other__get_goal"},
+              {"type": "custom_tool_call", "id": "mcp", "status": "completed", "name": "exec",
+               "input": "await tools.mcp__tracker__get_goal({}); await tools.goals__spawn_agent({});"},
+              {"type": "command_execution", "id": "shell", "status": "completed",
+               "command": "echo 'tools.goals__get_goal({})'"}]
+    path = str(tmp_path / "t.jsonl")
+    write_codex_transcript(path, items)
+    u = cu.inspect_usage(path)
+    for capability, group in names.items():
+        assert u["attempted"][capability] == u["completed"][capability] == 2 * len(group)
+
+
 def test_harness_emits_the_goals_toggle_and_the_cli_accepts_the_whole_mask():
     from te_harness import codex
     top, tables = codex.config_toggles(["goals"])
