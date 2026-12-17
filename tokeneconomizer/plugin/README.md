@@ -21,6 +21,7 @@ What happens at each hook, and how each agent was verified to behave, is in
 | `repos.py` | which repository's state a session belongs to over time: session pins, `te repos`, `repos migrate` and `merge` |
 | `adapter.py` | the `DomainAdapter` for a real repository |
 | `accounting.py` | the session ledger |
+| `feedback.py` | `te feedback`: the counts-only summary, sending it with the person's answers (or a filled-in form link), and when and how the plugin asks: a turn continued for the model to ask, the questions for Pi's dialogs, or a session-start line |
 | `sidecall.py`, `judge.py` | the plugin's model calls (the loop guard's judge, micro-skills' proposer) through the agent's own CLI, off the hook's critical path |
 | `repomap.py`, `repomap_gen.py` | the opt-in repository map |
 | `probe.py` | `te --host copilot probe`: the plugin end to end in real Copilot sessions |
