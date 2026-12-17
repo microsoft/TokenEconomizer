@@ -365,7 +365,12 @@ after the loop guard's redirect gets a notice: press **Esc** to abort it, or Ctr
 on your default model (`paid_model` names another). If that model's provider comes from an
 extension (a company gateway, a package's provider), list the extension's file in
 `pi_extensions` so the calls can reach it; it loads with no tools. If the first `pi` on your PATH
-is a wrapper the calls should not run, set `pi_cli` to the real one.
+is a wrapper the calls should not run, set `pi_cli` to the real one. oh-my-pi's `omp` runs the
+same calls: inside an omp session it is preferred, and with no `pi` on PATH `pi_cli` falls back
+to it; a side call leaves out the flags that CLI reports unknown (`--no-prompt-templates`,
+`--no-mcp`). Only `omp` 19.2.0 or newer is chosen -- there `--no-tools` turns MCP off as well --
+and what has been run on omp itself is one such side call on 19.4.0, its text and usage read
+back ([docs/PLUGIN.md](../docs/PLUGIN.md)); the plugin is not yet installed into omp.
 
 **Update.** `pi update --extensions` (plain `pi update` does not update extensions).
 
@@ -510,10 +515,11 @@ the side call denies only `bash`, `edit`, `webfetch` and `websearch`.
 
 Experimental, and narrower than the other agents: **micro-skills and the loop guard**, on Hermes's
 **classic CLI** (`hermes`, `hermes chat`), **one-shot runs** (`hermes -z`, `hermes chat --oneshot`),
-the **Desktop app**, gateway sessions (the API server and messaging platforms such as Discord and
-Telegram) and `cron` runs, with `terminal.backend: local`. The gateway and `cron` sessions have
-been exercised against a recorded `state.db` and not against a live platform. Where Hermes has
-`register_command`, `/te` runs the command line below.
+the **terminal UI** (`hermes --tui`), the **Desktop app**, and gateway sessions (the API server and
+messaging platforms such as Discord and Telegram) and `cron` runs, with `terminal.backend: local`.
+Tested on 0.22.5; the terminal UI on 1.0.2 only, in one live session with a scripted model. Desktop,
+the gateway and `cron` sessions have been exercised against a recorded `state.db` and not against a
+live platform. Where Hermes has `register_command`, `/te` runs the command line below.
 
 **1. Install.** Link the plugin directory, keeping it next to `scripts/` and `lib/`, enable it, and
 restart the gateway, which is what runs your sessions:
@@ -541,12 +547,12 @@ the gateway restarts from a shell where it is set. Settings made with `te config
 **How it hands a session over.** When a session is folded, the plugin copies its rows from
 Hermes's `state.db`, read-only, to `~/.tokeneconomizer/hermes-sessions/<id>.json`, which is private
 to you and holds the tool calls and their results; a prompt is kept as a placeholder, and what the
-model replied is not kept. A one-shot run is folded when its turn ends. A classic CLI or Desktop
-session is folded when Hermes finalizes it. If the terminal or gateway dies mid-turn, the next
-session in that repository folds the unfinished one once its hooks have been
-quiet for 10 minutes. A session whose rows cannot be read then stays unfolded and is tried again at
-each later start in that repository, for a week after its last hook; after that it is recorded as
-unreadable.
+model replied is not kept. A one-shot run is folded when its turn ends. A session in the classic CLI,
+the terminal UI or Desktop is folded when Hermes finalizes it. One that never reaches an end (a
+killed terminal, a gateway that died in a turn) is folded by the next session's start in that
+repository, once its hooks have been quiet for 10 minutes. A session whose rows cannot be read then
+stays unfolded and is tried again at each later start in that repository, for a week after its last
+hook; after that it is recorded as unreadable.
 
 **Which repository.** Each session names its own directory, so sessions in different repositories
 can run at once in the one gateway; the gateway's working directory and `TERMINAL_CWD` are never
@@ -612,10 +618,14 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
 * A session resumed after it was folded: its later turns are neither learned from nor priced, since
   a session folds once. That rule is shared by every agent. It matters more here, because a one-shot
   run folds as soon as its turn ends, so `hermes -c` after `hermes -z` always lands on it.
+* Sessions created over ACP are ignored, on purpose: nothing has been verified there. So are
+  subagents, whose tokens are counted with their session and whose tool calls are not.
 * Desktop is tested offline only, using the `gui` and `local` rows seen on Hermes 1.0.3. Both have
   `created_source` set to `desktop`. Rebuilding the agent does not end the conversation.
-* The Ink TUI (`--tui`) and ACP are ignored, on purpose: nothing has been verified there.
-  So are subagents, whose tokens are counted with their session and whose tool calls are not.
+* In the terminal UI, a chat moved to another folder (`desktop_project`) keeps the repository it
+  started in; resuming another session ends the one it leaves, so if that one is resumed later, its
+  new turns are not learned from; and a notice at a session's end is not shown, since the gateway
+  has no viewer left to show it.
 * Remote terminal backends, named profiles and `plugins.isolation: host`.
 * Tool pruning. Hermes has no per-repository tool setting. `llm_request` middleware removed a tool
   from a request in a probe, but keeping a session's list stable across its cache has not been built.
@@ -878,6 +888,7 @@ and are shared by every agent working in it. The examples use Claude Code's form
 | `toolprune_protect` | none | tools never left out however long they go unused, by name or pattern (`mcp__headroom__*`), separated by commas (on Codex, capability packages: `collaboration`, `goals`, `image_media`); a deny rule the plugin added for one is removed at the next fold, and rules you wrote are never touched |
 | `loopguard_aggr` | `default` | the guard's threshold preset: `conservative`, `default` or `aggressive` |
 | `loopguard_nudges` | `1` | redirects per turn before the guard only tells you |
+| `loopguard_single_pass` | `off` | when on, ask the stuck judge for the redirect in the same model call instead of running a separate redirect-writer call (when judge and redirect use the same non-local route); falls back to the separate writer if no redirect is returned |
 | `loopguard.<name>` | from the preset | one guard threshold, set by hand (below) |
 
 The guard looks for a turn that keeps editing the same files and hitting the same failures. It
@@ -947,7 +958,7 @@ first session there ends.
 | `local_roles` | `judge` | which side calls `local_model` takes: `judge`, `nudge` (the redirect writer), `proposer`, separated by commas |
 | `local_judge_confidence` | `0.9` | how sure a stuck verdict from the on-device judge must be to count; below it the turn is spared |
 | `pi_extensions` | `""` | Pi only: extension files (comma-separated paths) the plugin's own calls load, for a model whose provider an extension registers |
-| `pi_cli` | `""` | Pi only: the `pi` the plugin's own calls run; empty: the first on PATH |
+| `pi_cli` | `""` | Pi only: the `pi` the plugin's own calls run; empty: the first `pi` on PATH, else oh-my-pi's `omp` (inside an omp session, `omp` first) |
 | `tool_roles` | none | tools the mechanisms do not know by name, each given the role of a built-in one: `tool=role` entries separated by commas, a tool by name or pattern, a role `shell`, `edit` or `read` (`mcp__serena__replace_content=edit,mcp__serena__execute_shell_command=shell`). Micro-skills read a shell tool's commands, and an edit tool's file counts as edited; tool pruning still knows each tool by its own name |
 | `feedback` | `ask` | `off`: the plugin never asks for feedback, and `status` leaves the command out; the command still works ([Feedback](../README.md#feedback)) |
 | `shadow` | `false` | decide and log everything, act on nothing |
@@ -1030,8 +1041,8 @@ a token). No call is sent file contents or your prompts:
 
 | Call | When | What it reads | Prompt |
 |---|---|---|---|
-| Judge | in a turn that shows signs of looping, one call at a time, at most every 5 tool calls; after each "not stuck" answer the gap grows by 5 calls, up to 20 | the turn's last 24 actions (tool names, commands cut to 90 characters, edited file names, error signatures), its counts of edits, failing outputs and test runs, and how long this repository's turns usually are | at most about 1,500 tokens; the reply is a one-line verdict |
-| Redirect writer | right after the judge finds the turn stuck, at least `loopguard.judge_confidence` (0.7) sure | the judge's digest | at most about 1,500 tokens; the reply is 2 to 4 sentences |
+| Judge | in a turn that shows signs of looping, one call at a time, at most every 5 tool calls; after each "not stuck" answer the gap grows by 5 calls, up to 20 | the turn's last 24 actions (tool names, commands cut to 90 characters, edited file names, error signatures), its counts of edits, failing outputs and test runs, and how long this repository's turns usually are | at most about 1,500 tokens; the reply is a one-line verdict (plus the redirect when `loopguard_single_pass` is `on` on the same non-local route) |
+| Redirect writer | right after the judge finds the turn stuck, at least `loopguard.judge_confidence` (0.7) sure (skipped when `loopguard_single_pass` is `on` on the same non-local route and the judge already wrote it) | the judge's digest | at most about 1,500 tokens; the reply is 2 to 4 sentences |
 | Fact proposer | with `microskills=on` (or `distiller`), once every `microskills_propose_every` (3) sessions | digests of the last 8 sessions (for each: up to 12 command shapes, 6 checks and 6 failing commands with their error lines, all cut to 80 or 120 characters, and the edited files' names), and the facts already learned | a few thousand tokens, more when those sessions edited many files; the reply is a few facts and the patterns that test them |
 
 Each call is one request through the agent's CLI, which adds its own fixed instructions to the

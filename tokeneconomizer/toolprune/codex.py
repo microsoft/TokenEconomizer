@@ -52,6 +52,20 @@ _NAME_TO_CAPABILITY = {
     for capability, names in _ITEM_TYPES_BY_CAPABILITY.items()
     for name in names
 }
+# Codex 0.177 keeps these tools in namespaces, and in code mode a namespaced tool is called
+# `<namespace>__<tool>` (`tools.goals__get_goal(`). Only Codex's own namespaces count: an MCP
+# server's tool of the same name is not the package.
+_CODEX_NAMESPACES = {
+    "goals": "goals",
+    "multi_agent_v1": "collaboration",
+    "collaboration": "collaboration",
+    "message_user": "request_user_input",
+}
+_NAME_TO_CAPABILITY.update({
+    f"{namespace}__{name}": capability
+    for namespace, capability in _CODEX_NAMESPACES.items()
+    for name in _ITEM_TYPES_BY_CAPABILITY[capability]
+})
 _NESTED_TOOL_RE = re.compile(r"\btools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
 

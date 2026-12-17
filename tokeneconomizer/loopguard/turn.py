@@ -95,8 +95,10 @@ VERIFY_RE = re.compile(
     r"bun\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|"
     r"(?:mvn|mvnw|\./mvnw)" + _UNLESS_MVN_SKIPS_TESTS + r"\s+(?:\S+\s+)*test|"
     # also a Gradle subproject's test task by its path, `./gradlew :app:test`, but not an
-    # option's value (`--exclude-task=:app:test`) or a task of a subproject named `test`
-    r"(?:gradle|gradlew|\./gradlew)" + _GRADLE_TASKS + r"(?!-)(?:\S*:)?test(?!:)|"
+    # option's value (`--exclude-task=:app:test`) or a task of a subproject named `test`;
+    # Android's variant tasks too (`:app:testDebugUnitTest`, `connectedDebugAndroidTest`)
+    r"(?:gradle|gradlew|\./gradlew)" + _GRADLE_TASKS
+    + r"(?!-)(?:\S*:)?(?:test(?:\w*UnitTest)?|connected\w*AndroidTest)(?!:)|"
     # make's own options and variables before the target (`make -j8 check`, `make -C build
     # test`, `make V=1 test`, `make -j$(nproc) check`, whose `$(nproc)` reaches here as
     # `$ nproc`). They are case-sensitive. `-C`, `-f`, `-I`, `-o` and `-W` always take a value,
@@ -148,7 +150,7 @@ _NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|--list
 # or a failing `uv run --extra test pytest` is no verification and its turn ends green.
 _LAUNCHER_OPTIONS = (r"(?:--with(?:-editable|-requirements)?|--extra|--(?:only-|no-)?group|"
                      r"--python|-p|--package|--project|--directory|--env-file|--index|"
-                     r"--pyproject)(?:=|\s+)[^\s-]\S*"
+                     r"--pyproject|--from|--spec)(?:=|\s+)[^\s-]\S*"
                      r"|--|--?[A-Za-z][\w-]*(?:=\S+)?")
 # What may precede the command itself: `FOO=1 timeout 60 npm test`, `env -u VAR`, `nice -n 10`,
 # `sudo -u bob`, `time -p`, and a launcher that runs it in the project's environment, `uv run
@@ -180,6 +182,9 @@ _PREFIX_RE = re.compile(r"^\s*(?:(?:\w+=\S*|nohup|command(?:\s+-p)?(?:\s+--)?|"
                         r"tls-root-certs))(?:=|\s*)[^\s-]\S*|"
                         r"(?!-[A-Za-z]*n[A-Za-z]*(?:\s|$)|--dry-run(?:\s|$))-[-\w]*(?:=\S*)?))*|"
                         r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run|npx|bunx|"
+                        # the tool launchers microskills reads too (`observe._TOOL_LAUNCH_RE`):
+                        # `uvx pytest`, `uv tool run --from pytest pytest`, `pipx run pytest`
+                        r"uvx|uv\s+tool\s+run|pipx\s+run|"
                         r"(?:npm|pnpm|yarn)\s+(?:exec|dlx)|bundle\s+exec|xvfb-run)"
                         r"(?:\s+(?:" + _LAUNCHER_OPTIONS + r"))*|"
                         # rtk's prefix, `rtk pytest`, `rtk proxy npm test` (trace.RTK_WORDS)
@@ -217,7 +222,7 @@ _QUIET_HEADS = frozenset({
     "cat", "head", "tail", "less", "more", "wc", "sort", "uniq", "cut", "tr", "nl", "column",
     "ls", "tree", "pwd", "stat", "file", "du", "which", "type", "whereis", "grep", "egrep",
     "fgrep", "rg", "ag", "jq", "find", "echo", "printf", "true", ":", "cd", "pushd", "popd",
-    "export", "source", ".", "set", "sed", "git"})
+    "export", "source", ".", "set", "sed", "gsed", "git"})
 _GIT_READS = frozenset({"show", "diff", "log", "status", "grep", "ls-files", "blame",
                         "rev-parse", "branch"})
 
@@ -231,7 +236,7 @@ def _quiet(stage):
         return False
     if head == "git":
         return len(words) > 1 and words[1] in _GIT_READS
-    if head == "sed":                                  # `sed -i` edits
+    if head in ("sed", "gsed"):                        # `sed -i` edits
         return not any(re.match(r"^(?:-[a-zA-Z]*i|--in-place)", w) for w in words[1:])
     if head == "find":
         return not {"-delete", "-exec", "-execdir", "-ok"} & set(words[1:])
@@ -332,6 +337,9 @@ _RUN_FAILED_RE = re.compile("|".join((
     r"^\s*[1-9]\d* failing\b",                                      # mocha
     r"^\s*[1-9]\d* failed\s*$",                                      # Playwright
     r"^(?:--- FAIL: |FAIL\t|FAIL$)",                                # go
+    # Bazel: `Executed 2 out of 2 tests: 1 test passes and 1 fails locally.`, or a target that
+    # failed to build, which runs none of its tests
+    r"^Executed \d+ out of \d+ tests?: (?:.*\b)?[1-9]\d* fails? (?:locally|remotely|to build)\b",
     r"^test result: FAILED",                                        # cargo
     r"^[ \t]*Failed![ \t]+-[ \t]+Failed:[ \t]*[1-9]\d*,[ \t]+Passed:[ \t]*\d+" + _VSTEST_TOTAL,
     r"^[ \t]*Test run summary: Failed!" + _MTP_COUNTS
@@ -356,6 +364,9 @@ _RUN_PASSED_RE = re.compile("|".join((
     r"^\s*\d+ passing\b",
     r"^\s*\d+ passed \(\d+(?:\.\d+)?(?:ms|s|m|h)\)",              # Playwright
     r"^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))",
+    # Bazel, when every test target passed, cached ones included: `Executed 0 out of 3 tests: 3
+    # tests pass.`
+    r"^Executed \d+ out of (?P<bazel_targets>\d+) tests?: (?P=bazel_targets) tests? pass(?:es)?\.",
     r"^test result: ok\.",
     r"^[ \t]*Passed![ \t]+-[ \t]+Failed:[ \t]*0,[ \t]+Passed:[ \t]*[1-9]\d*" + _VSTEST_TOTAL,
     r"^[ \t]*Test run summary: Passed!" + _MTP_COUNTS
@@ -606,6 +617,7 @@ class TurnGuard:
         abort, reason = assess_abort(self.st, envelope=envelope, judge=wired, thr=thr)
         if not abort:
             if (thr.get("nudge_on_ambiguous") and reason == "judge-ambiguous-spared"
+                    and envelope is not None and self.cum_turns >= envelope
                     and self.nudges_done < nudge_budget):
                 return self._stop("nudge", "ambiguous-past-envelope", envelope)
             return None

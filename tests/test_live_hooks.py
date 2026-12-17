@@ -420,12 +420,14 @@ def test_the_guard_redirects_then_tells_the_person_how_to_stop_on_every_agent(
         assert len(to_model) == 1                                      # the redirect alone
 
 
-def _fake_judges(monkeypatch, seen, stuck=True):
+def _fake_judges(monkeypatch, seen, stuck=True, confidences=(0.95,)):
     from tokeneconomizer.loopguard import judge as reflect
+    scores = iter(confidences)
 
     def judge(digest, runner, model="agent"):
         seen.append(digest)
-        return {"stuck": stuck, "confidence": 0.95, "reason": "loop", "_tokens": 1000.0}
+        confidence = next(scores, confidences[-1])
+        return {"stuck": stuck, "confidence": confidence, "reason": "loop", "_tokens": 1000.0}
 
     def writer(digest, runner, model="agent"):
         return {"text": "Read the failing assertion before editing again.", "_tokens": 300.0}
@@ -494,6 +496,49 @@ def test_the_judge_decides_every_redirect_but_the_backstops(env, repo, monkeypat
     assert first and first[0] + 1 < 25
     assert judged[first[0]]["hookSpecificOutput"]["additionalContext"] == (
         "Read the failing assertion before editing again.")
+
+
+def test_an_ambiguous_verdict_waits_for_the_envelope(env, repo, monkeypatch):
+    env = dict(env, TE_LOOPGUARD_AGGR="aggressive")
+    store = store_for(env, repo)
+    store.write("envelope.json", {"resolved_turns": [60] * 5})
+    seen = []
+    _fake_judges(monkeypatch, seen, confidences=(0.4,))
+    outs = _turn(env, repo, "s", "red", stuck_calls(60))
+    # The job started before the envelope, but its verdict arrives right on it.
+    assert len(seen) > 1
+    assert _redirects(outs) == [59]
+    (nudge,) = [e for e in store.read_lines("events.jsonl") if e["kind"] == "nudge"]
+    assert nudge["tool_calls"] == nudge["envelope"] == 60
+    assert nudge["reason"] == "ambiguous-past-envelope"
+
+
+def test_an_ambiguous_verdict_cannot_nudge_without_an_envelope():
+    from tokeneconomizer import loopguard
+    # The hook normally leaves the judge off until it has an envelope.
+    guard = loopguard.TurnGuard()
+    thr = loopguard.scaled_thresholds("aggressive")
+
+    def judge(digest):
+        return {"stuck": True, "confidence": 0.4}
+
+    for _ in range(25):
+        assert guard.fold("Bash", {"command": "pytest -q"}, "FAILED tests/test_a.py::test_x",
+                          1, envelope=None, thr=thr, judge=judge) is None
+    assert guard.judge_calls and not guard.events
+
+
+def test_an_ambiguous_verdict_counts_the_whole_turn_after_a_nudge(env, repo, monkeypatch):
+    env = dict(env, TE_LOOPGUARD_AGGR="aggressive", TE_LOOPGUARD_NUDGES="2")
+    store = store_for(env, repo)
+    store.write("envelope.json", {"resolved_turns": [60] * 5})
+    _fake_judges(monkeypatch, [], confidences=(0.4, 0.95, 0.4))
+    outs = _turn(env, repo, "s", "red", stuck_calls(60))
+    first, second = [e for e in store.read_lines("events.jsonl") if e["kind"] == "nudge"]
+    assert first["reason"].startswith("judge-stuck@0.95:") and first["tool_calls"] < 60
+    # The first nudge reset the segment, not the turn's call count.
+    assert second["reason"] == "ambiguous-past-envelope" and second["tool_calls"] == 60
+    assert _redirects(outs) == [first["tool_calls"] - 1, 59]
 
 
 def test_the_judge_is_not_asked_before_the_repository_is_learned(env, repo, monkeypatch):

@@ -252,8 +252,8 @@ Start `opencode` and send a prompt, then check in the repository with
 `~/.tokeneconomizer/bin/te --host opencode status`. opencode has no plugin commands, so the
 plugin's commands run from a terminal.
 
-**Hermes Agent** (experimental; micro-skills and the loop guard for the classic CLI, the Desktop
-app, one-shot runs, gateway sessions and `cron`)
+**Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI, the terminal
+UI, the Desktop app, one-shot runs, gateway sessions and `cron`)
 
 ```sh
 git clone https://github.com/microsoft/TokenEconomizer.git
@@ -295,7 +295,7 @@ uninstalling, using Copilot with your own model key, and troubleshooting.
 | Cursor Agent (experimental) | 3.24.9 and cursor-agent 2026.11.05, macOS and Linux (below) | not tested |
 | Grok Build (experimental) | 1.0.70 | not tested |
 | opencode (experimental) | 1.19.5 and 2.2.0 | not tested |
-| Hermes Agent (experimental) | 0.22.5 | not tested |
+| Hermes Agent (experimental) | 0.22.5; the terminal UI on 1.0.2 | not tested |
 | Antigravity CLI (experimental) | agy 1.5.1 and 1.5.2, Windows 11, macOS and Linux | not tested |
 | Factory Droid (experimental) | 0.233.0, macOS (below) | not tested |
 
@@ -321,11 +321,11 @@ have not been tested yet.
   macOS, and Linux. It was written against agy's hook contract and transcript format, which are not a
   public interface, and only micro-skills' LLM-free facts are supported: the plugin makes no model call
   through `agy`. See [its limits](plugin/README.md#antigravity-cli).
-- **Hermes Agent** support is experimental. The classic CLI and one-shot runs were tested on
-  0.22.5 with a scripted local model and one free real model. Micro-skills and a
-  redirect reaching a real model are verified there; the still-stuck notice reaching a person is
-  not. Desktop, gateway and `cron` sessions have offline coverage only. The Ink TUI, ACP and
-  subagents are ignored, and tool pruning is not available. See
+- **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
+  model and one free real model, on the classic CLI and one-shot runs only; the terminal UI on
+  1.0.2, with a scripted model. Micro-skills and a redirect reaching a real model are verified
+  there; the still-stuck notice reaching a person is not. Desktop, gateway and `cron` sessions have
+  offline coverage only. ACP and subagents are ignored, and tool pruning is not available. See
   [its limits](plugin/README.md#hermes-agent).
 - **Factory Droid** support is experimental: it was tested on 0.233.0 only, on macOS. Droid
   documents the hook contract this adapter uses, and the plugin's own hook output is covered by

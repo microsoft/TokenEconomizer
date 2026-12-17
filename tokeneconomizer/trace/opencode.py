@@ -23,6 +23,8 @@ tokens}` for an answer, whose `content` holds `text` parts and `{type: "tool", i
 import json
 import os
 
+from .usage import FIELDS, split_by_model
+
 
 def _content_text(content):
     if isinstance(content, list):
@@ -171,7 +173,7 @@ def opencode_session_usage(path):
     """Token breakdown of an opencode session, plus opencode's own cost estimate."""
     totals = {"input_tokens": 0, "cache_read_input_tokens": 0,
               "cache_creation_input_tokens": 0, "output_tokens": 0}
-    cost, requests, models = 0.0, 0, {}
+    cost, requests, models, rows = 0.0, 0, {}, []
     for m in _load(path)[1]:
         info = m.get("info") or {}
         if info.get("role") != "assistant":
@@ -181,12 +183,14 @@ def opencode_session_usage(path):
             continue
         requests += 1
         cost += u.pop("cost_usd")
+        rows.append(dict(u, model=info.get("modelID")))
         for k in totals:
             totals[k] += u[k]
         if info.get("modelID"):
             models[info["modelID"]] = models.get(info["modelID"], 0) + 1
     totals.update(requests=requests, cost_usd_vendor=round(cost, 6),
-                  model=max(models, key=models.get) if models else None)
+                  model=max(models, key=models.get) if models else None,
+                  by_model=split_by_model(rows, FIELDS))
     return totals
 
 
