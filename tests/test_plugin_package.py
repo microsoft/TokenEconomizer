@@ -880,7 +880,7 @@ def test_codex_gets_its_commands_as_plugin_skills_and_no_one_else_does():
     root = os.path.join(PLUGIN, "codex-skills")
     subcommands = set(cli.build_parser()._subparsers._group_actions[0].choices)
     names = sorted(os.listdir(root))
-    assert names == ["config", "microskills", "repos", "status", "toolprune"]
+    assert names == ["config", "feedback", "microskills", "repos", "status", "toolprune"]
     templates = set()
     for name in names:
         text = open(os.path.join(root, name, "SKILL.md"), encoding="utf-8").read()
@@ -987,6 +987,39 @@ def _copy_plugin_with_stub(dest):
     (dest / "lib").mkdir()
     (dest / "lib" / "tokeneconomizer").write_text("../../tokeneconomizer", encoding="utf-8")
     return dest
+
+
+def test_a_grok_build_copy_finds_the_core_from_its_registry(tmp_path):
+    """Grok Build 1.0.112 copies the plugin to `<GROK_HOME>/installed-plugins/<id>/` without
+    the `lib` symlink: the copy finds the package in the checkout its `registry.json` records."""
+    grok = tmp_path / "user" / ".grok"
+    copy = grok / "installed-plugins" / "plugin-49714f01"
+    shutil.copytree(PLUGIN, str(copy), symlinks=False,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "lib"))
+    (copy / "lib").mkdir()                                       # left empty, as grok does
+    env = dict(os.environ, HOME=str(tmp_path / "user"), USERPROFILE=str(tmp_path / "user"),
+               TOKENECONOMIZER_HOME=str(tmp_path / "te-home"), TE_CORE_PATH="", PYTHONPATH="")
+
+    def doctor():
+        return subprocess.run(SH + [str(copy / "scripts" / "te"), "doctor"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60,
+                              cwd=str(tmp_path), env=env)
+
+    assert "core package was not found" in doctor().stderr
+    registry = {"version": 1, "repos": {"plugin-49714f01": {
+        "kind": {"type": "Local", "source_path": os.path.join(REPO, "plugin")},
+        "path": str(copy), "plugins": {"tokeneconomizer": {"version": "0.1.0"}},
+        "marketplace": {"source_url_or_path": "https://github.com/microsoft/TokenEconomizer",
+                        "source_display_name": "TokenEconomizer", "plugin_subdir": "plugin"}}}}
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry),
+                                                               encoding="utf-8")
+    assert doctor().returncode == 0                              # by the plugin's source path
+    entry = registry["repos"]["plugin-49714f01"]
+    entry["kind"] = {"type": "Local", "source_path": "/nowhere/plugin"}
+    entry["marketplace"]["source_url_or_path"] = REPO            # a local marketplace
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry),
+                                                               encoding="utf-8")
+    assert doctor().returncode == 0
 
 
 def test_copilot_and_vscode_plugin_copies_find_the_core(tmp_path):
