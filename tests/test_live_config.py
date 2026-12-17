@@ -27,6 +27,16 @@ def test_each_mechanism_takes_a_plain_on_and_off(key, on):
     assert not cfg.set(key, "sometimes") and getattr(cfg, key) == "off"
 
 
+def test_a_yes_no_setting_takes_the_same_words_and_keeps_its_value_on_any_other():
+    cfg = LiveConfig()
+    assert cfg.set("shadow", "true", source="global") and cfg.shadow is True
+    assert cfg.set("shadow", "enabled", source="repo") and cfg.shadow is True
+    assert cfg.set("shadow", "disable") and cfg.shadow is False
+    assert cfg.set("shadow", True) and cfg.shadow is True
+    assert not cfg.set("shadow", "ture") and cfg.shadow is True
+    assert len(cfg.warnings) == 1 and "shadow" in cfg.warnings[0]
+
+
 def test_a_guard_threshold_is_typed_and_range_checked():
     cfg = LiveConfig()
     assert cfg.set("loopguard.min_turns", "12") and cfg.loopguard_thresholds["min_turns"] == 12
