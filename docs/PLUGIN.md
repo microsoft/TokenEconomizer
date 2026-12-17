@@ -801,6 +801,18 @@ use.
 * A TUI chat can be moved to another folder by the `desktop_project` tool at the end of a turn
   (`gateway/local_desktop_ui.py`), which a CLI chat cannot.
 
+**Hermes Agent 1.0.3 -- Desktop, reported in #402, 2026-12-14**, against the real gateway over
+WebSocket with a scripted local model on macOS (the Electron UI itself was not run):
+
+* Desktop sessions' rows in `state.db` have `source` `gui` or `local`; both have
+  `created_source` `desktop`. The plugin follows `created_source` `desktop` as it does `cli`.
+* The same sidecar as the terminal UI's (`tui_gateway/session_registry.py`) fires
+  `on_session_reset` with only the id of the session it opens or rebuilds; closing the session
+  with `session.detach` finalizes it, then fires a reset naming it as `old_session_id`. Two
+  two-turn conversations each folded once, with two prompts and two requests.
+* A fact seeded in `injection.json` between the two conversations was in both system prompts
+  of the second and in neither of the first.
+
 **Grok Build 1.0.70 -- verified 2026-11-05**, from its docs (`user-guide/10-hooks.md`, `09-plugins.md`,
 `14-headless-mode.md`) and from hook payloads and session files of live `grok -p` runs:
 
@@ -1016,7 +1028,7 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   with Ctrl+C is closed by the next prompt, not by an event. Side calls leave a session under
   `~/.grok/sessions/`; xAI models are priced on the fallback curve.
 * **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, the terminal
-  UI, one-shot runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`;
+  UI, Desktop, one-shot runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`;
   verified with a scripted model and one free real model. Its limits are listed in
   `plugin/README.md`.
 * **Antigravity CLI (`agy`, experimental)** — micro-skills' LLM-free facts, tested against

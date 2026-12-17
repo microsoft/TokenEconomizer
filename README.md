@@ -253,7 +253,7 @@ Start `opencode` and send a prompt, then check in the repository with
 plugin's commands run from a terminal.
 
 **Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI, the terminal
-UI and one-shot runs)
+UI, the Desktop app, one-shot runs, gateway sessions and `cron`)
 
 ```sh
 git clone https://github.com/microsoft/TokenEconomizer.git
@@ -324,8 +324,9 @@ have not been tested yet.
 - **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
   model and one free real model, on the classic CLI and one-shot runs only; the terminal UI on
   1.0.2, with a scripted model. Micro-skills and a redirect reaching a real model are verified
-  there; the still-stuck notice reaching a person is not. Its other surfaces (the Desktop app,
-  messaging platforms, cron) and subagents are ignored, and tool pruning is not available. See
+  there; the still-stuck notice reaching a person is not. Desktop on 1.0.3 was run against the real
+  gateway with a scripted model, not in the app itself; gateway and `cron` sessions have offline
+  coverage only. ACP and subagents are ignored, and tool pruning is not available. See
   [its limits](plugin/README.md#hermes-agent).
 - **Factory Droid** support is experimental: it was tested on 0.233.0 only, on macOS. Droid
   documents the hook contract this adapter uses, and the plugin's own hook output is covered by

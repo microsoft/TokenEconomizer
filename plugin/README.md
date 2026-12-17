@@ -515,11 +515,12 @@ the side call denies only `bash`, `edit`, `webfetch` and `websearch`.
 
 Experimental, and narrower than the other agents: **micro-skills and the loop guard**, on Hermes's
 **classic CLI** (`hermes`, `hermes chat`), **one-shot runs** (`hermes -z`, `hermes chat --oneshot`),
-the **terminal UI** (`hermes --tui`), and gateway sessions (the API server and messaging platforms
-such as Discord and Telegram) and `cron` runs, with `terminal.backend: local`. Tested on 0.22.5;
-the terminal UI on 1.0.2 only, in one live session with a scripted model. The gateway and `cron`
-sessions have been exercised against a recorded `state.db` and not against a live platform. Where
-Hermes has `register_command`, `/te` runs the command line below.
+the **terminal UI** (`hermes --tui`), the **Desktop app**, and gateway sessions (the API server and
+messaging platforms such as Discord and Telegram) and `cron` runs, with `terminal.backend: local`.
+Tested on 0.22.5; the terminal UI on 1.0.2 only, in one live session with a scripted model; Desktop
+on 1.0.3, against the real gateway with a scripted model but not in the app itself (reported in
+#402). The gateway and `cron` sessions have been exercised against a recorded `state.db` and not
+against a live platform. Where Hermes has `register_command`, `/te` runs the command line below.
 
 **1. Install.** Link the plugin directory, keeping it next to `scripts/` and `lib/`, enable it, and
 restart the gateway, which is what runs your sessions:
@@ -547,12 +548,12 @@ the gateway restarts from a shell where it is set. Settings made with `te config
 **How it hands a session over.** When a session is folded, the plugin copies its rows from
 Hermes's `state.db`, read-only, to `~/.tokeneconomizer/hermes-sessions/<id>.json`, which is private
 to you and holds the tool calls and their results; a prompt is kept as a placeholder, and what the
-model replied is not kept. A one-shot run is folded when its turn ends. A session in the classic CLI
-or the terminal UI is folded when Hermes finalizes it. One that never reaches an end (a killed
-terminal, a gateway that died in a turn) is folded by the next session's start in that repository,
-once its hooks have been quiet for 10 minutes. A session whose rows cannot be read then stays
-unfolded and is tried again at each later start in that repository, for a week after its last hook;
-after that it is recorded as unreadable.
+model replied is not kept. A one-shot run is folded when its turn ends. A session in the classic CLI,
+the terminal UI or Desktop is folded when Hermes finalizes it. One that never reaches an end (a
+killed terminal, a gateway that died in a turn) is folded by the next session's start in that
+repository, once its hooks have been quiet for 10 minutes. A session whose rows cannot be read then
+stays unfolded and is tried again at each later start in that repository, for a week after its last
+hook; after that it is recorded as unreadable.
 
 **Which repository.** Each session names its own directory, so sessions in different repositories
 can run at once in the one gateway; the gateway's working directory and `TERMINAL_CWD` are never
@@ -618,9 +619,11 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
 * A session resumed after it was folded: its later turns are neither learned from nor priced, since
   a session folds once. That rule is shared by every agent. It matters more here, because a one-shot
   run folds as soon as its turn ends, so `hermes -c` after `hermes -z` always lands on it.
-* Sessions created in Desktop or over ACP are ignored, on purpose: nothing has been verified there.
-  So are subagents, whose tokens are counted with their session and whose tool calls are not. The
-  surface a session was created in decides, so a TUI session continued in Desktop is followed.
+* Sessions created over ACP are ignored, on purpose: nothing has been verified there. So are
+  subagents, whose tokens are counted with their session and whose tool calls are not.
+* Desktop has been run against the gateway, not in the app's own window; its tests use the `gui`
+  and `local` rows seen on Hermes 1.0.3, both with `created_source` `desktop`. Rebuilding the
+  agent does not end the conversation.
 * In the terminal UI, a chat moved to another folder (`desktop_project`) keeps the repository it
   started in; resuming another session ends the one it leaves, so if that one is resumed later, its
   new turns are not learned from; and a notice at a session's end is not shown, since the gateway
