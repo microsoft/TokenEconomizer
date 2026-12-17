@@ -381,6 +381,8 @@ def ask(ctx, seen, command, config_command, now=None):
 
 SHARE = ("Share", "Not now", "Don't ask again")
 USEFUL_Q = "Is TokenEconomizer genuinely useful?"
+COMMENT_Q = ("Anything you'd like to tell the authors? "
+             "(e.g. what kind of workflow you use the plugin for)")
 
 
 def _share_q(ctx, sessions):
@@ -398,7 +400,7 @@ def dialog(ctx, sessions, line):
             "share_choices": list(SHARE),
             "useful": USEFUL_Q,
             "useful_choices": {label: key for key, label in USEFUL.items()},
-            "comment": "Anything you'd like to tell the authors? (Enter to skip)"}
+            "comment": f"{COMMENT_Q} Enter to skip."}
 
 
 COMMENT_END = "TE_FEEDBACK_COMMENT_END"
@@ -428,10 +430,10 @@ def turn_instruction(ctx, sessions, line, tool="", note="", free_text=False):
     share, later, never = SHARE
     typed = ""
     if free_text or not tool:          # in a message, a comment is simply written
-        comment = '3. Comment: "Anything you\'d like to tell the authors? (optional)", free text'
+        comment = f'3. Comment (optional): "{COMMENT_Q}", free text'
     else:
-        comment = ('3. Comment: "Anything you\'d like to tell the authors? Type it as your own '
-                   'answer." / No comment / I\'ll type one')
+        comment = (f'3. Comment: "{COMMENT_Q} Type it as your own answer." / No comment / '
+                   "I'll type one")
         typed = " For I'll type one with nothing typed, ask for the comment in one message first."
     if tool:
         how = f"With {tool}, in one call, with no answer preselected, ask exactly:"
