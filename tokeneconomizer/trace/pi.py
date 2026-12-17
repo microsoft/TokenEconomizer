@@ -138,18 +138,25 @@ def pi_json_reply(stdout):
 
 
 def pi_session_usage(path):
-    """Token breakdown of a Pi session's active branch, plus Pi's own cost estimate."""
+    """Token breakdown of a Pi session's active branch, plus Pi's own cost estimate.
+
+    A tool that calls a model reports that usage on its own `toolResult` message ("Usage from
+    the tool execution itself", pi-ai's `ToolResultMessage`), and Pi's session stats count it
+    (`AgentSession.getSessionStats`), so it is counted here too."""
     totals = {"input_tokens": 0, "cache_read_input_tokens": 0,
               "cache_creation_input_tokens": 0, "output_tokens": 0,
               "cache_creation_1h_input_tokens": 0}
     cost, requests, models = 0.0, 0, {}
     for e in pi_active_branch(_pi_entries(path)):
         u = None
-        if e.get("type") == "message" and (e.get("message") or {}).get("role") == "assistant":
+        role = (e.get("message") or {}).get("role") if e.get("type") == "message" else None
+        if role == "assistant":
             m = e["message"]
             u = _pi_usage(m.get("usage"))
             if m.get("model"):
                 models[m["model"]] = models.get(m["model"], 0) + 1
+        elif role == "toolResult":
+            u = _pi_usage(e["message"].get("usage"))
         elif e.get("type") in ("usage", "compaction", "branch_summary"):
             u = _pi_usage(e.get("usage"))
         if u:
