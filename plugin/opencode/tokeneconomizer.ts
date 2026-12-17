@@ -121,7 +121,17 @@ function launch(
   return [process.env.TE_PYTHON || "python", [join(SCRIPTS, "te_bootstrap.py"), kind, ...args]];
 }
 
-const childEnv = () => ({ ...process.env, PYTHONUTF8: "1", TE_OPENCODE_MODE: mode() });
+/** Where this entry's notices go: 1.x shows them as toasts; 2.x writes them to the service's
+ * stderr, which no one sees (`setupV2`). The hooks read it, so as not to spend a notice the
+ * person would never see (the feedback ask). */
+let notices = "toast";
+
+const childEnv = () => ({
+  ...process.env,
+  PYTHONUTF8: "1",
+  TE_OPENCODE_MODE: mode(),
+  TE_OPENCODE_NOTICES: notices,
+});
 
 /** Every child starts with `windowsHide`. opencode 2.x runs plugins in its background service,
  * which on Windows has no console, so each `python` the hooks start (one per prompt, tool call
@@ -437,6 +447,7 @@ const deliverNudge = (e: any, ok: boolean, result: any, nudge: string): boolean 
 };
 
 const setupV2 = async (ctx: any) => {
+  notices = "stderr";
   const directory: string = ctx.location?.directory ?? ctx.location?.path ?? process.cwd();
   const open = new Set<string>();
   const unsettled = new Set<string>();          // sessions whose turn awaits its end signal
