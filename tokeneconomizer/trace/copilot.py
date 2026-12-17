@@ -138,9 +138,12 @@ def copilot_turns(path):
     return turns
 
 
-def copilot_prompt_count(path):
-    """How many prompts a Copilot session ran: one `user.message` event each."""
-    return sum(1 for ev in _copilot_events(path) if ev.get("type") == "user.message")
+def copilot_prompt_count(path, skip=None):
+    """How many prompts a Copilot session ran: one `user.message` event each, but for those
+    whose text starts with `skip` (a hook's own text that continued a turn, which Copilot logs
+    as a prompt)."""
+    return sum(1 for ev in _copilot_events(path) if ev.get("type") == "user.message"
+               and not (skip and str((ev.get("data") or {}).get("content") or "").startswith(skip)))
 
 
 
