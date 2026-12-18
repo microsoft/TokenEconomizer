@@ -18,6 +18,8 @@ nothing about another's turn scale).
 import hashlib
 import os
 import re
+import sys
+import unicodedata
 from dataclasses import dataclass
 
 HOME_ENV = "TOKENECONOMIZER_HOME"
@@ -25,6 +27,18 @@ HOME_ENV = "TOKENECONOMIZER_HOME"
 REPO_ENV = "TOKENECONOMIZER_REPO"
 # A flag rather than `os.name` at the call, so the tests can write the Windows launcher anywhere.
 _WINDOWS = os.name == "nt"
+# Likewise: macOS file systems take both Unicode spellings of a name for the same file.
+_MACOS = sys.platform == "darwin"
+
+
+def one_spelling(path):
+    """`path` in one Unicode spelling on macOS (NFC); unchanged elsewhere.
+
+    macOS opens the same directory whether an accented letter is composed or decomposed, and
+    the two reach us for one directory: Claude Code's hooks and logs name it composed, while a
+    shell's `pwd` (what the slash commands pass) may give it decomposed. Keyed as they come, one
+    directory would have two states. Elsewhere the two spellings are different files."""
+    return unicodedata.normalize("NFC", path) if _MACOS and path and not path.isascii() else path
 
 
 def state_root(env=None):
@@ -126,7 +140,7 @@ def home_dir(env=None):
     """The real path of the person's home directory ("" if there is none)."""
     env = os.environ if env is None else env
     home = env.get("HOME") or os.path.expanduser("~")
-    return os.path.realpath(home) if home and home != "~" else ""
+    return one_spelling(os.path.realpath(home)) if home and home != "~" else ""
 
 
 def _gitdir_of_file(dot):
@@ -165,15 +179,16 @@ def find_repo_root(start, env=None):
     versioned home directory is the repository of a session started in `~` itself, never of
     every unversioned project underneath it."""
     env = os.environ if env is None else env
-    ceilings = {os.path.abspath(c) for c in
+    ceilings = {one_spelling(os.path.abspath(c)) for c in
                 (env.get("GIT_CEILING_DIRECTORIES") or "").split(os.pathsep) if c}
     home = home_dir(env)
-    cur = os.path.abspath(start or os.getcwd())
+    cur = one_spelling(os.path.abspath(start or os.getcwd()))
     while True:
         if is_git_entry(os.path.join(cur, ".git")):
             return cur
         parent = os.path.dirname(cur)
-        if parent == cur or parent in ceilings or (home and os.path.realpath(parent) == home):
+        if parent == cur or parent in ceilings or (
+                home and one_spelling(os.path.realpath(parent)) == home):
             return None
         cur = parent
 
@@ -285,7 +300,7 @@ def repo_identity(cwd, env=None):
     wins, so a value left set in a shell never merges another repository's state into it."""
     env = os.environ if env is None else env
     found = find_repo_root(cwd, env)
-    root = found or os.path.abspath(cwd or os.getcwd())
+    root = found or one_spelling(os.path.abspath(cwd or os.getcwd()))
     remote = normalize_remote(origin_url(root)) if found else ""
     if not remote:
         remote = normalize_remote(env.get(REPO_ENV) or "")
@@ -294,8 +309,8 @@ def repo_identity(cwd, env=None):
         label = "/".join(remote.split("/")[-2:])
     else:
         main = (_main_checkout(root) or _git_common_dir(root) or root) if found else root
-        how, canon = (BY_PATH if found else BY_DIR), os.path.realpath(main)
-        name = label = os.path.basename(main.rstrip("/"))
+        how, canon = (BY_PATH if found else BY_DIR), one_spelling(os.path.realpath(main))
+        name = label = os.path.basename(one_spelling(main).rstrip("/"))
     return RepoId(root=root, key=f"{_slug(name)}-{digest(canon)}", label=label or "repo",
                   remote=remote, how=how)
 

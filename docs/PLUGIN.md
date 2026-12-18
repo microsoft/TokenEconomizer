@@ -1016,6 +1016,8 @@ Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
   `gitdir:` file naming one that exists -- and the walk up from a session's directory stops at
   the home directory, so a versioned (or stray, empty) `~/.git` is the repository of sessions
   started in `~` and of nothing below it. `GIT_CEILING_DIRECTORIES` is honoured as git does.
+  On macOS a path is keyed in one Unicode spelling (NFC), since a hook's `cwd` and a shell's
+  `pwd` may spell the same accented folder name differently.
   `$TOKENECONOMIZER_REPO`, when set, is the repository's remote URL where git names none: a
   session in a directory without git metadata (an export of a checkout in a container, a new
   folder per run), or in a checkout without an `origin`, is keyed as a clone of that remote and
