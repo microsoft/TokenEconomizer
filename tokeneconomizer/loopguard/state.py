@@ -121,21 +121,51 @@ def basename(p):
     return p.replace("\\", "/").rstrip("/").split("/")[-1] if p else (p or "")
 
 
+# A case can describe a failure it handles successfully. Remove only a
+# positive result field, leaving any subsequent diagnostic on the same line.
+_SGR = re.compile(r"\x1b\[[0-9;]*m")
+_ZERO_COUNT = re.compile(r"(?i)(?<![\w.])0\s+(?:failed|errors?)\b|"
+                         r"\b(?:failed|errors?)\s*[:=]\s*0\b(?!\.\d)")
+_TAP_OK = re.compile(r"^ok\s+\d+\s+-\s+", re.I)
+_CASE_NAME = re.compile(r"(?:failed|error) (?!to |.*\bnot$)[\w./-]+(?: [\w./-]+)*", re.I)
+_ERROR_HEADER = re.compile(r"(?:#+\s*)?(?:error|failed|exception)\s*:?", re.I)
+
+
+def _evidence(line):
+    """Ignore passing case names, not the entire output or later failure fields."""
+    line = _ZERO_COUNT.sub("", line).strip()
+    if _TAP_OK.match(line):
+        return ""
+    field, *rest = re.split(r"[,;|]", line, maxsplit=1)
+    parts = field.rsplit(None, 1)
+    if len(parts) == 2 and parts[1].lower() in ("ok", "passed", "pass"):
+        if _CASE_NAME.fullmatch(" ".join(parts[0].split())):
+            return rest[0] if rest else ""
+    return line
+
+
 def _failure_sig(text):
     """A normalized signature of a failing output: drop numbers/addresses/paths so two
     runs that fail the SAME way hash identically (used to detect 'no progress' — the
     same failure recurring after edits). Leakage-safe: a hash, never the content."""
     if not text:
         return None
-    first = None
-    for ln in text.splitlines():
-        if ERR_RE.search(ln):
-            first = ln
-            break
-    if first is None:
-        return None
-    norm = re.sub(r"0x[0-9a-f]+|\d+|/\S+", "", first)
-    return hashlib.md5(norm.strip().encode("utf-8", "replace")).hexdigest()[:10]
+    lines = iter(text.splitlines())
+    for line in lines:
+        line = _SGR.sub("", line)
+        if not ERR_RE.search(line):
+            continue
+        evidence = _evidence(line)
+        if not ERR_RE.search(evidence):
+            continue
+        # A tool's generic "### Error" heading is identical for every problem.
+        # Include the following diagnostic in the hash only, never in the log.
+        if _ERROR_HEADER.fullmatch(evidence):
+            detail = next((ln for ln in lines if ln.strip()), "")
+            evidence += " " + _SGR.sub("", detail).strip()
+        norm = re.sub(r"0x[0-9a-f]+|\d+|/\S+", "", evidence)
+        return hashlib.md5(norm.strip().encode("utf-8", "replace")).hexdigest()[:10]
+    return None
 
 
 class SpiralState:
@@ -204,16 +234,13 @@ class SpiralState:
             action = f"{tool_name} {str(args.get('pattern') or '')[:40]}"
         elif tool_name == "view":
             action = f"view {basename(args.get('path') or args.get('file_path') or '')}"
-        fail = None
         can_fail = failed is True if tool_name in _CONTENT_TOOLS else failed is not False
-        if result_text and can_fail and ERR_RE.search(result_text):
+        fail = _failure_sig(result_text) if can_fail else None
+        if fail:
             self.error_outputs += 1
-            sig = _failure_sig(result_text)
-            if sig:
-                fail = sig
-                if sig in self.fail_sigs:
-                    self.repeated_fail_sigs += 1
-                self.fail_sigs[sig] = self.fail_sigs.get(sig, 0) + 1
+            if fail in self.fail_sigs:
+                self.repeated_fail_sigs += 1
+            self.fail_sigs[fail] = self.fail_sigs.get(fail, 0) + 1
         # rolling leakage-safe action log (tool name / command / search / error-SIGNATURE
         # only — no file contents, edit bodies, or view output), capped to recent window.
         tag = f"  [err#{fail}]" if fail else ""

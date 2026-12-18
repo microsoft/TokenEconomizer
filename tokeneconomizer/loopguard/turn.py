@@ -25,7 +25,7 @@ from ..trace import RTK_WORDS
 from .rules import DEFAULT_THRESHOLDS, assess_abort, is_stuck, nudge_text
 from .shell_edits import (_split_heredocs, fold_shell_edits, shell_edit_targets,
                           shell_revert_targets)
-from .state import ERR_RE, TEST_RUN_RE, SpiralState, canon_tool
+from .state import TEST_RUN_RE, SpiralState, _failure_sig, canon_tool
 
 _SLOTS = SpiralState.__slots__
 
@@ -231,11 +231,13 @@ _GIT_READS = frozenset({"show", "diff", "log", "status", "grep", "ls-files", "bl
                         "rev-parse", "branch"})
 
 
-def _quiet(stage):
+def _quiet(stage, *, content_only=False):
     words = _PREFIX_RE.sub("", stage.strip() + " ").split()     # `SP=/tmp/x;` alone sets up
     if not words:
         return True
     head = os.path.basename(words[0])
+    if content_only and head in ("source", "."):
+        return False  # loading a script can execute arbitrary commands
     if head not in _QUIET_HEADS:
         return False
     if head == "git":
@@ -245,6 +247,30 @@ def _quiet(stage):
     if head == "find":
         return not {"-delete", "-exec", "-execdir", "-ok"} & set(words[1:])
     return True
+
+
+# A mixed shell response may contain source followed by a real diagnostic.
+# Exclude error constructors and event names only when the shell displayed code.
+_SOURCE_TOKEN = re.compile(
+    r"""\b(?:throw(?:\s+new)?|raise)\s+[\w.]*Error(?=\s*\()|"""
+    r"""\.(?:on|once|addEventListener)\(\s*['"]\w*error['"]""", re.I)
+
+
+def _shell_evidence(cmd, text):
+    """A shell displaying files or logs is a content tool. A pipeline that
+    also runs code can still produce failure evidence, even without a status."""
+    if not isinstance(cmd, str) or not cmd.strip() or not text:
+        return text
+    nested = any(token in cmd for token in ("$(", "`", "<(", ">(", " & "))
+    stages = _pieces(cmd)[0][::2]
+    if not nested and all(_quiet(stage, content_only=True) or
+                          re.match(r"^\s*(?:date(?:\s|$)|command\s+-[vV]\s)", stage)
+                          for stage in stages):
+        return ""
+    if any(_quiet(stage, content_only=True)
+           and re.search(r"\b(?:cat|head|tail|sed|grep|rg|git)\b", stage) for stage in stages):
+        return _SOURCE_TOKEN.sub("", text)
+    return text
 
 
 def exit_status_covers(cmd):
@@ -385,14 +411,21 @@ _RUN_PASSED_RE = re.compile("|".join((
     r"BUILD SUCCESS")), re.MULTILINE)
 
 
-def runner_verdict(text):
+def runner_verdict(text, *, standalone=False):
     """True when a test runner's summary in `text` says its run failed, False when one says it
     passed (and none failed), None when `text` holds no summary."""
     if not text:
         return None
     if _RUN_FAILED_RE.search(text):
         return True
-    return False if _RUN_PASSED_RE.search(text) else None
+    passed = _RUN_PASSED_RE.search(text)
+    if passed is None:
+        return None
+    # A test command without an exit status may crash after reporting success.
+    # With a mixed command, later text may instead be unrelated (e.g. a diff).
+    if standalone and _failure_sig(text[passed.end():]):
+        return True
+    return False
 
 
 _EDIT = {"edit", "create"}
@@ -459,7 +492,7 @@ class TurnGuard:
                 "held": self.held}
 
     # ---- outcome tracking for the ended-green proxy ----------------------------------
-    def _track(self, name, result, exit_code, shell_edits, verifies):
+    def _track(self, name, verifies, failed, shell_edits):
         canon = canon_tool(name)
         if canon in _EDIT:
             self.last_edit = self.cum_turns
@@ -472,10 +505,7 @@ class TurnGuard:
         if verifies:
             self.last_verify = self.cum_turns
             self.verifications += 1
-            if exit_code is not None:
-                self.last_verify_failed = exit_code != 0
-            else:                         # no status, or one another command gave (a pipe)
-                self.last_verify_failed = bool(ERR_RE.search(result or ""))
+            self.last_verify_failed = failed
 
     def resolved_proxy(self, stopped_normally=True):
         """Did this turn END GREEN? The stand-in for the grader the envelope cannot have.
@@ -571,8 +601,8 @@ class TurnGuard:
                            if b not in reverted or self.whole.edit_counts.get(b)]
         status = status_of_tests(cmd)
         verifies = status is not None
-        if status in ("hidden", "mixed"):
-            verdict = runner_verdict(result)
+        if verifies and (exit_code is None or status in ("hidden", "mixed")):
+            verdict = runner_verdict(result, standalone=status == "own")
             if verdict is not None:
                 exit_code = int(verdict)
             elif _DOTNET_NO_TESTS_RE.search(result or ""):
@@ -584,6 +614,9 @@ class TurnGuard:
             elif status == "hidden":
                 exit_code = None
         failed = None if exit_code is None else exit_code != 0
+        if failed is None and not status and cmd:
+            result = _shell_evidence(cmd, result)
+        errors_before = self.st.error_outputs
         self.st.update(name, args or {}, result or "", failed)
         self.whole.update(name, args or {}, result or "", failed)
         if verifies and not TEST_RUN_RE.search(cmd):
@@ -595,7 +628,10 @@ class TurnGuard:
         fold_shell_edits(self.st, shell_edits)
         fold_shell_edits(self.whole, shell_edits)
         self.cum_turns += 1
-        self._track(name, result, exit_code, shell_edits, verifies)
+        # Use the same filtered evidence for the verification and the loop count.
+        if failed is None:
+            failed = self.st.error_outputs > errors_before
+        self._track(name, verifies, failed, shell_edits)
         if self.aborted or self.held:
             return None
 
