@@ -136,3 +136,107 @@ def test_preview_only_for_supplied_eligible_tools_without_state_writes(state, mo
         assert cli.main(args + ["-"]) == 2
     captured = capsys.readouterr()
     assert not captured.out and "private" not in captured.err
+
+
+def test_duration_by_outcome_counts_zero_but_not_missing_or_replayed_runs(state, capsys):
+    env = {"TOKENECONOMIZER_HOME": str(state.parent.parent)}
+    first = event("duration", durationMs=0, success=True)
+    retry = dict(first, id=digest("duplicate"), durationMs=999)
+    second = dict(first, run=digest("next"), durationMs=13)
+    failed = dict(first, run=digest("failed"), success=False, durationMs=200)
+    other = dict(first, scope=digest([None, None, "other"]), durationMs=400)
+    batch = {"op": "observe", "events": [first, retry, second, failed, other]}
+    assert hook.run(batch, env, "openclaw")["observed"] == 4
+    assert hook.run(batch, env, "openclaw")["observed"] == 0
+    assert cli.main(["openclaw", "--agent", "reader", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["durationMs"] == {
+        "success": {"reported": 2, "total": 13, "mean": 6.5},
+        "failed": {"reported": 1, "total": 200, "mean": 200},
+    }
+    assert data["tools"]["calls"] == data["outputs"] == 0
+    assert stats.status("other", None, None)["durationMs"]["failed"]["mean"] is None
+    assert cli.main(["openclaw", "--agent", "reader"]) == 0
+    assert "6.5 ms" in capsys.readouterr().out
+
+
+def test_bad_duration_cannot_create_samples_or_consume_replay_ids():
+    row = {}
+    for value in (True, -1, 0.1, 2 ** 53, "private-input", None):
+        assert not stats.record(row, event("duration", durationMs=value, success=True))
+    assert not stats.record(row, event("duration", durationMs=1, success=1))
+    assert not stats.record(row, event("duration", success=True))
+    assert not row
+
+
+def test_passive_failures_track_retries_and_recoveries_without_teaching(state):
+    env = {"TOKENECONOMIZER_HOME": str(state.parent.parent)}
+
+    def passive(run, call, kind, tool="read"):
+        return dict(scope=event()["scope"], run=digest(run), tool=digest(tool), call=digest(call),
+                    kind=kind, route="direct", passive=True)
+
+    for run in range(5):
+        fail = passive(run, 0, "invalid")
+        calls = [fail, fail, passive(run, 1, "invalid"), passive(run, 2, "unknown"),
+                 passive(run, 3, "ok", "other"), passive(run, 4, "ok")]
+        assert hook.run({"op": "observe", "events": calls}, env, "openclaw")["observed"] == 5
+    agent = json.loads(state.read_text())[event()["scope"]]
+    assert "tools" not in agent and digest("read") not in state.read_text()
+    assert "exposure" not in agent and "patterns" not in state.read_text()
+    data = stats.status("reader", None, None)
+    assert data["tools"]["calls"] == 25
+    assert data["tools"]["repeats"] == data["tools"]["recoveries"] == 5
+    assert data["tools"]["learned"] == data["tools"]["matches"] == 0
+    assert data["durationMs"]["success"]["mean"] is None
+    assert list(state.parent.glob("*.json")) == [state]
+
+
+def test_passive_failures_cannot_train_active_rules_when_mode_changes(state):
+    env = {"TOKENECONOMIZER_HOME": str(state.parent.parent)}
+    for run in range(5):
+        common = dict(scope=event()["scope"], run=digest(run), tool=digest("tool"), route="direct")
+        before = dict(common, call=digest(1), kind="invalid", passive=True, shape="private-input")
+        after = dict(common, call=digest(2), kind="ok", shape=digest("good"))
+        assert hook.run({"op": "observe", "events": [before, after]}, env, "openclaw")["observed"] == 2
+    data = stats.status("reader", None, None)
+    assert data["tools"]["calls"] == 10 and data["tools"]["recoveries"] == 0
+    assert data["tools"]["learned"] == 0
+    assert "private-input" not in state.read_text()
+
+
+def test_only_auto_mode_can_opt_into_placement_with_empty_deferrals(state):
+    env = {"TOKENECONOMIZER_HOME": str(state.parent.parent), "TE_TOOLPRUNE": "auto"}
+    payload = dict(op="defer", scope=digest(1), run=digest(2), session=digest(3), catalog=["read"])
+    assert hook.run(payload, env, "openclaw") == {"defer": [], "placement": True}
+    assert hook.run(dict(payload, catalog=[]), env, "openclaw") == {"defer": [], "placement": True}
+    disabled = {"defer": [], "placement": False}
+    for overrides in ({"TE_SHADOW": "1"}, {"TE_TOOLPRUNE": "off"}, {"TE_TOOLPRUNE": "propose"}):
+        assert hook.run(payload, dict(env, **overrides), "openclaw") == disabled
+    assert hook.run(dict(payload, catalog=["bad name"]), env, "openclaw") == disabled
+
+
+def test_sixteen_agents_share_one_store_without_cross_counting_or_eviction(state):
+    env = {"TOKENECONOMIZER_HOME": str(state.parent.parent)}
+    agents = [f"agent-{i}" for i in range(16)]
+    events = []
+    for i, name in enumerate(agents):
+        scope = digest([None, None, name])
+        call = dict(scope=scope, run=digest("run"), tool=digest("tool"), call=digest("call"),
+                    kind="invalid", route="direct")
+        if i % 2:
+            call["passive"] = True
+        else:
+            call["shape"] = digest("shape")
+        events.extend([dict(event(usage={"input": i}), scope=scope),
+                       dict(event("duration", durationMs=i + 1, success=True), scope=scope),
+                       call, dict(call, call=digest("retry"))])
+    batch = {"op": "observe", "events": events}
+    assert hook.run(batch, env, "openclaw")["observed"] == 64
+    assert hook.run(batch, env, "openclaw")["observed"] == 0
+    assert len(json.loads(state.read_text())) == 16
+    for i, name in enumerate(agents):
+        report = stats.status(name, None, None)
+        assert report["tools"]["invalid"] == 2 and report["tools"]["repeats"] == 1
+        assert report["tokens"]["input"] == {"total": i, "reported": 1}
+        assert report["durationMs"]["success"]["mean"] == i + 1

@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const root = mkdtempSync(join(tmpdir(), "te-policy-"));
+process.env.TOKENECONOMIZER_HOME = root;
+after(() => rmSync(root, { recursive: true, force: true }));
+writeFileSync(join(root, "config.json"), JSON.stringify({ microskills: "envfacts", toolprune: "auto" }));
+const entry = process.env.TE_OPENCLAW_TEST_ENTRY;
+const { default: plugin } = await import(entry ? pathToFileURL(entry) : "../plugin/openclaw/index.mjs");
+const name = "calendar__list_events";
+const id = "mcp:calendar:" + name;
+const catalog = [name, "rare", "another"];
+const context = (agentId, i) => ({ agentId, toolNames: catalog, sessionId: "session-" + i, runId: "run-" + i });
+const input = { toolName: "dispatch_action", params: { id, args: { start: "private-date" } } };
+const failure = "Invalid arguments for tool " + id;
+const invalid = { ...input, toolCallId: "a", error: failure, result: { details: {
+  error: failure + ". Input schema: " + JSON.stringify({ properties: { start_date: {} }, required: ["start_date"] }),
+} } };
+const success = { toolCallId: "b", toolName: input.toolName, params: { id, args: { start_date: "private-date" } },
+  result: { details: { tool: { name, id, source: "mcp" }, result: { content: [] } } } };
+const read = () => readFileSync(join(root, "openclaw", "observations.json"), "utf8");
+function stats(agentId) {
+  const scope = [process.env.OPENCLAW_STATE_DIR, process.env.OPENCLAW_PROFILE, agentId];
+  return JSON.parse(read())[createHash("sha256").update(JSON.stringify(scope)).digest("hex")];
+}
+function register(agentPolicies, mode = "active", agents = Object.keys(agentPolicies)) {
+  const hooks = {};
+  plugin.register({
+    pluginConfig: { agents, mode, agentPolicies, tools: [{ name, aliases: { start: "start_date" } }] },
+    on: (hook, fn) => { hooks[hook] = fn; },
+  });
+  return hooks;
+}
+const search = (hooks, ctx) => hooks.before_tool_search?.({ toolNames: catalog }, ctx);
+const prompt = (hooks, ctx) => hooks.before_prompt_build?.({}, {
+  ...ctx, toolAuthority: { list: () => catalog, assertActive() {} },
+});
+async function train(hooks, agentId) {
+  for (let i = 1; i <= 5; i++) {
+    const ctx = context(agentId, i);
+    await hooks.after_tool_call(invalid, ctx);
+    await hooks.after_tool_call(success, ctx);
+    await hooks.agent_end({ success: true }, ctx);
+  }
+}
+async function repeated(hooks, ctx) {
+  const event = { toolName: "lookup", params: { q: "private-search" } };
+  for (let i = 1; i <= 3; i++) {
+    await hooks.after_tool_call({ ...event, toolCallId: "failed-" + i, error: "private-error" }, ctx);
+  }
+  return hooks.before_tool_call?.(event, ctx);
+}
+
+test("explicit observers count attempts and timings without training or intervening", async () => {
+  const hooks = register({
+    observer: { mode: "observe", hints: true, corrections: true, placement: true, loopGuard: true },
+    worker: { mode: "active" },
+    extra: { mode: "active" },
+  }, "active", ["observer", "worker"]);
+  await train(hooks, "observer");
+  const ctx = context("observer", 6);
+  assert.equal(await hooks.before_tool_call(input, ctx), undefined);
+  assert.equal(await repeated(hooks, ctx), undefined);
+  assert.equal(await search(hooks, ctx), undefined);
+  assert.equal(await hooks.before_prompt_build({}, {
+    ...ctx, get toolAuthority() { throw new Error("observer accessed catalog"); },
+  }), undefined);
+  assert.equal(existsSync(join(root, "openclaw", "corrections.json")), false);
+  await hooks.after_tool_call({
+    toolName: "lookup", toolCallId: "x", result: {},
+    get params() { throw new Error("read private arguments"); },
+  }, ctx);
+  await hooks.llm_output({ usage: { input: 24, output: 5 } }, ctx);
+  const end = { durationMs: 42, success: true, get messages() { throw new Error("read messages"); } };
+  await hooks.agent_end(end, ctx);
+  await hooks.agent_end(end, ctx);
+  const result = stats("observer");
+  assert.equal(result.calls, 14);
+  assert.equal(result.repeats, 2);
+  assert.equal(result.learned, 0);
+  assert.equal(result.tools, undefined);
+  assert.equal(result.exposure, undefined);
+  assert.equal(result.metrics.input, 24);
+  assert.equal(result.metrics.output, 5);
+  assert.equal(result.metrics.successMsReports, 1);
+  assert.equal(result.metrics.successMs, 42);
+  await hooks.after_tool_call(invalid, context("extra", 1));
+  await hooks.agent_end(end, context("extra", 1));
+  assert.equal(stats("extra"), undefined);
+  assert.doesNotMatch(read(), /private-|start_date|calendar__list_events/);
+});
+
+test("per-agent switches are independent and exact protections only limit placement", async () => {
+  const hooks = register({
+    reader: { protectedTools: ["rare"], corrections: false, loopGuard: false },
+    writer: { hints: false, placement: false },
+    corrector: { mode: "correct" },
+  });
+  for (const agent of ["reader", "writer", "corrector"]) await train(hooks, agent);
+  const reader = context("reader", 6);
+  assert.deepEqual(await search(hooks, reader), { defer: ["another"], protect: ["rare"] });
+  assert.match((await prompt(hooks, reader)).prependContext, /calendar__list_events/);
+  assert.equal(await hooks.before_tool_call(input, reader), undefined);
+  assert.equal(await repeated(hooks, reader), undefined);
+  const writer = context("writer", 6);
+  assert.equal(await search(hooks, writer), undefined);
+  assert.equal(await prompt(hooks, writer), undefined);
+  assert.equal(stats("writer").exposure, undefined);
+  assert.deepEqual((await hooks.before_tool_call(input, writer)).params, success.params);
+  assert.equal((await repeated(hooks, writer)).block, true);
+  const corrector = context("corrector", 6);
+  assert.equal(await search(hooks, corrector), undefined);
+  assert.equal(await prompt(hooks, corrector), undefined);
+  assert.equal(await repeated(hooks, corrector), undefined);
+  assert.deepEqual((await hooks.before_tool_call(input, corrector)).params, success.params);
+});
+
+test("global observe caps active overrides", async () => {
+  const hooks = register({ capped: { mode: "active" } }, "observe");
+  const ctx = context("capped", 7);
+  assert.equal(await hooks.before_tool_call?.(input, ctx), undefined);
+  assert.equal(await repeated(hooks, ctx), undefined);
+  assert.equal(await search(hooks, ctx), undefined);
+  assert.equal(await prompt(hooks, ctx), undefined);
+  await hooks.agent_end({ durationMs: 55, success: false }, ctx);
+  assert.equal(stats("capped").metrics.failedMs, 55);
+});
+
+test("protect only matching candidates and respect disabled or shadow placement", async () => {
+  const agentId = "protected";
+  const ctx = context(agentId, 17);
+  const names = { toolNames: ["rare"] };
+  const hooks = register({ [agentId]: { protectedTools: ["rare", "absent"] } });
+  assert.deepEqual(await hooks.before_tool_search(names, ctx), { protect: ["rare"] });
+  for (const overrides of [{ shadow: true }, { toolprune: "propose" }, { toolprune: "off" }]) {
+    writeFileSync(join(root, "config.json"), JSON.stringify(overrides));
+    assert.equal(await hooks.before_tool_search(names, ctx), undefined);
+  }
+  writeFileSync(join(root, "config.json"), JSON.stringify({ toolprune: "auto" }));
+  const disabled = register({ [agentId]: { protectedTools: ["rare"], placement: false } });
+  assert.equal(await disabled.before_tool_search(names, ctx), undefined);
+});

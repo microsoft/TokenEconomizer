@@ -23,23 +23,32 @@ def _digest(parts):
 def record(agent, event):
     """Count a reduced hook event once within the replay window, under the observer lock."""
     kind = event.get("kind")
-    if kind not in (*_INTERVENTIONS, "usage") or not _digests(event, ("scope", "run", "id")):
+    if (kind not in (*_INTERVENTIONS, "usage", "duration")
+            or not _digests(event, ("scope", "run", "id"))):
         return False
-    usage = event.get("usage", {}) if kind == "usage" else {}
-    if not isinstance(usage, dict):
-        return False
-    tokens = {k: usage[k] for k in _TOKENS if k in usage}
-    if any(type(n) is not int or not 0 <= n < 2 ** 53 for n in tokens.values()):
+    if kind == "duration":
+        if type(event.get("success")) is not bool:
+            return False
+        field = "successMs" if event["success"] else "failedMs"
+        measurements = {field: event.get("durationMs")}
+    else:
+        usage = event.get("usage", {}) if kind == "usage" else {}
+        if not isinstance(usage, dict):
+            return False
+        measurements = {k: usage[k] for k in _TOKENS if k in usage}
+    if any(type(n) is not int or not 0 <= n < 2 ** 53 for n in measurements.values()):
         return False
     counts = agent.setdefault("metrics", {})
     seen = counts.setdefault("seen", [])
-    key = _digest([event["run"], kind, event["id"]])
+    # A run can have several model outputs but only one final outcome.
+    key = _digest([event["run"], kind] if kind == "duration" else [event["run"], kind, event["id"]])
     if key in seen:
         return False
     seen.append(key)
     del seen[:-MAX_RECENT]
-    counts[kind] = counts.get(kind, 0) + 1
-    for field, value in tokens.items():
+    if kind != "duration":
+        counts[kind] = counts.get(kind, 0) + 1
+    for field, value in measurements.items():
         counts[field] = counts.get(field, 0) + value
         reported = field + "Reports"
         counts[reported] = counts.get(reported, 0) + 1
@@ -88,6 +97,14 @@ def status(agent_id, state_dir, profile, catalog=None):
         report["outputs"] = _count(metrics, "usage")
         report["tokens"] = {k: {"total": _count(metrics, k),
                                 "reported": _count(metrics, k + "Reports")} for k in _TOKENS}
+    else:
+        metrics = {}
+    report["durationMs"] = {}
+    for outcome in ("success", "failed"):
+        total = _count(metrics, outcome + "Ms")
+        reported = _count(metrics, outcome + "MsReports")
+        report["durationMs"][outcome] = {"reported": reported, "total": total,
+                                          "mean": total / reported if reported else None}
     if catalog is not None:
         report["preview"] = _preview(row, catalog)
     return report
@@ -129,6 +146,10 @@ def command(args):
             print(f"  {key:<12} {amount}")
     else:
         print("  hooks        no intervention or usage reports yet")
+    for outcome, field in data["durationMs"].items():
+        value = (f"{field['mean']:.1f} ms ({field['reported']} timed runs)"
+                 if field["reported"] else "unreported")
+        print(f"  {outcome:<12} mean run duration: {value}")
     if "preview" in data:
         preview = data["preview"]
         print(f"  preview      {preview['proposed']} of {preview['eligible']} tools "

@@ -51,6 +51,46 @@
             }
           }
         }
+      },
+      "agentPolicies": {
+        "type": "object",
+        "propertyNames": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "observe",
+                "correct",
+                "active"
+              ]
+            },
+            "hints": {
+              "type": "boolean"
+            },
+            "loopGuard": {
+              "type": "boolean"
+            },
+            "corrections": {
+              "type": "boolean"
+            },
+            "placement": {
+              "type": "boolean"
+            },
+            "protectedTools": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$"
+              }
+            }
+          }
+        }
       }
     }
   }

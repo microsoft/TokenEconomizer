@@ -51,6 +51,54 @@ def _learn(patterns, failure, target, run, verified_mcp):
     pattern["ready"] = evidence(source, runs).injectable()
 
 
+def _outcome(agent, event):
+    """Count repeated failure categories per run/tool, and a recovery only once."""
+    recent = agent.setdefault("recent", [])
+    key = event["run"] + event["tool"]
+    if event.get("passive"):
+        # A passive failure must never seed a later active correction.
+        key += ":passive"
+    key = hashlib.sha256(key.encode()).hexdigest()
+    past = next((r for r in recent if r["key"] == key), None)
+    if past:
+        recent.remove(past)
+    else:
+        past = {"key": key, "kinds": []}
+    kind = event["kind"]
+    increments = ["calls", event["route"], kind]
+    recovered = {}
+    if kind not in ("ok", "incomplete"):
+        if kind in past["kinds"]:
+            increments.append("repeats")
+        else:
+            past["kinds"].append(kind)
+        past.setdefault("failures", {})[kind] = None if event.get("passive") else event["shape"]
+    elif kind == "ok" and "failures" in past:
+        increments.append("recoveries")
+        recovered = past.pop("failures")
+    if past["kinds"]:
+        recent.append(past)
+        del recent[:-MAX_RECENT]
+    return increments, recovered
+
+
+def _update_patterns(tool, event, increments, recovered):
+    patterns = tool.setdefault("patterns", [])
+    kind, shape, run = event["kind"], event["shape"], event["run"]
+    # Retire hints when the working shape is rejected, or the previously
+    # rejected shape starts working. A transport failure proves neither.
+    if kind in ("unknown", "invalid"):
+        patterns[:] = [p for p in patterns if p["target"] != shape]
+        if any(p["ready"] and run not in p["runs"] and p["failure"] == [kind, shape]
+               for p in patterns):
+            increments.append("matches")
+    elif kind == "ok":
+        patterns[:] = [p for p in patterns if p["failure"][1] != shape]
+        for rejected, source in recovered.items():
+            _learn(patterns, [rejected, source], shape, run, event.get("verifiedMcp") is True)
+    tool["learned"] = sum(p["ready"] for p in patterns)
+
+
 def _observe(store, events):
     if not isinstance(events, list) or len(events) > 64:
         return {}
@@ -58,7 +106,9 @@ def _observe(store, events):
     if metrics:
         events = [e for e in events if not isinstance(e, dict) or e.get("op") != "metrics"]
     if not all(
-            isinstance(e, dict) and _digests(e, ("scope", "tool", "run", "call", "shape"))
+            isinstance(e, dict) and _digests(e, ("scope", "tool", "run", "call"))
+            and type(e.get("passive", False)) is bool
+            and (e.get("passive") or _digests(e, ("shape",)))
             and e.get("kind") in ("ok", "unknown", "invalid", "error", "incomplete")
             and e.get("route") in ("direct", "dispatch") for e in events):
         return {}
@@ -74,47 +124,16 @@ def _observe(store, events):
         observed += 1
         seen.append(call)
         del seen[:-MAX_RECENT]
-        tools = agent.setdefault("tools", {})
-        tool = _bucket(tools, e["tool"], MAX_TOOLS)
-        patterns = tool.setdefault("patterns", [])
-        # An unknown id and invalid arguments can precede one success. Keep
-        # the latest shape of each outstanding kind for this run/tool.
-        recent = agent.setdefault("recent", [])
-        key = hashlib.sha256((run + e["tool"]).encode()).hexdigest()
-        past = next((r for r in recent if r["key"] == key), None)
-        if past:
-            recent.remove(past)
-        else:
-            past = {"key": key, "kinds": []}
-        kind = e["kind"]
-        # Retire hints when the working shape is rejected, or the previously
-        # rejected shape starts working. A transport failure proves neither.
-        if kind in ("unknown", "invalid"):
-            patterns[:] = [p for p in patterns if p["target"] != e["shape"]]
-        elif kind == "ok":
-            patterns[:] = [p for p in patterns if p["failure"][1] != e["shape"]]
-        increments = ["calls", e["route"], kind]
-        if kind not in ("ok", "incomplete"):
-            if kind in past["kinds"]:
-                increments.append("repeats")
-            else:
-                past["kinds"].append(kind)
-            past.setdefault("failures", {})[kind] = e["shape"]
-            if any(p["ready"] and run not in p["runs"] and p["failure"] == [kind, e["shape"]]
-                   for p in patterns):
-                increments.append("matches")
-        elif kind == "ok" and "failures" in past:
-            increments.append("recoveries")
-            for rejected, shape in past.pop("failures").items():
-                _learn(patterns, [rejected, shape], e["shape"], run, e.get("verifiedMcp") is True)
-        tool["learned"] = sum(p["ready"] for p in patterns)
-        if past["kinds"]:
-            recent.append(past)
-            del recent[:-MAX_RECENT]
+        increments, recovered = _outcome(agent, e)
+        if not e.get("passive"):
+            tools = agent.setdefault("tools", {})
+            tool = _bucket(tools, e["tool"], MAX_TOOLS)
+            _update_patterns(tool, e, increments, recovered)
+            for field in increments:
+                tool[field] += 1
+            agent["learned"] = sum(t["learned"] for t in tools.values())
         for field in increments:
             agent[field] += 1
-            tool[field] += 1
-        agent["learned"] = sum(t["learned"] for t in tools.values())
     if metrics:
         from .openclaw_accounting import record
         for event in metrics:
@@ -158,7 +177,7 @@ def dispatch(event, env):
                 if cfg.shadow or "envfacts" not in cfg.microskills:
                     return {"context": ""}
                 return {"context": render(agent, event, cfg)}
-            from .openclaw_catalog import deferred, finish
+            from .openclaw_catalog import _names, deferred, finish
             if op == "finish":
                 if cfg.toolprune == "off":
                     return {"recorded": False}
@@ -166,9 +185,10 @@ def dispatch(event, env):
                 if recorded:
                     store.write("observations.json", state)
                 return {"recorded": recorded}
-            if cfg.shadow or cfg.toolprune != "auto":
-                return {"defer": []}
-            return {"defer": deferred(agent, event, cfg)}
+            if (cfg.shadow or cfg.toolprune != "auto"
+                    or (event.get("catalog") != [] and not _names(event))):
+                return {"defer": [], "placement": False}
+            return {"defer": deferred(agent, event, cfg), "placement": True}
         if not _digests(event, ("scope", "run")):
             return {}
         scope, run = event["scope"], event["run"]

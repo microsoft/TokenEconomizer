@@ -10,19 +10,42 @@ const disabled = () => [process.env.TE_DISABLE, process.env.TE_SIDECALL]
 const record = x => x !== null && typeof x === "object" && !Array.isArray(x);
 
 const scopeOf = ctx => digest([process.env.OPENCLAW_STATE_DIR, process.env.OPENCLAW_PROFILE, ctx.agentId]);
-const selected = (ctx, config) => !disabled() && ctx.agentId && config.agents?.includes(ctx.agentId);
 const blocked = event => event.result?.details?.status === "blocked" ||
   event.result?.details?.result?.details?.status === "blocked";
 
+// Policies can narrow the global mode. An override never admits an agent.
+function agentPolicy(config, id) {
+  const policies = config.agentPolicies;
+  const legacy = policies === undefined;
+  if (!legacy && !record(policies)) return;
+  const overrides = !legacy && Object.hasOwn(policies, id) ? policies[id] : {};
+  if (!record(overrides)) return;
+  const modes = ["observe", "correct", "active"];
+  const ceiling = config.mode ?? "observe";
+  const requested = Object.hasOwn(overrides, "mode") ? overrides.mode : ceiling;
+  const mode = modes[Math.min(modes.indexOf(ceiling), modes.indexOf(requested))];
+  const { protectedTools = [] } = overrides;
+  if (!mode || !Array.isArray(protectedTools) || !protectedTools.every(s => typeof s === "string")) return;
+  const active = mode === "active";
+  const corrections = mode !== "observe" && (overrides.corrections ?? true) === true;
+  return {
+    passive: !legacy && mode === "observe",
+    corrections,
+    learnCorrections: legacy || corrections,
+    hints: active && (overrides.hints ?? true) === true,
+    loopGuard: active && (overrides.loopGuard ?? true) === true,
+    placement: active && (overrides.placement ?? true) === true,
+    protectedTools: new Set(protectedTools),
+  };
+}
+
 // Count one model-facing attempt, even if dispatch_action also emitted a
 // synthetic tool_call:<outer>:<name>:<n> event for its inner execution.
-function observation(event, ctx, config) {
+function observation(event, ctx, passive) {
   const run = event.runId ?? ctx.runId;
   const call = event.toolCallId ?? ctx.toolCallId;
-  if (!selected(ctx, config) || blocked(event) ||
-      !run || !call || !event.toolName || /^tool_call:.+:[^:]+:\d+$/.test(call)) return;
+  if (!run || !call || !event.toolName || /^tool_call:.+:[^:]+:\d+$/.test(call)) return;
   const dispatch = event.toolName === "dispatch_action";
-  const args = dispatch ? event.params?.args : event.params;
   const rawId = dispatch ? event.params?.id : event.toolName;
   const id = typeof rawId === "string" ? rawId : event.toolName;
   const result = event.result;
@@ -39,11 +62,15 @@ function observation(event, ctx, config) {
   const resolved = dispatch && typeof details?.tool?.id === "string" ? details.tool.id : id;
   const short = resolved.startsWith("mcp:") ? resolved.slice(4) : resolved;
   const name = /^[^:]+__[^:]+$/.test(short) ? "mcp:" + short.split("__")[0] + ":" + short : resolved;
-  return {
-    scope: scopeOf(ctx),
-    run: digest(run), call: digest(call), tool: digest(name),
-    shape: digest([kind === "unknown" ? id : name, record(args) ? Object.keys(args).sort() : []]),
+  const attempt = {
+    scope: scopeOf(ctx), run: digest(run), call: digest(call), tool: digest(name),
     kind, route: dispatch ? "dispatch" : "direct",
+  };
+  if (passive) return { ...attempt, passive: true };
+  const args = dispatch ? event.params?.args : event.params;
+  return {
+    ...attempt,
+    shape: digest([kind === "unknown" ? id : name, record(args) ? Object.keys(args).sort() : []]),
     verifiedMcp: dispatch && details?.tool?.source === "mcp" && details.tool.id === name,
   };
 }
@@ -92,8 +119,7 @@ function rejectsAliases(details, pairs) {
 // "mcp:server__tool" is a common hybrid of the two presentations.
 function match(event, ctx, config) {
   const run = event.runId ?? ctx.runId;
-  if (disabled() || event.toolName !== "dispatch_action" || !run ||
-      !ctx.agentId || !config.agents?.includes(ctx.agentId)) return;
+  if (event.toolName !== "dispatch_action" || !run) return;
   const { id, args = {} } = event.params ?? {};
   if (typeof id !== "string" || !record(args)) return;
   for (const { name, aliases = {} } of config.tools ?? []) {
@@ -115,6 +141,9 @@ export default {
   name: "TokenEconomizer",
   register(api) {
     const config = api.pluginConfig ?? {};
+    const agents = Array.isArray(config.agents) ? config.agents : [];
+    const policies = new Map(agents.map(id => [id, agentPolicy(config, id)]));
+    const policyFor = ctx => ctx.agentId && !disabled() ? policies.get(ctx.agentId) : undefined;
     const pending = new Map();
     const writes = new Map();
     const retirements = new Set();
@@ -170,11 +199,11 @@ export default {
       });
     }
 
-    function metric(kind, event, ctx, id, usage) {
+    function metric(kind, event, ctx, id, fields) {
       const run = event.runId ?? ctx.runId;
-      if (!run || !id || !selected(ctx, config)) return;
+      if (!run || !id || !policyFor(ctx)) return;
       return observe({ op: "metrics", scope: scopeOf(ctx), run: digest(run),
-        id: digest(id), kind, usage });
+        id: digest(id), kind, ...fields });
     }
 
     const active = config.mode === "active";
@@ -210,10 +239,11 @@ export default {
 
     if (active || config.mode === "correct") {
       api.on("before_tool_call", async (event, ctx) => {
-        if (!selected(ctx, config)) return;
-        const edit = config.tools?.length ? await correct(event, ctx) : undefined;
+        const policy = policyFor(ctx);
+        if (!policy || (!policy.corrections && !policy.loopGuard)) return;
+        const edit = policy.corrections && config.tools?.length ? await correct(event, ctx) : undefined;
         const proposed = edit ? { ...event, ...edit } : event;
-        if (guard && guard.before(proposed, ctx)) {
+        if (policy.loopGuard && guard.before(proposed, ctx)) {
           const { intervene } = await request({ op: "guard" });
           if (typeof intervene !== "boolean") return;
           // Another call can make progress while we check the global settings.
@@ -223,32 +253,34 @@ export default {
             return block;
           }
         }
-        if (active && edit) void metric("correct", event, ctx, event.toolCallId ?? ctx.toolCallId);
+        if (edit) void metric("correct", event, ctx, event.toolCallId ?? ctx.toolCallId);
         return edit;
       }, active ? undefined : options);
     }
 
     function identity(event, ctx) {
       const run = ctx.runId ?? event.runId;
-      if (selected(ctx, config) && ctx.sessionId && run) {
+      if (ctx.sessionId && run) {
         return { scope: scopeOf(ctx), session: digest(ctx.sessionId), run: digest(run) };
       }
     }
 
-    function remember(event, item) {
-      const key = item.scope + item.run;
-      if (!usage.has(key) && usage.size >= 128) usage.delete(usage.keys().next().value);
-      const used = usage.get(key) ?? new Set();
+    function remember(event, item, policy) {
       const dispatch = event.toolName === "dispatch_action";
       const id = dispatch ? event.result?.details?.tool?.name ?? event.params?.id : event.toolName;
       if (typeof id !== "string") return;
       const name = id.split(":").at(-1);
-      if (used.size <= 1024) used.add(digest(name));
-      usage.set(key, used);
+      if (policy.placement && !policy.protectedTools.has(name)) {
+        const key = item.scope + item.run;
+        if (!usage.has(key) && usage.size >= 128) usage.delete(usage.keys().next().value);
+        const used = usage.get(key) ?? new Set();
+        if (used.size < 1024) used.add(digest(name));
+        usage.set(key, used);
+      }
 
       // Only a complete host validation schema can supply field labels. Never
       // save user-provided keys or values as text for a future prompt.
-      if (!dispatch || item.kind !== "invalid") return;
+      if (!policy.hints || !dispatch || item.kind !== "invalid") return;
       const schema = inputSchema(event.result?.details);
       const fields = schema?.required;
       if (!fields?.length || fields.length > 16 ||
@@ -259,19 +291,42 @@ export default {
       schemas.set(index, fields);
     }
 
-    if (active) {
+    if (active || config.agentPolicies !== undefined) {
       api.on("llm_output", (event, ctx) => {
-        if (!selected(ctx, config)) return;
+        if (!policyFor(ctx)) return;
         const usage = {};
         for (const k of ["input", "output", "cacheRead", "cacheWrite"]) {
           const n = event.usage?.[k];
           if (Number.isSafeInteger(n) && n >= 0) usage[k] = n;
         }
         // Older hosts have no attempt id. Coalesce identical usage reports within a run.
-        return metric("usage", event, ctx, event.attemptId ?? [event.sessionId, usage], usage);
+        return metric("usage", event, ctx, event.attemptId ?? [event.sessionId, usage], { usage });
       });
 
+      api.on("agent_end", async (event, ctx) => {
+        const policy = policyFor(ctx);
+        if (!policy) return;
+        const { durationMs, success } = event;
+        if (Number.isSafeInteger(durationMs) && durationMs >= 0 && typeof success === "boolean") {
+          await metric("duration", event, ctx, event.runId ?? ctx.runId, { durationMs, success });
+        }
+        if (!policy.placement) return;
+        const ids = identity(event, ctx);
+        if (!ids) return;
+        const key = ids.scope + ids.run;
+        const used = [...(usage.get(key) ?? [])];
+        usage.delete(key);
+        if (success !== true || !Array.isArray(ctx.toolNames) || ctx.toolNames.length > 1024) return;
+        const catalog = ctx.toolNames.filter(name => !policy.protectedTools.has(name));
+        if (!catalog.length) return;
+        await draining;
+        await request({ op: "finish", ...ids, catalog, used });
+      });
+    }
+
+    if (active) {
       api.on("before_prompt_build", async (event, ctx) => {
+        if (!policyFor(ctx)?.hints) return;
         const ids = identity(event, ctx);
         const authority = ctx.toolAuthority;
         if (!ids || event.continuity?.state === "resumed" ||
@@ -300,30 +355,23 @@ export default {
         }
       }, { requiresToolAuthority: true });
 
-      api.on("agent_end", async (event, ctx) => {
-        const ids = identity(event, ctx);
-        if (!ids) return;
-        const key = ids.scope + ids.run;
-        const used = [...(usage.get(key) ?? [])];
-        usage.delete(key);
-        if (event.success !== true || !ctx.toolNames?.length || ctx.toolNames.length > 1024) return;
-        await draining;
-        await request({ op: "finish", ...ids, catalog: ctx.toolNames, used });
-      });
-
       // Only a host that can defer the schema without revoking the tool
       // invokes this hook. Never substitute toolsAllow or edit global settings.
       api.on("before_tool_search", async (event, ctx) => {
+        const policy = policyFor(ctx);
+        if (!policy?.placement) return;
         const ids = identity(event, ctx);
-        const catalog = event.toolNames;
-        if (!ids || !Array.isArray(catalog) || !catalog.length || catalog.length > 1024) return;
-        const { defer } = await request({ op: "defer", ...ids, catalog });
-        if (!Array.isArray(defer)) return;
+        const names = event.toolNames;
+        if (!ids || !Array.isArray(names) || !names.length || names.length > 1024) return;
+        const catalog = names.filter(name => !policy.protectedTools.has(name));
+        const protect = names.filter(name => policy.protectedTools.has(name));
+        const { defer, placement } = await request({ op: "defer", ...ids, catalog });
+        if (placement !== true || !Array.isArray(defer)) return;
         const allowed = defer.filter(n => catalog.includes(n));
-        if (!allowed.length) return;
+        if (!allowed.length && !protect.length) return;
         try { ctx.hookInvocation?.assertActive(); } catch { return; }
-        void metric("defer", event, ctx, ids.session);
-        return { defer: allowed };
+        if (allowed.length) void metric("defer", event, ctx, ids.session);
+        return { ...(allowed.length && { defer: allowed }), ...(protect.length && { protect }) };
       });
     }
 
@@ -362,14 +410,13 @@ export default {
     }
 
     api.on("after_tool_call", (event, ctx) => {
-      const item = observation(event, ctx, config);
-      if (blocked(event)) return;
-      if (active && item) {
-        guard.after(event, ctx, item);
-        remember(event, item);
-      }
+      const policy = policyFor(ctx);
+      if (!policy || blocked(event)) return;
+      const item = observation(event, ctx, policy.passive);
+      if (item && policy.loopGuard) guard.after(event, ctx, item);
+      if (item && (policy.hints || policy.placement)) remember(event, item, policy);
       const stats = item && observe(item);
-      const correction = config.tools?.length && learnCorrection(event, ctx);
+      const correction = policy.learnCorrections && config.tools?.length && learnCorrection(event, ctx);
       if (stats || correction) return Promise.all([stats, correction]).then(() => undefined);
     });
   },

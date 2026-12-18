@@ -774,7 +774,7 @@ openclaw plugins install --link "$PWD/dist/openclaw/tokeneconomizer"
 ```
 
 Reload the plugin and check the hooks with
-`openclaw plugins inspect tokeneconomizer --runtime --json`. In the default `observe` mode
+`openclaw plugins inspect tokeneconomizer --runtime --json`. In the minimal setup above
 only `after_tool_call` runs. If Python cannot be found, set `TE_PYTHON` to an absolute
 interpreter path in the gateway environment.
 
@@ -906,6 +906,48 @@ invoke a deferred tool. A successful registration alone cannot establish savings
 Set `TE_SHADOW=1` to keep collecting evidence without applying any intervention.
 Return to `observe` and revoke the two grants for the minimal observation path.
 Start a new session to get a new listing after changing placement settings.
+
+### Different policies in one gateway
+
+Keep every participating ID in `agents`. Use `agentPolicies` to narrow what
+each agent does. For example, inside the active plugin entry above, replace
+`config` with this object.
+
+```json
+{
+  "mode": "active",
+  "agents": ["assistant", "planner", "reader"],
+  "agentPolicies": {
+    "assistant": { "mode": "observe" },
+    "planner": { "mode": "active", "protectedTools": ["calendar__list_events"] },
+    "reader": { "hints": false, "loopGuard": true, "placement": false, "corrections": false }
+  }
+}
+```
+
+A policy never selects a new agent. A selected agent inherits the global mode
+unless its policy requests a lower one (`observe`, `correct`, `active`, in that
+order). A switch can disable part of a mode. It cannot exceed the mode, add
+tool access, or enable correction of tools outside the configured read list.
+`protectedTools` takes exact names. Protection vetoes deferral of eligible
+direct tools and never promotes tools from search. On hosts that support the
+`protect` result, the veto also covers competing placement plugins.
+
+With `agentPolicies` configured, agents in `observe` mode collect aggregate
+tool outcomes, retries, recoveries, usage and duration. They skip training,
+prompt hints, corrections, retry blocking and placement. Historical learning
+remains stored and inactive. Without a policy map, the original observation
+path still learns patterns from reduced tool events. The optional usage and
+duration hooks need conversation access on the host. The adapter reads the
+numeric measurements and identifiers, discarding conversation content.
+
+Compare `tools.repeats` (same tool and failure category within a run) and
+`tools.recoveries` with completed work. `durationMs.success` and
+`durationMs.failed` each report a sample count, total and mean for whole
+agent runs. A missing mean is `null`. These durations include tool execution.
+The CLI preview reads local usage history and global settings only. Pass
+only eligible names after removing the agent's protected tools and skip
+previews for observers. The live hook applies the agent's actual policy.
 
 ## DeepSeek Harness (dsh)
 
