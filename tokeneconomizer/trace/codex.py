@@ -295,9 +295,21 @@ _COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "o
            "reasoning_output_tokens")
 
 
+def _payload(line, kind):
+    """The `payload` of a rollout line of type `kind`, or None."""
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(ev, dict) or ev.get("type") != kind:
+        return None
+    return ev.get("payload") if isinstance(ev.get("payload"), dict) else None
+
+
 def codex_session_usage(rollout_path):
     """Token breakdown of a Codex session from its cumulative `token_count` totals: the last one,
-    plus the last one before each reset that a context-window overflow makes.
+    plus the last one before each reset that a context-window overflow makes, less what a forked
+    session inherited from its parent.
 
     Fresh input is the grand input total less both cache fields. Codex's `output_tokens` already
     holds the reasoning tokens (its `total_tokens` is input plus output, and its own "tokens used"
@@ -305,7 +317,25 @@ def codex_session_usage(rollout_path):
     as information only."""
     total, before = None, {}
     requests = 0
+    own, forked, inherited = None, False, None
     for line in _lines(rollout_path):
+        if own is None and '"session_meta"' in line:
+            # The rollout's own `session_meta` is its first one; a fork copies its parent's after
+            # it (codex-rs/rollout/src/recorder.rs).
+            meta = _payload(line, "session_meta")
+            if meta is not None:
+                own, forked = meta.get("id"), bool(meta.get("forked_from_id"))
+            continue
+        if forked and inherited is None and '"thread_settings_applied"' in line:
+            # `codex fork` copies the parent's history, its usage totals included, and then
+            # writes the fork's own settings; its totals go on from the parent's. What was
+            # counted up to that first event of the fork's own is the parent's spend.
+            event = _payload(line, "event_msg")
+            if (event is not None and event.get("type") == "thread_settings_applied"
+                    and own is not None and event.get("thread_id") == own):
+                inherited = ({k: before.get(k, 0) + int((total or {}).get(k) or 0)
+                              for k in _COUNTS}, requests)
+            continue
         if '"token_count"' not in line:
             continue
         try:
@@ -337,6 +367,9 @@ def codex_session_usage(rollout_path):
                 "cache_creation_input_tokens": None, "output_tokens": None,
                 "requests": 0, "model": meta.get("model")}
     count = {k: before.get(k, 0) + int(total.get(k) or 0) for k in _COUNTS}
+    if inherited is not None:
+        count = {k: max(0, count[k] - inherited[0][k]) for k in _COUNTS}
+        requests = max(0, requests - inherited[1])
     inp, cached = count["input_tokens"], count["cached_input_tokens"]
     cw, reasoning = count["cache_write_input_tokens"], count["reasoning_output_tokens"]
     return {"input_tokens": max(0, inp - cached - cw),
