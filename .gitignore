@@ -24,6 +24,8 @@ results/
 artifacts/
 runs/
 *.jsonl
+# ...except recorded sessions the tests read, trimmed and scrubbed.
+!tests/fixtures/*.jsonl
 
 # Rendered figures and other local exports are never tracked.
 experiments/figures/

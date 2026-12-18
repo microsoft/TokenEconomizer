@@ -2,15 +2,16 @@
 
 How to install and use TokenEconomizer in Claude Code, Codex, the GitHub Copilot CLI, Pi, Cursor
 (experimental), Grok Build (experimental), opencode (experimental), Hermes Agent (experimental),
-the Antigravity CLI (experimental) and Factory Droid (experimental). For OpenClaw, see the
-[experimental tool observer](#openclaw). What the plugin does and
+the Antigravity CLI (experimental), Factory Droid (experimental) and DeepSeek Harness (dsh,
+experimental). For OpenClaw, see the [experimental adapter](#openclaw). What the plugin does and
 why is in the [main README](../README.md); its design and the verified behaviour of each agent are
 in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
 
 - [Before you start](#before-you-start)
 - Install and use it on [Claude Code](#claude-code) · [Codex](#codex) ·
   [Copilot CLI](#copilot-cli) · [Pi](#pi) · [Cursor](#cursor) · [Grok Build](#grok-build) · [opencode](#opencode) ·
-  [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid) · [OpenClaw](#openclaw)
+  [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid) ·
+  [DeepSeek Harness](#deepseek-harness-dsh) · [OpenClaw](#openclaw)
 - [What to expect](#what-to-expect) · [Commands](#commands) · [Settings](#settings)
 - [Repository map](#repository-map) · [Using with rtk](#using-with-rtk) ·
   [Model calls and API keys](#model-calls-and-api-keys) · [Troubleshooting](#troubleshooting)
@@ -906,6 +907,56 @@ Set `TE_SHADOW=1` to keep collecting evidence without applying any intervention.
 Return to `observe` and revoke the two grants for the minimal observation path.
 Start a new session to get a new listing after changing placement settings.
 
+## DeepSeek Harness (dsh)
+
+Experimental, tested on dsh 0.2.2-rc.5 (macOS and Windows) and 0.3.0-rc.2 (Windows).
+
+**1. Install.** dsh loads plugins from each profile's bundles. From the clone, add the plugin
+folder by link, once per profile you run (`headless`, `web`, ...):
+
+```sh
+dsh plugin --profile headless add "link:$PWD/plugin/dsh"
+```
+
+dsh installs plugins with pnpm, so pnpm must be on your `PATH`. Restart dsh afterwards. To check
+that the profile mounts it, `dsh --profile headless --dump-config` lists a `tokeneconomizer` row.
+
+**2. Check it.** From a terminal in the repository:
+`~/.tokeneconomizer/bin/te --host dsh status`. dsh has no slash command for it.
+
+**3. Turn on micro-skills.** Facts are only injected once micro-skills is on (it is off by
+default): `te --host dsh config set microskills=on`, or `TE_MICROSKILLS=envfacts` for the facts
+that need no model call.
+
+**What works.** Micro-skills, the loop guard and session cost. The plugin is a plain ES module
+(`plugin/dsh/index.js`) that imports no dsh package; it runs the same hook dispatcher as the other
+agents. Learned facts become a `tokeneconomizer` section of the system prompt, after dsh's own;
+prompt-time context enters that step as a user message; a redirect is appended to the tool result.
+Subagents get no hooks; their usage counts toward the session that started them. As dsh commits
+each event, the plugin appends what it needs of it to
+`~/.tokeneconomizer/dsh-sessions/<session id>.jsonl`, and folds and prices the session from that
+file when dsh disposes of it or the process exits. DeepSeek's own models (`deepseek-flash`,
+`deepseek-v4-pro`) are priced from DeepSeek's price list; a model the table does not name, such
+as one a router serves under its own id, is priced on the fallback curve and labelled `fallback`.
+
+**What does not.** Tool pruning, and history import (dsh keeps no session log the plugin can
+read, so only sessions run with the plugin are learned from). **Model calls** run
+`dsh --profile headless --json` with a patch that turns off every tool row, and stay off unless
+`TE_DSH_SIDECALL=1` is set; `dsh_paid_model` (`provider/model`) picks their model.
+
+**Verified on 0.2.2-rc.5,** in headless runs with no model key: the profile mounts the plugin;
+one run fires `SessionStart`, `UserPromptSubmit`, `Stop` and `SessionEnd`, and the session is
+folded with one prompt; a learned fact appears in the system message dsh builds, after its own
+sections. **Verified live on 2026-11-24** in the web UI with a live model: a learned fact
+reached the model, which ran the command it names; sessions were folded and priced; a session
+reopened after a restart kept its turn count. **Verified live on 2026-12-01** on Windows, headless
+and in the web UI: the loop guard judged a turn stuck through the side call and the redirect
+reached the tool result the model read next; the side call answered with every tool off.
+**Verified live on 0.3.0-rc.2 (2026-12-17)**, headless on Windows: a run whose subagent read a
+file was folded once at `agent/disposed`, with the subagent's usage in the session's cost and the
+turn's `completed` end reason. The third-party `dsh-tui` 0.2.19 cannot connect to dsh 0.2.x (it
+speaks the older `/api` protocol).
+
 ## What to expect
 
 The plugin works session by session: what it learns from a repository's earlier sessions is
@@ -998,6 +1049,7 @@ How to run them:
 | Hermes Agent | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host hermes <command>` |
 | Antigravity CLI | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host antigravity <command>` (on Windows: `<plugin>\scripts\te.cmd --host antigravity <command>`, in the repository) |
 | Factory Droid | `/tokeneconomizer-<command>` | `~/.tokeneconomizer/bin/te --host droid <command>` |
+| DeepSeek Harness | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host dsh <command>` |
 
 `doctor`, `history`, `repomap` and `microskills forget`/`unforget` run from a terminal (or as `/te …` on
 Pi); there is no slash command or Codex skill for them. Quote a fact id that holds spaces or shell
