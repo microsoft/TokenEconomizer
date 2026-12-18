@@ -269,6 +269,9 @@ def test_a_resumed_copilot_session_gets_back_the_facts_it_started_with(env, repo
     assert "- two" in start("c1", "new")
     st.write("injection.json", {"rendered": "Facts:\n- one", "rendered_ids": ["a"]})
     assert "- two" in start("c1", "resume")                    # as it started, not as now
+    assert st.read("sessions/c1.json")["injected_ids"] == ["a", "b"]
+    assert "- two" not in start("c1", "compact")
+    assert st.read("sessions/c1.json")["injected_ids"] == ["a"]
     assert "- two" not in start("c2", "new") and "- one" in start("c3", "new")
     st.write("injection.json", {"rendered": "", "rendered_ids": []})
     start("c4", "new")
