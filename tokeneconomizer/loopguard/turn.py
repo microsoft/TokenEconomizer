@@ -141,11 +141,12 @@ _SEP_RE = re.compile(r"(&&|\|\||\|&|(?<!>)\||;|\n)")    # `|`, but not the `>|` 
 # A runner asked for its help, version or test list, not to run the tests; pytest asked only to
 # show its fixtures, markers, setup plan or cache, or to set up fixtures, which runs none; and a
 # runner asked only to build, dry-run or show its tests or configuration, which runs none either:
-# `cargo test --no-run`, `go test -list TestFoo`, `ctest --show-only`, `jest --showConfig`.
-_NOT_A_RUN_RE = re.compile(r"(?i)\s(?:-h|--help|--version|--collect-only|--co|-{1,2}list\S*|"
+# `cargo test --no-run`, `go test -list TestFoo`, `ctest --show-only`, `jest --showConfig`,
+# `./gradlew test --dry-run`.
+_NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|-{1,2}list\S*|"
                           r"--fixtures(?:-per-test)?|--funcargs|--markers|--setup-plan|"
                           r"--setup-only|--cache-show(?:=\S*)?|"
-                          r"--no-run|--dry-run|--show-only\S*|--show-?config)(?!\S)")
+                          r"--no-run|--dry-run|--show-only\S*|--show-?[Cc]onfig)(?!\S)")
 # A launcher's own options, which stand between it and the command it runs. Some take a value,
 # which is then a word of its own: `uv run --extra test pytest`, `uv run --group dev pytest`,
 # `uv run --with pytest-cov pytest`. microskills already reads them before the command

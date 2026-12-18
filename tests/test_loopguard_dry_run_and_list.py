@@ -1,7 +1,7 @@
 """A test runner asked only to list tests, show config, or compile/dry-run is no verification.
 
 Commands like `cargo test --no-run`, `go test -list <pattern>`, `ctest --show-only`,
-`jest --showConfig`, or `playwright test --dry-run` do not execute any tests.
+`jest --showConfig`, or `./gradlew test --dry-run` do not execute any tests.
 If counted as a verification, such a run exiting 0 after a failing test would falsely mark
 a failed turn as ended green in the envelope tracker.
 """
@@ -18,9 +18,8 @@ NON_RUNS = [
     "ctest --show-only",
     "ctest --show-only=json-v1",
     "jest --showConfig",
-    "vitest --show-config",
-    "playwright test --dry-run",
-    "npx playwright test --dry-run",
+    "npx jest --showConfig",
+    "./gradlew test --dry-run",
 ]
 
 
@@ -47,6 +46,7 @@ def test_they_do_not_turn_a_failed_turn_green(cmd):
     "jest",
     "vitest",
     "playwright test",
+    "./gradlew test",
     "pytest -c setup.cfg",
 ])
 def test_runs_that_execute_tests_still_count(cmd):
