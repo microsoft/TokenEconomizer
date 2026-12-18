@@ -197,6 +197,34 @@ def test_microskills_scope_tool_calls(env, repo, claude_home, tmp_path, mode, mo
         assert other_state["facts"]["form_repair:run_tests:pytest"]["fire"] == "4/4"
 
 
+def test_a_busy_repository_does_not_stop_a_scoped_import(env, repo, claude_home, tmp_path,
+                                                          monkeypatch):
+    """The import reads a session once: a fold holding another repository's micro-skills costs
+    that repository the session's calls there, not the whole session."""
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    (other / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    env["TE_MICROSKILLS_REPO_SCOPE"] = "on"
+    env["TE_TOOLPRUNE"] = "off"
+    ctx = ctx_for(env, repo)
+    for i in range(2):
+        history_log(claude_home, repo, f"busy-{i}", [("run tests", [
+            ("Bash", {"command": "ls"}, "src", False),
+            ("Bash", {"command": "python -m pytest -q"}, "1 passed in 0.1s", False),
+        ])], tool_cwds=(None, other))
+    monkeypatch.setattr(fold, "FOLD_LOCK_WAIT_S", 0.2)
+    other_ctx = ctx_for(env, str(other))
+    with other_ctx.store.locked("mechanisms") as got:
+        assert got
+        assert history.run(ctx)["imported"] == 2
+    assert ctx.store.read("injection.json")["sessions"] == 2
+    assert other_ctx.store.read("injection.json") is None
+    with open(os.path.join(ctx.root, "errors.log"), encoding="utf-8") as fh:
+        log = fh.read()
+    assert log.count("micro-skills for other were busy") == 2
+    assert "Traceback" not in log
+
+
 def start_hook(env, repo, sid, tmp_path):
     t = str(tmp_path / f"{sid}.jsonl")
     open(t, "w").close()

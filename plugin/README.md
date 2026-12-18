@@ -940,6 +940,7 @@ and are shared by every agent working in it. The examples use Claude Code's form
 | `microskills_max_facts` | `4` | the most facts from repeated failures injected at session start (the proposer's facts are not capped) |
 | `microskills_max_tokens` | `150` | the size of those facts' block, in tokens (about 4 characters each) |
 | `microskills_propose_every` | `3` | sessions between runs of the fact proposer (the first run comes one session early: after the second, by default) |
+| `microskills_repo_scope` | `off` | on Claude Code, learn the facts a command shows in the repository the call ran in, not the one the session started in; those facts are injected only in sessions started in that repository |
 | `toolprune_evidence` | `10` | prompts a never-used tool must go unused, over at least `toolprune_min_sessions` sessions, before it is left out (three times as many for `NotebookEdit` and Codex's `image_media`; the web is never proposed) |
 | `toolprune_min_sessions` | `2` | sessions those prompts must span; `1` lets a single session's prompts decide |
 | `toolprune_sessions` | `5` | or this many sessions, however few prompts they ran |

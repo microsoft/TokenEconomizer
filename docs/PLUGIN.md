@@ -1024,6 +1024,14 @@ Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
   follows its `cd`), so the first hook of a session pins it (`sessions/<host>/<id>.json`) and
   every later hook, and the fold it hands off, uses the repository it started in -- where the
   agent files its own session log. `te status` run inside a session says so when the two differ.
+  With `microskills_repo_scope` on (Claude Code only; off by default), micro-skills are the one
+  exception: the fold reads the directory each call ran in (`plugin/scoped_facts.py`), and a
+  call in another checkout teaches that repository's micro-skills, if `envfacts` is on there,
+  instead of the launch repository's. Those facts are injected only in sessions started in that
+  repository; a call in a folder outside the launch checkout that is not itself a checkout
+  teaches nothing; the session's cost and its tool-pruning evidence stay with the repository it
+  started in. An import that finds another repository's micro-skills busy goes on without that
+  repository's share of the session and notes it in `errors.log`.
 * **Deny lists stay per checkout.** The clones of a repository share its evidence and proposal,
   but each has its own settings file, so `untool_applied.json` records per file what was added,
   and what the person gave back with `restore`: `toolprune: auto`, the default, never applies that

@@ -126,7 +126,11 @@ def _fold_microskills(ctx, adapter, run_dir, session_id, injected=None, imported
     return {"optimizer_tokens": float(opt_tokens or 0), "rendered_chars": len(rendered)}
 
 
-def _fold_routed_facts(ctx, runs, session_id):
+def _fold_routed_facts(ctx, runs, session_id, imported=False):
+    """Fold each other repository's share of a session's calls into its micro-skills. A live
+    fold that finds one of them busy raises `Busy`, and the whole session is folded later; the
+    history import reads a session once, so it goes on without that repository's share and
+    notes it in errors.log rather than losing the session everywhere."""
     for repo, run_dir in runs.items():
         if repo.key == ctx.repo.key:
             continue
@@ -137,9 +141,23 @@ def _fold_routed_facts(ctx, runs, session_id):
         target = replace(ctx, repo=repo, store=store, config=config)
         adapter = LiveAdapter(ctx.host, repo.root, vocabulary=config.vocabulary)
         with store.locked("mechanisms", timeout=FOLD_LOCK_WAIT_S) as got:
-            if not got:
+            if not got and not imported:
                 raise Busy(f"could not lock micro-skills for {repo.label}")
+            if not got:
+                _note(ctx.root, f"history import: micro-skills for {repo.label} were busy; "
+                                f"session {session_id}'s calls there were not learned")
+                continue
             _fold_microskills(target, adapter, run_dir, session_id, routed_from=ctx.repo.key)
+
+
+def _note(root, text):
+    """One entry in the plugin's errors.log, which `te doctor` shows."""
+    try:
+        os.makedirs(root, exist_ok=True)
+        with open(os.path.join(root, "errors.log"), "a", encoding="utf-8") as fh:
+            fh.write(f"--- {time.strftime('%Y-%m-%dT%H:%M:%S')} {text}\n")
+    except OSError:
+        pass
 
 
 class Busy(RuntimeError):
@@ -588,7 +606,7 @@ def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None
                       and ctx.config.microskills != "off")
             if scoped:
                 runs = scoped_facts.partition(ctx, trace_path, workdir)
-                _fold_routed_facts(ctx, runs, session_id)
+                _fold_routed_facts(ctx, runs, session_id, imported=imported)
                 facts_run = runs.get(ctx.repo)
             with ctx.store.locked("mechanisms") as got:
                 if scoped and not got:

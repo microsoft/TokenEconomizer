@@ -32,6 +32,8 @@ person can tune by hand:
 
   * microskills_max_facts, microskills_max_tokens -- caps on the injected block;
   * microskills_propose_every   -- sessions between proposer runs;
+  * microskills_repo_scope      -- on Claude Code, learn a command's facts in the repository
+                                   the call ran in, not the one the session started in;
   * toolprune_evidence          -- prompts a never-used tool must have stayed unused through,
                                    over at least toolprune_min_sessions sessions, before it is
                                    proposed -- or over toolprune_sessions sessions, however short;

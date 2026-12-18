@@ -469,7 +469,9 @@ With `microskills_repo_scope=on`, Claude Code learns from the working directory 
 each tool call. When it is missing, the launch directory is the starting point. A leading literal
 `cd … &&` can also identify another checkout. During session folding and history import, other
 repositories receive command-derived facts if `envfacts` is enabled there and their checkouts
-are still on disk.
+are still on disk. Those facts are injected only in sessions started in that repository, and a
+call in a folder outside the launch checkout that is not itself a checkout teaches nothing. The
+session's cost and its tool-pruning evidence stay with the repository it started in.
 
 On Droid, the plugin's own calls run `droid exec`, which writes a session log of its own, so
 they stay off until `config set droid_sidecall=on` (`TE_DROID_SIDECALL=1` does the same from a
