@@ -165,9 +165,9 @@ const modelOf = (event) => event.type === 'request/context' ? event.data?.model
 /** The part of a committed session event the fold reads (`trace/dsh.py`), or null for one it
  * does not: a person's prompt; a reply's text and tool calls with the step's usage and model (no
  * timed `stream`, no reasoning); the usage of an attempt that committed no message (a retried
- * or failed request, billed all the same); a tool result; the model a request names. Only
- * append-origin messages count: a replacement (compaction) is a model-only copy of earlier
- * ones. */
+ * or failed request, billed all the same); the usage and model of a compaction's summarizing
+ * request, as a `usage` record; a tool result; the model a request names. Only append-origin
+ * messages count: a replacement (compaction) is a model-only copy of earlier ones. */
 export function slimEvent(event) {
   const d = event?.data
   if (!d || typeof d !== 'object') return null
@@ -192,6 +192,11 @@ export function slimEvent(event) {
       const usage = streamUsage(d.stream)
       return usage ? { type: event.type, data: { usage } } : null
     }
+    case 'compaction/summary':
+      // A compaction summarizes the conversation so far with a model request of its own,
+      // often the largest of a long session; dsh records its usage only here.
+      return d.usage ? { type: 'usage', data: { usage: d.usage, compaction: true,
+        ...(d.model ? { model: String(d.model) } : {}) } } : null
     case 'tool/result': {
       const msg = d.message
       if (!surface || !msg) return null
@@ -249,14 +254,19 @@ function pluginMessage(text) {
   })
 }
 
+const USAGE_RECORDS = ['assistant/message', 'assistant/attempt', 'usage']
+
 /** What a subagent's event adds to the export of the session that started it: its usage, as a
- * `usage` record with the model that served it, or null. */
-export function subagentUsage(event) {
+ * `usage` record with the model that served it, or null. `model` is the subagent's own last
+ * model, for a record that names none (an attempt): a subagent can run on another model than
+ * the session that started it. */
+export function subagentUsage(event, model = '') {
   const rec = slimEvent(event)
-  if (rec?.type !== 'assistant/message' && rec?.type !== 'assistant/attempt') return null
-  if (!rec.data.usage) return null
+  if (!USAGE_RECORDS.includes(rec?.type) || !rec.data.usage) return null
+  const m = rec.data.model || model
   return { type: 'usage', data: { usage: rec.data.usage, subagent: true,
-                                  ...(rec.data.model ? { model: rec.data.model } : {}) } }
+                                  ...(rec.data.compaction ? { compaction: true } : {}),
+                                  ...(m ? { model: m } : {}) } }
 }
 
 export function apply(ctx) {
@@ -293,7 +303,8 @@ export function apply(ctx) {
 
   // Each event is recorded as dsh commits it, as its headless `--json` stream reads them.
   // Events restored with a resumed session are not published again; its export already holds
-  // them. The last model written per session, so a model line is added only when it changes.
+  // them. The last model written per session, so a model line is added only when it changes;
+  // for a subagent, the model its usage records name when its own event does not.
   const models = new Map()
   ctx.on('session/event', (session, event) => {
     try {
@@ -306,7 +317,12 @@ export function apply(ctx) {
         const root = roots.get(parent) ?? parent
         if (!root) return
         roots.set(id, root)
-        const rec = subagentUsage(event)
+        const ctxRec = slimEvent(event)
+        if (ctxRec?.type === 'request/context') {
+          models.set(id, ctxRec.data.model)
+          return
+        }
+        const rec = subagentUsage(event, models.get(id))
         if (rec) appendExport({ id: root, cwd: header.cwd }, [rec])
         return
       }

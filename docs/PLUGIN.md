@@ -937,18 +937,22 @@ WebSocket with a scripted local model on macOS (the Electron UI itself was not r
   with each step's usage and model (no timed stream, no reasoning), the usage of attempts that
   committed no message (`assistant/attempt`, from the stream's last `usage` chunk, as dsh's own
   headless accounting adds them), the tool results, and the model. A subagent's steps and
-  attempts go to the export of the top-level session it belongs to, as `usage` records.
+  attempts go to the export of the top-level session it belongs to, as `usage` records, and so
+  does a compaction's summarizing request (`compaction/summary`, the one event that carries its
+  usage).
   Compaction's replacement copies are skipped. A resumed session continues its file, and its
   prompts are counted from it, since dsh does not publish the restored events again.
   `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash`
-  to `Bash`, `pwsh`, the shell tool on Windows, to `PowerShell`, `apply_patch` to `Edit`,
-  `subagent` to `Task`, ...). A prompt is a user message whose source is `user`. A shell command
+  to `Bash`, `pwsh`, the shell tool on Windows, to `PowerShell`, `subagent` to `Task`,
+  ...); an `apply_patch` call keeps its name, with the files its patch touches as `path` and
+  `paths`, as the Codex reader writes it. A prompt is a user message whose source is `user`. A shell command
   that exits non-zero comes back as a result that is not an error, its text ending
   `[exit code: N]`; the reader counts a `bash` or `pwsh` call as failed when the result's first
-  text block (the command's own output; a redirect is appended after it) ends so. Usage is the
+  text block (the command's own output; a redirect is appended after it) ends with it on a line
+  of its own, before any spill notice, where dsh's own parser (`parseExitStatus`) anchors it. Usage is the
   sum of every request's `TokenUsage`, whose counts are disjoint, also split by model (`by_model`);
-  `reasoningTokens` is not added to output. No DeepSeek price is in the table, so cost is the
-  labelled fallback. Nothing imports sessions from before the plugin.
+  `reasoningTokens` is not added to output. DeepSeek's own model ids are priced from its price
+  list (`pricing.MODEL_WEIGHTS`); any other is the labelled fallback. Nothing imports sessions from before the plugin.
 * **Offline, tested here:** the reader, tool names, usage, the headless reply, the host, the side
   call's switch and patch, and, driving the plugin under node with a fake dsh, a fact folded from
   five sessions reaching the sixth session's section, a redirect reaching the tool result, and
@@ -979,7 +983,7 @@ WebSocket with a scripted local model on macOS (the Electron UI itself was not r
   ended a headless run with exit code 130, and the session was still folded (`exit`). A side
   call with the overlay and `--permission-mode read-only` answered, and the model reported no
   write tool and a read-only file policy.
-* **Verified live on 0.3.0-rc.2, 2026-12-18,** headless on Windows with DeepSeek V4.1 Flash: a
+* **Verified live on 0.3.0-rc.2, 2026-12-17,** headless on Windows with DeepSeek V4.1 Flash: a
   turn ran a failing `pwsh` command and a subagent that read a file, and the parent took two more
   steps after the subagent settled. The session was folded once, at `agent/disposed`, its one
   turn closed by `Stop` with `completed`; the export held the parent's five steps and the
@@ -1162,7 +1166,8 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   (macOS). No tool pruning: the TUI has no persistent per-tool setting (Factory issue #65). Side
   calls are off until `droid_sidecall` is on; see `docs/DROID.md`.
 * **DeepSeek Harness (experimental)** — micro-skills, the loop guard and session cost, on dsh
-  0.2.2-rc.5 (macOS and Windows) and 0.3.0-rc.2 (Windows), headless and in the web UI. No tool pruning and no history import. Side calls are off
+  0.2.2-rc.5 (macOS and Windows, headless and in the web UI) and 0.3.0-rc.2 (Windows, headless).
+  No tool pruning and no history import. Side calls are off
   unless `TE_DSH_SIDECALL=1`.
 * **Known gaps:**
   * `codex exec` prints no hook messages, so a headless Codex run shows no notice; `te status`
