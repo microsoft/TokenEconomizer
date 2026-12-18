@@ -163,6 +163,42 @@ class Host:
     # agent does not put hook messages where the person looks.
     relays_notices = False
 
+    # Whether a person sees a `notice` given at SessionStart in the agent's own view, without the
+    # model passing it on. The feedback ask (`feedback`) is made only where they do: it is not
+    # worth a word of the model's context.
+    start_notice_seen = False
+
+    def start_notice_shown(self, env):
+        """Whether a start notice reaches the person on this run (`start_notice_seen`, unless
+        the run says otherwise)."""
+        return self.start_notice_seen
+
+    # How the feedback ask is made at the end of a turn (`feedback`): "model", the turn is
+    # continued once (`continue_turn`) for the model to put the questions to the person, with
+    # `question_tool` if it names one; "dialog", the Stop answer carries the questions for the
+    # agent's own extension to show; "", not at all -- a start notice points to the command
+    # instead, where one is seen (`start_notice_seen`).
+    feedback_ask = ""
+    question_tool = ""
+    question_text = False              # whether `question_tool` takes a free-text answer
+    command_note = ""                  # what the model must know on this agent to act on it
+
+    def feedback_mode(self):
+        return self.feedback_ask
+
+    def can_ask(self, p):
+        """Whether the turn this Stop ends is one to ask at the end of."""
+        return self.stopped_normally(p)
+
+    def awaits_reply(self, p):
+        """Whether the turn ended on a question to the person, or with work still running
+        (`awaits_reply`): no moment to ask them something else."""
+        return awaits_reply(p)
+
+    def continue_turn(self, text):
+        """The Stop answer that has the model go on with `text` before the turn ends."""
+        return {"decision": "block", "reason": text}
+
     # Whether a resumed conversation still carries the context its first SessionStart added, so
     # the plugin need not add it again (Claude Code 2.1.307 and Codex 0.163.0 replay it).
     keeps_start_context = True
@@ -234,6 +270,11 @@ class Host:
         """`{cwd, started, entrypoint?}` for a session log: the header the import filters on."""
         return trace.claude_log_head(path)
 
+    def log_session_id(self, path):
+        """The id of the session a log file holds: its name, `<session id>.jsonl`."""
+        name = os.path.basename(path)
+        return name[:-len(".jsonl")] if name.endswith(".jsonl") else None
+
     def safe_session_id(self, sid):
         return trace.claude_safe_session_id(sid)
 
@@ -253,6 +294,31 @@ class Host:
         """Does a log's folder name this repository's root, when the log's cwd is gone?"""
         return folder in {trace.claude_project_folder(root),
                           trace.claude_project_folder(os.path.realpath(root))}
+
+
+def _history_rows(dirs, session_id):
+    """`Host.history`'s rows for the logs filed as `<dir>/<folder>/<name>.jsonl`; a session filed
+    in two of `dirs` is listed once, from the first. `session_id(path)` names a log's session."""
+    out, seen, seen_dirs = [], set(), set()
+    for d in dirs:
+        real = os.path.realpath(d)
+        if real in seen_dirs:
+            continue
+        seen_dirs.add(real)
+        for folder, path, mtime, size in trace.claude_history_logs(d):
+            sid = session_id(path)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            out.append({"session_id": sid, "folder": folder, "path": path, "mtime": mtime,
+                        "size": size})
+    return out
+
+
+def _extra_dirs(extra_dirs, name):
+    """`history_dirs` as folders of logs: each is one, or holds one called `name`."""
+    dirs = [os.path.expanduser(str(d)) for d in extra_dirs or ()]
+    return [os.path.join(d, name) if os.path.isdir(os.path.join(d, name)) else d for d in dirs]
 
 
 def _failure_response(p):
@@ -307,9 +373,22 @@ def claude_success_code(name, args, resp=None):
 class ClaudeCode(Host):
     name = "claude"
     interrupt = "Press Esc to interrupt it."       # 2.1.306: the running command is killed too
-    # 2.1.306 shows a hook's `systemMessage` only in the detailed transcript (Ctrl+O), and
-    # `claude -p` prints it not at all; Claude's own reply is in the main view and in the output.
+    # 2.1.306 showed a hook's `systemMessage` only in the detailed transcript (Ctrl+O). 2.1.337
+    # shows a SessionStart, UserPromptSubmit or Stop hook's in the main view ("⎿ SessionStart:
+    # startup says: ..."), and sends none of it to the model (2026-12-06, on a stub endpoint;
+    # 2.1.348 the same with the feedback ask, 2026-12-15); a PostToolUse hook's is not
+    # re-checked there, so the still-stuck notice is still relayed.
+    # `claude -p` prints none; Claude's own reply is in the main view and in the output.
     relays_notices = True
+    start_notice_seen = True
+    # A Stop answer's `additionalContext` has Claude go on with it (2.1.329, 2.1.348; the next
+    # Stop has `stop_hook_active`), shown as "Stop hook says: ..." where `decision: block`
+    # shows its reason under "Stop hook reported a problem". AskUserQuestion shows a picker.
+    feedback_ask = "model"
+    question_tool = "AskUserQuestion"
+
+    def continue_turn(self, text):
+        return self.context("Stop", text)
     prompt_context = True
 
     def turn_key(self, p):
@@ -334,6 +413,25 @@ class ClaudeCode(Host):
             return attended == "0"
         return str(env.get("CLAUDE_CODE_ENTRYPOINT", "")).startswith("sdk")
 
+    def mechanism_trace(self, transcript_path, workdir):
+        """The session's log, followed by each of its subagents' (`<session>/subagents/`): the
+        calls a subagent made are only there, and belong to the session that spawned it, as its
+        tokens and tools do."""
+        main = super().mechanism_trace(transcript_path, workdir)
+        subs = trace.claude_subagent_files(main) if main else []
+        if not subs:
+            return main
+        out = os.path.join(workdir, "claude_trace.jsonl")
+        with open(out, "wb") as dst:
+            for path in [main] + subs:
+                try:
+                    with open(path, "rb") as src:
+                        data = src.read()
+                except OSError:
+                    continue
+                dst.write(data if not data or data.endswith(b"\n") else data + b"\n")
+        return out
+
     def session_usage(self, transcript_path):
         return trace.claude_session_usage(transcript_path)
 
@@ -349,25 +447,8 @@ class ClaudeCode(Host):
         """Every top-level log under `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`)
         and the `extra_dirs` (each a `projects` folder, or a config folder holding one); a
         session filed in two of them is listed once, from the first."""
-        dirs = [trace.claude_projects_dir(env)]
-        for d in extra_dirs or ():
-            d = os.path.expanduser(str(d))
-            dirs.append(os.path.join(d, "projects") if os.path.isdir(os.path.join(d, "projects"))
-                        else d)
-        out, seen, seen_dirs = [], set(), set()
-        for d in dirs:
-            real = os.path.realpath(d)
-            if real in seen_dirs:
-                continue
-            seen_dirs.add(real)
-            for folder, path, mtime, size in trace.claude_history_logs(d):
-                sid = os.path.basename(path)[:-len(".jsonl")]
-                if sid in seen:
-                    continue
-                seen.add(sid)
-                out.append({"session_id": sid, "folder": folder, "path": path, "mtime": mtime,
-                            "size": size})
-        return out
+        return _history_rows([trace.claude_projects_dir(env),
+                              *_extra_dirs(extra_dirs, "projects")], self.log_session_id)
 
 
 _CODEX_SHELL = {"bash", "shell", "exec_command", "local_shell", "unified_exec",
@@ -379,6 +460,25 @@ class Codex(Host):
     # 0.163.0: Esc interrupts the turn, but a command it started keeps running as a "background
     # terminal" until `/stop`. (`codex exec` prints no hook messages, so its notice goes unseen.)
     interrupt = "Press Esc to interrupt it, then /stop to end a command it left running."
+    start_notice_seen = True           # the terminal UI shows it ("↳ Hook · ...")
+    # 0.178.0: a Stop answer of `decision: block` continues the turn with `reason` (shown to the
+    # person too, under "Blocked by hook"; the next Stop has `stop_hook_active`). Its
+    # `request_user_input` tool is refused outside Plan mode unless an under-development
+    # feature is on, and takes 2-3 options, so the model asks in a message instead.
+    feedback_ask = "model"
+    command_note = ("The command writes outside the workspace and uses the network: run it "
+                    "with `sandbox_permissions` set to \"require_escalated\" and a one-line "
+                    "justification, so that the user approves it.")
+
+    def feedback_mode(self):
+        return "" if os.name == "nt" else self.feedback_ask    # the command is POSIX sh
+
+    def awaits_reply(self, p):
+        # The model may ask in a `commentary` message, which the terminal UI folds away, and end
+        # on a `final_answer` that is no question ("I'll wait for the new name ..."; gpt-5.5).
+        return super().awaits_reply(p) or any(
+            awaits_reply({"last_assistant_message": text})
+            for text in _codex_turn_replies(self.transcript(p)))
 
     def turn_key(self, p):
         return str(p.get("turn_id") or "")
@@ -433,16 +533,27 @@ class Pi(Host):
       * `tool_response = {content, isError, exit_code}` -- Pi's bash result carries a real
         exit code in its structured content, which the ended-green proxy uses;
       * Pi's mode in `TE_PI_MODE` on the hook's environment: print / json / rpc are headless.
+
+    omp (can1357/oh-my-pi), a fork, loads the same extension, so its sessions are this host's.
     """
     name = "pi"
+    keeps_history = True
     prompt_context = True              # the extension appends it to the session's section
+    start_notice_seen = True           # the extension shows it as a notification
     # 1.3.0: Esc aborts the turn and its command; Ctrl+C ends `pi -p`, but a command it started
     # runs on (detached) until it finishes.
     interrupt = "Press Esc to abort it."
     end_run = "Press Ctrl+C to end the run; a command it started runs on until it finishes."
 
+    # 1.10.0: the extension shows the feedback questions with `ctx.ui.select` / `input` after
+    # a turn's end, in the terminal UI only, and says so with `feedback_dialog` on its Stop.
+    feedback_ask = "dialog"
+
     def turn_key(self, p):
         return str(p.get("prompt_id") or "")
+
+    def can_ask(self, p):
+        return p.get("feedback_dialog") is True
 
     def headless(self, env, transcript=None):
         return str(env.get("TE_PI_MODE", "")).strip() in ("print", "json", "rpc")
@@ -457,6 +568,34 @@ class Pi(Host):
 
     def session_usage(self, transcript_path):
         return trace.pi_session_usage(transcript_path)
+
+    # -- the history import --------------------------------------------------------------
+    def history(self, env, extra_dirs=()):
+        """Every top-level log under `$PI_CODING_AGENT_DIR/sessions` (else
+        `~/.pi/agent/sessions`), omp's `~/.omp/agent/sessions` and the `extra_dirs` (each a
+        `sessions` folder, or an agent folder holding one). omp keeps a sub-agent's log in a
+        folder named after its parent's, one level down, so none is listed."""
+        home = env.get("HOME" if os.name != "nt" else "USERPROFILE") or os.path.expanduser("~")
+        pi = env.get("PI_CODING_AGENT_DIR")
+        return _history_rows([
+            os.path.join(os.path.expanduser(pi) if pi else os.path.join(home, ".pi", "agent"),
+                         "sessions"),
+            os.path.join(home, ".omp", "agent", "sessions"),
+            *_extra_dirs(extra_dirs, "sessions")], self.log_session_id)
+
+    def log_head(self, path):
+        return trace.pi_log_head(path)
+
+    def log_session_id(self, path):
+        return trace.pi_log_session_id(path)
+
+    def prompt_turns(self, path):
+        return trace.pi_prompt_turns(path)
+
+    def folder_matches(self, root, folder):
+        # Pi leaves a log where it was written when the directory moves, so a folder never says
+        # more than the directory its log records.
+        return False
 
 
 class OpenCode(Host):
@@ -480,6 +619,7 @@ class OpenCode(Host):
     """
     name = "opencode"
     prompt_context = True              # the plugin appends it to the system prompt
+    start_notice_seen = True           # the plugin shows it as a toast
     interrupt = "Press Esc to interrupt it."
     end_run = "Press Ctrl+C to end the run."
 
@@ -488,6 +628,10 @@ class OpenCode(Host):
 
     def headless(self, env, transcript=None):
         return str(env.get("TE_OPENCODE_MODE", "")).strip() == "run"
+
+    def start_notice_shown(self, env):
+        # 2.x's entry writes notices to its service's stderr, which the TUI does not show (2.5.1).
+        return self.start_notice_seen and env.get("TE_OPENCODE_NOTICES") != "stderr"
 
     def mechanism_trace(self, transcript_path, workdir):
         out = os.path.join(workdir, "opencode_trace.jsonl")
@@ -1005,6 +1149,18 @@ class Grok(Host):
     name = "grok"
     prompt_context = False             # an allowing UserPromptSubmit hook's output is discarded
     relays_notices = True
+    start_notice_seen = True           # SessionStart's `systemMessage` is the one grok shows
+    # 1.0.112: a Stop answer of `decision: block` continues the turn, its reason shown as
+    # "Stop blocked by ..., continuing: ..."; the next Stop has `stopHookActive`. Its
+    # `ask_user_question` tool shows a picker (`send_feedback`, a different tool, writes to xAI).
+    feedback_ask = "model"
+    question_tool = "ask_user_question"
+    # 1.0.112 hands back a typed answer as `user notes: <text>. You can now continue ...`.
+    command_note = ("ask_user_question ends a typed answer with a period of its own: leave that "
+                    "period out of the comment.")
+
+    def feedback_mode(self):
+        return "" if os.name == "nt" else self.feedback_ask    # the command is POSIX sh
     interrupt = "Press Ctrl+C to cancel the turn (Esc does not cancel it)."
     end_run = "Press Ctrl+C to end the run."
     CONTEXT_CAP = 10000                # grok clips a hook's additionalContext here
@@ -1030,7 +1186,9 @@ class Grok(Host):
         event = self._EVENTS.get(str(p.get("hookEventName") or p.get("hook_event_name") or ""), "")
         for alias, own in (("session_id", "sessionId"), ("transcript_path", "transcriptPath"),
                            ("tool_name", "toolName"), ("tool_input", "toolInput"),
-                           ("tool_response", "toolResult"), ("prompt_id", "promptId")):
+                           ("tool_response", "toolResult"), ("prompt_id", "promptId"),
+                           ("stop_hook_active", "stopHookActive"),
+                           ("background_tasks", "backgroundTasks")):
             if p.get(alias) in (None, ""):
                 p[alias] = p.get(own)
         if not p.get("session_id"):
@@ -1047,6 +1205,12 @@ class Grok(Host):
 
     def stopped_normally(self, p):
         return (p or {}).get("reason") == "end_turn"
+
+    def headless(self, env, transcript=None):
+        # `grok -p` hands its hooks what the terminal UI does (1.0.112; its permission mode is
+        # no sign of it); only its command line differs, and the hook is its child.
+        return any(_PROMPT_FLAG.search(a) for a in _ancestor_args()
+                   if os.path.basename(a.split(" ", 1)[0]).startswith("grok"))
 
     def tool_call(self, p):
         name, args = trace.grok_tool(str(p.get("tool_name") or ""), p.get("tool_input"))
@@ -1130,6 +1294,13 @@ def copilot_home(env=None):
     return env.get("COPILOT_HOME") or os.path.join(os.path.expanduser("~"), ".copilot")
 
 
+_VSCODE_COPILOT_CHAT_DIR = "/github.copilot-chat/transcripts/"
+
+
+def _is_vscode_copilot_transcript(transcript_path):
+    return _VSCODE_COPILOT_CHAT_DIR in str(transcript_path or "").replace("\\", "/").lower()
+
+
 class Copilot(Host):
     """The GitHub Copilot CLI, through `plugin/.github/plugin/plugin.json` and its hook file."""
     name = "copilot"
@@ -1138,6 +1309,32 @@ class Copilot(Host):
     # 1.0.102 rebuilds a resumed conversation's first message without it, dropping the facts
     # and missing the prompt cache; the same text given again rebuilds it as it was.
     keeps_start_context = False
+    FOLD_RETRY_S = 600
+
+    # 1.0.127: a Stop answer of `decision: block` continues the turn with `reason`, shown as a
+    # prompt of the person's and passed to UserPromptSubmit as one; `stop_hook_active` is set
+    # on the Stop after. Its `ask_user` tool shows a form (choices, free text); in Autopilot it
+    # is answered with a guess, and under `-p` it is not offered.
+    feedback_ask = "model"
+    question_tool = "ask_user"
+    question_text = True
+
+    def __init__(self, vscode_chat=False):
+        self._vscode_chat = vscode_chat
+        # The terminal UI shows a notice's progress line; VS Code's chat gets a `systemMessage`.
+        self.start_notice_seen = not vscode_chat
+
+    def feedback_mode(self):
+        # VS Code's chat is unverified; on Windows the model's shell is PowerShell.
+        return "" if self._vscode_chat or os.name == "nt" else self.feedback_ask
+
+    def can_ask(self, p):
+        return self.stopped_normally(p) and _copilot_turn(self.transcript(p))[0] != "autopilot"
+
+    def awaits_reply(self, p):
+        # Its Stop carries no last reply (1.0.127): the log has it.
+        return super().awaits_reply(p) or awaits_reply(
+            {"last_assistant_message": _copilot_turn(self.transcript(p))[1]})
 
     def transcript(self, p):
         # Only Stop carries `transcript_path`; the log's location is fixed by the session id.
@@ -1149,9 +1346,13 @@ class Copilot(Host):
         return p.get("cwd") or env.get("COPILOT_PROJECT_DIR") or os.getcwd()
 
     def context(self, event, text):
+        if self._vscode_chat:
+            return super().context(event, text)
         return {"additionalContext": text}
 
     def notice(self, text):
+        if self._vscode_chat:
+            return super().notice(text)
         return {PROGRESS: [text]}
 
     def headless(self, env, transcript=None):
@@ -1163,20 +1364,32 @@ class Copilot(Host):
 
     def tool_call(self, p):
         args = p.get("tool_input") if isinstance(p.get("tool_input"), dict) else {}
-        resp = _failure_response(p) or p.get("tool_result")
+        resp = _failure_response(p) or p.get("tool_result") or p.get("tool_response")
         return str(p.get("tool_name") or ""), args, response_text(resp), _exit_code(resp)
+
+    def complete(self, transcript_path, session_id, cwd=None, session=None):
+        # Leave a newly ended session pending if its log is missing. Recording it as folded
+        # now would keep a later SessionStart or manual fold from reading the log once it appears.
+        ended = (session or {}).get("ended")
+        if (ended and transcript_path and time.time() - ended < self.FOLD_RETRY_S
+                and not os.path.exists(transcript_path)):
+            raise FoldLater(session_id)
+        return transcript_path
 
     def session_usage(self, transcript_path):
         return trace.copilot_session_usage(transcript_path)
 
     def prompt_count(self, transcript_path):
-        return trace.copilot_prompt_count(transcript_path)
+        from .feedback import INSTRUCTION       # the feedback ask, logged as a prompt
+        return trace.copilot_prompt_count(transcript_path, skip=INSTRUCTION)
 
     def settle(self, transcript_path, wait_s=15.0, fresh_s=60.0):
         # Copilot writes `session.shutdown` -- the event that carries usage -- just AFTER the
         # SessionEnd hook returns (observed order: hook.end, then session.shutdown), so the
         # detached fold can arrive first. Wait for it while the log is still fresh; an old
         # log without one belongs to a killed session and will never get one.
+        if _is_vscode_copilot_transcript(transcript_path):
+            return
         deadline = time.time() + wait_s
         while time.time() < deadline:
             try:
@@ -1192,6 +1405,73 @@ class Copilot(Host):
 
 
 _PROMPT_FLAG = re.compile(r"\s(?:-p|--prompt)(?:[\s=]|$)")
+
+
+def awaits_reply(p):
+    """Whether a turn ended on a question to the person (its last reply, as the Stop payload
+    carries it, ends with "?"), or with work of its own still running in the background: not a
+    moment to ask them something else. Claude Code 2.1.348 and Codex send
+    `last_assistant_message`; the Pi extension sends it too."""
+    p = p or {}
+    text = str(p.get("last_assistant_message") or "").rstrip().rstrip("*_`'\")]").rstrip()
+    return text.endswith("?") or bool(p.get("background_tasks"))
+
+
+def _codex_turn_replies(path, tail=262144):
+    """The texts of the assistant's messages in a Codex rollout since its last user message
+    (0.178.0: `response_item` records of a `message`), latest first."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - tail))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return []
+    out = []
+    for line in reversed(lines):
+        if '"response_item"' not in line or '"message"' not in line:
+            continue
+        try:
+            item = (json.loads(line) or {}).get("payload") or {}
+        except (ValueError, AttributeError):
+            continue
+        if item.get("type") != "message":
+            continue
+        if item.get("role") != "assistant":
+            break
+        out.append(" ".join(str(c.get("text") or "") for c in item.get("content") or []
+                            if isinstance(c, dict)))
+    return out
+
+
+def _copilot_turn(path, tail=262144):
+    """The mode of the session's latest turn (`interactive`, `autopilot`, ...) as its log
+    records it (`assistant.turn_start`, 1.0.127), and the text of its last reply (the last
+    `assistant.message` with any): "" for what the log does not say."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - tail))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return "", ""
+    mode = reply = None
+    for line in reversed(lines):
+        kind = ("mode" if mode is None and '"assistant.turn_start"' in line else
+                "reply" if reply is None and '"assistant.message"' in line else "")
+        if not kind:
+            continue
+        try:
+            data = (json.loads(line) or {}).get("data") or {}
+        except (ValueError, AttributeError):
+            continue
+        if kind == "mode":
+            mode = str(data.get("agentMode") or "")
+        elif str(data.get("content") or "").strip():
+            reply = str(data["content"])
+        if mode is not None and reply is not None:
+            break
+    return mode or "", reply or ""
 
 
 def _ancestor_args(limit=4):
@@ -1317,19 +1597,103 @@ class Droid(Host):
         return folder == os.path.abspath(root).replace("\\", "-").replace("/", "-")
 
 
+class Dsh(Host):
+    """DeepSeek Harness (deepseek-ai/dsh), through the plugin in `plugin/dsh/`.
+
+    dsh's plugins are Cordis modules on its event bus. Its Claude Code hook bridge
+    (`@deepseek-ai/dsh-hooks-claude-code`) sends no `SessionEnd` and no `prompt_id`, passes at
+    most dsh's compressed log as `transcript_path`, and does not show a hook's `systemMessage`,
+    so the plugin speaks THIS protocol on dsh's behalf, as the Pi extension does: it calls the same
+    dispatcher with a Claude-shaped payload per event and applies the answer with dsh's own
+    levers (a per-agent system-prompt section, the model-facing content of a tool result).
+    What it sends:
+
+      * `prompt_id`, which it numbers itself, for the turn identity dsh does not stamp;
+      * `transcript_path`, the session's JSONL export (`trace.dsh_session_to_claude`), which
+        the plugin appends to as dsh commits each event, since dsh's own log is
+        Zstandard-compressed;
+      * dsh's tool names (`bash`, or `pwsh` on Windows, `read`, `edit`, ...) with their own
+        arguments, and `tool_response = {content, isError, exit_code}`, `exit_code` from the
+        shell result;
+      * dsh's mode in `TE_DSH_MODE`: `headless` (`dsh --profile headless`) or `interactive`;
+      * with `Stop`, `reason`: the `reason.kind` of the turn's `turn/end` event (`completed`,
+        `aborted`, `error`, `max-tokens`, ...).
+
+    The person works in dsh's web or terminal UI, which does not show a plugin's messages, so
+    notices go through the model (`relays_notices`). A resumed session is a new agent whose
+    section is registered again; the same text rebuilds it as it was (`keeps_start_context`).
+    """
+    name = "dsh"
+    # 0.2.2-rc.5, verified live: the web UI's stop button ("Stop generating", in place of Send)
+    # ends the turn and aborts its running command; Ctrl+C ends a headless run (exit 130).
+    interrupt = "Click the stop button in the message box to stop it."
+    end_run = "Press Ctrl+C to end the run."
+    prompt_context = True              # the plugin adds it to that step as a user message
+    relays_notices = True
+    keeps_start_context = False
+
+    def turn_key(self, p):
+        return str(p.get("prompt_id") or "")
+
+    def stopped_normally(self, p):
+        # A turn stopped with the stop button ends `aborted`; only `completed` is a normal end.
+        return (p or {}).get("reason") == "completed"
+
+    def tool_call(self, p):
+        name, args, text, code = super().tool_call(p)
+        if name == "pwsh":                 # the shell tool on Windows, `command` as bash's
+            return "bash", args, text, code
+        if name in ("write", "edit", "read"):
+            path = args.get("file_path") or args.get("path") or ""
+            return ("create" if name == "write" else name), dict(args, path=path), text, code
+        if name == "apply_patch":
+            patch = args.get("input") if isinstance(args.get("input"), str) else ""
+            paths = _PATCH_FILE_RE.findall(patch)
+            return "edit", {"path": paths[0] if paths else "", "paths": paths}, text, code
+        return name, args, text, code
+
+    def headless(self, env, transcript=None):
+        return str(env.get("TE_DSH_MODE", "")).strip() == "headless"
+
+    def mechanism_trace(self, transcript_path, workdir):
+        out = os.path.join(workdir, "dsh_trace.jsonl")
+        n = trace.dsh_session_to_claude(transcript_path, out)
+        return out if n is not None else None
+
+    def prompt_count(self, transcript_path):
+        return trace.dsh_prompt_count(transcript_path)
+
+    def session_usage(self, transcript_path):
+        return trace.dsh_session_usage(transcript_path)
+
+
 HOSTS = {"claude": ClaudeCode, "codex": Codex, "copilot": Copilot, "droid": Droid,
-         "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes, "grok": Grok,
-         "antigravity": Antigravity}
+         "dsh": Dsh, "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes,
+         "grok": Grok, "antigravity": Antigravity}
+
+
+def command_name(host, name):
+    """How a person runs the plugin's command `name` on `host`."""
+    if host in ("claude", "copilot"):    # Copilot's TUI runs plugin commands too
+        return f"/tokeneconomizer:{name}"
+    if host == "pi":
+        return f"/te {name}"             # registered by the Pi extension
+    if host == "codex":
+        return f"$tokeneconomizer:{name}"    # the plugin's Codex skills
+    # No command inside the agent: the launcher the first session wrote, from a terminal.
+    return f"~/.tokeneconomizer/bin/te --host {host} {name}"
 
 
 def default_host(env=None, recent=None):
     """The host a `te` command run without `--host` is about: `TE_HOST`, else the agent whose
-    shell it runs in (Claude Code marks its shell `CLAUDECODE=1`, Copilot `COPILOT_CLI=1`),
-    else -- a plain terminal -- `recent`, the agent that last worked in this repository (see
-    `cli`), else Claude Code."""
+    shell it runs in (Claude Code marks its shell `CLAUDECODE=1`, Copilot `COPILOT_CLI=1`, omp
+    both `CLAUDECODE=1` and its own `OMPCODE=1`), else -- a plain terminal -- `recent`, the agent
+    that last worked in this repository (see `cli`), else Claude Code."""
     env = os.environ if env is None else env
     if env.get("TE_HOST") in HOSTS:
         return env["TE_HOST"]
+    if env.get("OMPCODE") == "1":
+        return "pi"                     # omp loads the Pi extension
     if env.get("CLAUDECODE") == "1":
         return "claude"
     if env.get("COPILOT_CLI") == "1":
@@ -1367,6 +1731,8 @@ def detect(payload, env=None, hint=None):
         return Codex()
     if "/session-state/" in sp and tp.endswith("events.jsonl"):
         return Copilot()
+    if _is_vscode_copilot_transcript(tp):
+        return Copilot(vscode_chat=True)
     # Droid's sessions live under `.factory/sessions/<workspace>/<id>.jsonl`; its plugin hooks
     # also mark the environment. The transcript test comes first, so a Droid session started
     # from inside another agent is still Droid's.

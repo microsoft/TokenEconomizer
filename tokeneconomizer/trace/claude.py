@@ -17,6 +17,7 @@ import re
 from datetime import datetime
 
 from .jsonl import lines as _lines
+from .usage import split_by_model
 
 _CLAUDE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
                 "output_tokens")
@@ -95,16 +96,33 @@ def _is_notification(ev):
     return isinstance(origin, dict) and origin.get("kind") == "task-notification"
 
 
+def _is_local_command_caveat(ev):
+    """Is this the meta entry Claude Code writes before a local command it runs itself
+    (`/context`, `/usage`, `/clear`, ...)? The command's own entry is its child, and the
+    model never sees it (2.1.325: "was run directly in Claude Code, not sent to you")."""
+    if ev.get("type") != "user" or not ev.get("isMeta"):
+        return False
+    content = (ev.get("message") or {}).get("content")
+    return isinstance(content, str) and content.startswith("<local-command-caveat>")
+
+
 def claude_prompt_count(transcript_path):
     """How many prompts the person gave a Claude Code session (`_is_prompt`, less the
-    background-task notifications)."""
+    background-task notifications and the local commands Claude Code ran itself)."""
     n = 0
+    caveats = set()
     for line in _lines(transcript_path):
         try:
             ev = json.loads(line)
         except ValueError:
             continue
-        n += isinstance(ev, dict) and _is_prompt(ev) and not _is_notification(ev)
+        if not isinstance(ev, dict):
+            continue
+        if _is_local_command_caveat(ev) and isinstance(ev.get("uuid"), str):
+            caveats.add(ev["uuid"])
+        parent = ev.get("parentUuid")
+        n += (_is_prompt(ev) and not _is_notification(ev)
+              and not (isinstance(parent, str) and parent in caveats))
     return n
 
 
@@ -310,6 +328,7 @@ def claude_session_usage(transcript_path, include_subagents=True):
 
     Returns the four breakdown fields `pricing.effective_tokens` reads and the 1-hour share of
     the cache writes (`cache_creation_1h_input_tokens`), plus `model` (the most used one),
+    `by_model` (the same breakdown split by model, which `accounting.effective` prices),
     `requests` (distinct assistant messages carrying usage, less the `<synthetic>` ones Claude
     Code writes itself) and `files` read."""
     files = [transcript_path] + (claude_subagent_files(transcript_path)
@@ -341,9 +360,12 @@ def claude_session_usage(transcript_path, include_subagents=True):
             by_id[mid] = {k: int(usage.get(k) or 0) for k in _CLAUDE_KEYS}
             by_id[mid][_CLAUDE_1H] = _cache_write_1h(usage, by_id[mid])
             model = msg.get("model")
+            by_id[mid]["model"] = model or None
             if model:
                 models[model] = models.get(model, 0) + 1
-    out = {k: sum(u[k] for u in by_id.values()) for k in (*_CLAUDE_KEYS, _CLAUDE_1H)}
+    fields = (*_CLAUDE_KEYS, _CLAUDE_1H)
+    out = {k: sum(u[k] for u in by_id.values()) for k in fields}
+    out["by_model"] = split_by_model(by_id.values(), fields)
     out["requests"] = len(by_id)
     out["model"] = max(models, key=models.get) if models else None
     out["files"] = len([f for f in files if os.path.exists(f)])

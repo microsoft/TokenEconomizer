@@ -28,9 +28,9 @@ One gateway serves every session and every repository, and its own directory and
 (`os.getcwd()`, `TERMINAL_CWD`) belong to neither, so a session's directory is read per session,
 and never from them.
 
-The plugin follows the sessions a person or a schedule started: `created_source` `cli` or
-`oneshot` on this machine, a messaging platform or the API server (`GATEWAY_SOURCES`), and `cron`.
-Each needs a directory, the first of: its row's `cwd` in `state.db`; for a gateway or `cron`
+The plugin follows the sessions a person or a schedule started: `created_source` `cli`, `oneshot`,
+`tui` or `desktop` on this machine, a messaging platform or the API server (`GATEWAY_SOURCES`), and
+`cron`. Each needs a directory, the first of: its row's `cwd` in `state.db`; for a gateway or `cron`
 session whose row has none, the `terminal_cwd` of the `gateway_routing` entry that names it (a
 database without that table has no such entries); then the directory Hermes scopes to the running
 turn (`ctx.session_cwd()`, else `agent.runtime_cwd.scoped_session_cwd()`). A gateway or `cron`
@@ -39,8 +39,8 @@ be given a directory later; any other session without one is not followed. A `cr
 turn, so it ends with it, as `hermes -z` does. Sessions of the plugin's own side calls run in this
 same gateway as `--source tool` and `TE_SIDECALL` cannot reach them, and a session whose row cannot
 be read is not followed, so both stay out. Subagents (`subagent`) are not followed: the fold
-prices a session with its subagents, and a child of its own would count them twice. The terminal
-UI and ACP are not followed either.
+prices a session with its subagents, and a child of its own would count them twice. ACP is not
+followed either; its session boundaries have not been verified here.
 
 `/te` runs the command line (`te --host hermes ...`) where Hermes has `register_command`, in the
 calling session's directory: Hermes passes the `session_id` and `session_key` the handler declares,
@@ -48,6 +48,8 @@ and the directory is that session's (as above; a chat is also found by its `sess
 `gateway_routing`). A `--cwd` in the arguments is used as given. With no directory it says so and
 runs nothing, rather than read the gateway's own repository. `on_session_reset` ends the session
 a `/new` leaves, as `on_session_finalize` does, and one already ended is not ended twice.
+The terminal UI and Desktop also send a reset on open and on agent rebuild. Without an
+`old_session_id` it names the current session, which stays open.
 
 Hermes runs hooks under `plugins.hook_callback_timeout` (30s), and one overrun silences that
 callback for 60s for every session, so a dispatcher call has a shorter limit of its own. Every
@@ -67,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 BOOTSTRAP = os.path.join(HERE, "..", "scripts", "te_bootstrap.py")
-USER_SOURCES = ("cli", "oneshot")
+USER_SOURCES = ("cli", "oneshot", "tui", "desktop")
 GATEWAY_SOURCES = ("api_server", "discord", "telegram", "slack", "whatsapp", "signal", "matrix",
                    "mattermost", "email", "sms", "webhook")
 SCHEDULED_SOURCES = ("cron",)
@@ -233,9 +235,11 @@ class Bridge:
             del self.sessions[key]
 
     def _record(self, row, root):
+        origin = row.get("created_source") or row.get("source")
         return {"id": root, "cwd": row["cwd"], "lock": threading.Lock(), "started": False,
-                "mode": "oneshot" if (row.get("created_source") or row.get("source"))
-                        in ("oneshot",) + SCHEDULED_SOURCES else "cli", "held": [], "notices": []}
+                "origin": origin,
+                "mode": "oneshot" if origin in ("oneshot",) + SCHEDULED_SOURCES else "cli",
+                "held": [], "notices": []}
 
     def session(self, session_id):
         """The record of a session the plugin follows, or None. A row that cannot be read is
@@ -383,7 +387,13 @@ class Bridge:
 
     def on_session_reset(self, session_id="", old_session_id="", reason="", **_):
         """`/new` ends the session it leaves; a surface that fires this and no finalize still ends
-        it. A session already ended is not ended twice."""
+        it. A session already ended is not ended twice. The sidecar behind the terminal UI and
+        Desktop fires it with only the id of the session it opens or rebuilds, which it finalizes on
+        its own when it closes, so that call ends nothing."""
+        if not old_session_id:
+            rec = self.session(session_id)
+            if rec is None or rec["origin"] in ("tui", "desktop"):
+                return None
         return self.on_session_finalize(session_id=old_session_id or session_id,
                                         reason=reason or "reset")
 

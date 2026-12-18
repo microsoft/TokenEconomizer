@@ -268,6 +268,21 @@ def test_codex_capability_evidence_includes_the_models_own_exec_calls(tmp_path):
     assert cu.inspect_usage(plain)["completed"]["image_media"] == 0
 
 
+def test_codex_capability_evidence_includes_namespaced_exec_calls(tmp_path):
+    """Codex 0.177 names the goal and sub-agent tools with their namespace in code mode."""
+    from tokeneconomizer.toolprune import codex as cu
+    src = _rollout(str(tmp_path / "rollout-x.jsonl"))
+    with open(src, "a") as fh:
+        for i, call in enumerate(("goals__get_goal({})", "multi_agent_v1__spawn_agent({})")):
+            fh.write(json.dumps({"type": "response_item", "payload": {
+                "type": "custom_tool_call", "name": "exec", "call_id": f"call_{i}",
+                "status": "completed", "input": f"await tools.{call};"}}) + "\n")
+    out = str(tmp_path / "cap.jsonl")
+    trace.codex_capability_trace(src, out)
+    usage = cu.inspect_usage(out)
+    assert usage["completed"]["goals"] == 1 and usage["completed"]["collaboration"] == 1
+
+
 def test_a_compressed_rollout_is_reported_unreadable(tmp_path):
     p = str(tmp_path / "rollout-x.jsonl.zst")
     open(p, "wb").write(b"\x28\xb5\x2f\xfd")
@@ -282,6 +297,14 @@ def test_host_detection():
     assert hosts.detect({"turn_id": "t"}, hint="claude").name == "claude"
     assert hosts.detect({"transcript_path": "/h/.copilot/session-state/s/events.jsonl"}
                         ).name == "copilot"
+    assert hosts.detect({
+        "transcript_path": "/Users/u/Library/Application Support/Code/User/workspaceStorage/h/"
+                           "GitHub.copilot-chat/transcripts/s.jsonl"
+    }).name == "copilot"
+    assert hosts.detect({
+        "transcript_path": r"C:\Users\u\AppData\Roaming\Code\User\workspaceStorage\h"
+                           r"\GitHub.copilot-chat\transcripts\s.jsonl"
+    }).name == "copilot"
     # Copilot sends no transcript before Stop, and marks its hook processes; a Claude Code
     # session started from inside Copilot inherits the marker but always sends a transcript.
     copilot_env = {"COPILOT_PLUGIN_ROOT": "/p", "COPILOT_CLI": "1"}
@@ -307,7 +330,7 @@ def test_from_a_plain_terminal_te_is_about_the_agent_that_last_worked_here(tmp_p
     Code state of a repository only Codex (or Pi) had worked in."""
     from tokeneconomizer.plugin import cli
     from tokeneconomizer.plugin.paths import repo_identity, repo_state_dir
-    for k in ("TE_HOST", "CLAUDECODE", "COPILOT_CLI", "FACTORY_SESSION_ID",
+    for k in ("TE_HOST", "CLAUDECODE", "OMPCODE", "COPILOT_CLI", "FACTORY_SESSION_ID",
               "DROID_PLUGIN_ROOT", "CURSOR_AGENT", "CURSOR_PROJECT_DIR"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "te"))
@@ -344,6 +367,20 @@ def test_the_copilot_payloads_observed_live_are_read():
     name, args, text, code = c.tool_call(COPILOT_FAILURE)
     assert (name, args["path"], code) == ("Read", "/w/repo/nope.py", None)
     assert "Path does not exist" in text
+    vscode_post = {
+        "hook_event_name": "PostToolUse", "session_id": "s1",
+        "transcript_path": "/h/workspaceStorage/x/GitHub.copilot-chat/transcripts/s1.jsonl",
+        "tool_name": "run_in_terminal", "tool_input": {"command": "pytest"},
+        "tool_response": "FAILED tests/test_a.py\nExit code 1",
+    }
+    vc = hosts.detect(vscode_post)
+    assert vc.name == "copilot"
+    name, args, text, code = vc.tool_call(vscode_post)
+    assert (name, args["command"], code) == ("run_in_terminal", "pytest", 1)
+    assert "FAILED" in text
+    assert vc.context("SessionStart", "x") == {
+        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "x"}}
+    assert vc.notice("n") == {"systemMessage": "n"}
     # Copilot reads a TOP-LEVEL additionalContext and ignores hookSpecificOutput, and shows a
     # notice only as a progress line ahead of the output (both verified in its TUI)
     assert c.context("SessionStart", "x") == {"additionalContext": "x"}
@@ -360,6 +397,13 @@ def test_a_copilot_session_log_is_found_from_the_session_id(monkeypatch, tmp_pat
     assert c.transcript({"session_id": "abc", "transcript_path": "/x/events.jsonl"}) == \
         "/x/events.jsonl"
     assert c.cwd({}, {"COPILOT_PROJECT_DIR": "/w/repo"}) == "/w/repo"
+    vscode_log = tmp_path / "GitHub.copilot-chat" / "transcripts" / "abc.jsonl"
+    vscode_log.parent.mkdir(parents=True)
+    vscode_log.write_text('{"type":"session.start"}\n', encoding="utf-8")
+    slept = []
+    monkeypatch.setattr(hosts.time, "sleep", slept.append)
+    c.settle(str(vscode_log), wait_s=5.0)
+    assert slept == []
 
 
 def test_claude_tool_results_and_outputs():
@@ -717,6 +761,10 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("sed -i 's/a/b/' pkg/mod.py", ["mod.py"]),
     ("cd /t && sed -i.bak -e 's/a/b/' -e 's/c/d/' x.py y.py && pytest -q", ["x.py", "y.py"]),
     ("sed -i '' 's/a/b/' x.py", ["x.py"]),                         # BSD sed's empty suffix
+    # GNU sed under Homebrew's name on macOS
+    ("gsed -i 's/a/b/' pkg/mod.py", ["mod.py"]),
+    ("/opt/homebrew/bin/gsed -i -e 's/a/b/' x.py y.py", ["x.py", "y.py"]),
+    ("gsed -n '1,20p' pkg/mod.py", []),
     ("perl -pi -e 's/foo/bar/' src/a.rs", ["a.rs"]),
     # the script inside the option word, not in the next word
     ("sed -i --expression='s/a/b/' pkg/mod.py", ["mod.py"]),
@@ -727,6 +775,10 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("perl -i -pe's/foo/bar/' src/a.rs", ["a.rs"]),
     ("perl -i.orig -pe 's/foo/bar/' src/a.rs", ["a.rs"]),
     ("perl -Mre=eval -i -pe 's/foo/bar/' src/a.rs", ["a.rs"]),
+    # `-0` and `-0777` (read the whole file) before `pi` in one cluster, for multi-line edits
+    ("perl -0pi -e 's/a\\nb/c/' src/a.rs", ["a.rs"]),
+    ("perl -0777pi -e 's/a/b/s' src/a.rs", ["a.rs"]),
+    ("perl -l0pi -e 's/a/b/' src/a.rs", ["a.rs"]),
     ("cat > repro.py <<'EOF'\nprint(1 > 0)\nEOF\npython repro.py", ["repro.py"]),
     ("echo 'x' | tee -a setup.cfg", ["setup.cfg"]),
     # how Sonnet 5.5 edits: an inline script that reads the file and writes it back
@@ -768,6 +820,11 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("python -c \"print(1>2)\"", []),
     ("git stash -q; python bin/test x; git stash pop -q", []),
     ("sed -n '1,20p' pkg/mod.py", []),
+    # the `i` is in an option's value (`-Ilib`, `-Mwarnings`), not an in-place flag
+    ("perl -Ilib -ne 'print if /x/' pkg/mod.py", []),
+    ("perl -Mwarnings -ne 'print' pkg/mod.py", []),
+    ("perl -MList::Util=sum -lane 'print sum @F' data.py", []),
+    ("perl -F'/\\bin\\b/' -lane 'print $F[0]' data.py", []),     # `-F`'s split pattern
     ("git -C repo diff -- pkg/mod.py", []),
     ("git -C repo log -- pkg/mod.py", []),
     # a quoted `|` in a sed script must not split the command (seen live: sympy-13091)
@@ -857,6 +914,19 @@ def test_an_edit_after_a_here_string_is_counted():
     assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
 
 
+def test_gnu_sed_run_as_gsed_edits_and_reads_like_sed():
+    """macOS ships BSD `sed`, so GNU sed from Homebrew is `gsed`. `gsed -i` was no edit, and a
+    `gsed -n` read before a test run hid the run's exit status, while the same commands spelled
+    `sed` were an edit and a quiet read."""
+    assert turn.exit_status_covers("gsed -n '1,5p' pkg/mod.py; pytest -q")
+    assert not turn.exit_status_covers("gsed -i 's/a/b/' pkg/mod.py; python repro.py")
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Bash", {"command": "gsed -i 's/a/b/' pkg/mod.py && pytest -q"},
+           "FAILED tests/test_m.py::t - AssertionError")
+    assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
+    assert not g.resolved_proxy()
+
+
 def test_shell_edits_reach_the_state_the_judge_reads_and_the_ended_green_proxy():
     g = guard.TurnGuard(turn_key="t")
     edit = "python - <<'E'\np='pkg/mod.py'; s=open(p).read()\nopen(p,'w').write(s[::-1])\nE"
@@ -879,6 +949,18 @@ def test_a_sed_script_given_inside_its_option_word_still_counts_the_edit():
     g.fold("Bash", {"command": "perl -i -pe's/b/c/' pkg/mod.py"}, "", 0)
     assert g.edits == 2 and g.whole.edit_counts == {"mod.py": 2}
     assert "[edits mod.py]" in g.st.recent_digest()
+
+
+def test_a_perl_in_place_edit_is_told_from_an_option_value_with_an_i_in_it():
+    """`perl -0777pi` reads the whole file and edits it in place; the digits are `-0`'s value.
+    `perl -Ilib -ne` and `perl -Mwarnings -ne` only read the file: the `i` belongs to the
+    option's value. The guard counts the first as an edit and not the other two."""
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Bash", {"command": "perl -Ilib -ne 'print if /x/' pkg/mod.py"}, "", 0)
+    g.fold("Bash", {"command": "perl -Mwarnings -ne 'print' pkg/mod.py"}, "", 0)
+    assert g.edits == 0
+    g.fold("Bash", {"command": "perl -0777pi -e 's/a\\nb/c/' pkg/mod.py"}, "", 0)
+    assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
 
 
 def test_an_edit_named_by_a_windows_path_counts_by_its_basename():
@@ -1431,6 +1513,102 @@ def test_a_pi_side_call_is_a_bare_run_on_the_persons_own_pi(monkeypatch):
 
 
 @pytest.mark.real_sidecalls
+def test_a_pi_side_call_drops_only_the_flags_whose_absence_gives_the_call_nothing_new(
+        monkeypatch):
+    """oh-my-pi (`omp`) rejects two of Pi's flags in one error line; both are left out and the
+    call retried once, rather than failing the side call."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if "--no-prompt-templates" in cmd or "--no-mcp" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="",
+                stderr="Error: unknown flags: --no-prompt-templates, --no-mcp\n")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="\n".join(json.dumps(e) for e in PI_JSON_RUN), stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    text, eff = sidecall.pi_call("propose facts", cli="omp")
+    assert text == "- use python -m pytest" and eff and eff > 0
+    assert len(calls) == 2
+    assert "--no-prompt-templates" not in calls[-1] and "--no-mcp" not in calls[-1]
+    assert "--offline" in calls[-1] and calls[-1][-2:] == ["--", "propose facts"]
+
+
+@pytest.mark.real_sidecalls
+def test_a_pi_side_call_never_drops_a_flag_that_keeps_it_safe(monkeypatch):
+    """A side call's prompt holds text a repository controls, so a rejected flag that keeps the
+    call tool-less or print-mode is never left out: the run fails as it is, rather than retry
+    with the CLI's bash, edit and write tools back, or with `--mode`'s `json` left behind as a
+    positional message."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.setattr(sidecall, "_no_reply", lambda *a: None)
+    cases = [("Error: Unknown option: --no-tools\n", ["--no-tools"]),
+             ("error: unknown option '--no-mcp' (did you mean --no-tools?)\n",
+              ["--no-mcp", "--no-tools"]),
+             ("unknown flags: --mode\n", ["--mode"])]
+    for stderr, rejected in cases:
+        calls = []
+
+        def fake_run(cmd, calls=calls, stderr=stderr, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=stderr)
+
+        monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+        text, eff = sidecall.pi_call("propose facts")
+        assert text == "" and eff is None           # the call failed, and nothing was read
+        assert len(calls) == 1                      # it was not retried without the flag
+        for flag in rejected:
+            assert flag in calls[0]
+
+
+def test_a_pi_side_call_prefers_pi_and_falls_back_to_oh_my_pi_s_omp(monkeypatch):
+    from tokeneconomizer.plugin import sidecall
+    which = {"pi": "/usr/local/bin/pi", "omp": "/usr/local/bin/omp"}
+    monkeypatch.delenv("OMPCODE", raising=False)
+    monkeypatch.setattr(sidecall.shutil, "which", which.get)
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 4, 0))
+    assert sidecall.pi_cli() == "/usr/local/bin/pi"    # pi on PATH wins outside oh-my-pi
+    which.pop("pi")
+    assert sidecall.pi_cli() == "/usr/local/bin/omp"   # else omp, whose --no-tools turns MCP off
+    which["pi"] = "/usr/local/bin/pi"
+    monkeypatch.setenv("OMPCODE", "1")
+    assert sidecall.pi_cli() == "/usr/local/bin/omp"   # inside oh-my-pi, omp wins over pi
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 1, 1))
+    assert sidecall.pi_cli() == "/usr/local/bin/pi"    # an omp that cannot turn MCP off is skipped
+    which.pop("pi")
+    monkeypatch.delenv("OMPCODE")
+    assert sidecall.pi_cli() == "pi"                   # nothing left: the not-found error stays pi's
+
+
+def test_the_omp_version_probe_is_read_once_per_executable(monkeypatch):
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.delitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", raising=False)
+    runs = []
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="omp/19.4.0\n", stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is True
+    sidecall._omp_mcp_off("/usr/local/bin/omp")            # read once per executable
+    assert runs == [["/usr/local/bin/omp", "--version"]]
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 1, 1))
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is False
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", ())
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is False   # unreadable means no
+
+
+@pytest.mark.real_sidecalls
 def test_a_pi_side_call_loads_the_provider_extensions_and_the_pi_the_person_names(
         monkeypatch, tmp_path):
     """A model whose provider an extension registers is not there under `--no-extensions`; Pi
@@ -1438,6 +1616,7 @@ def test_a_pi_side_call_loads_the_provider_extensions_and_the_pi_the_person_name
     import subprocess
     from tokeneconomizer.plugin import sidecall
     monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.setattr(sidecall, "pi_cli", lambda: "pi")
     calls = []
 
     def fake_run(cmd, **kw):
@@ -1932,6 +2111,44 @@ def test_sidecalls_ignore_cleanup_errors(monkeypatch):
         created.clear()
         caller("prompt")
         assert created and all(getattr(td, "_ignore_cleanup_errors", False) for td in created), caller
+
+
+@pytest.mark.real_sidecalls
+def test_a_claude_side_call_starts_claude_where_claude_cli_finds_it(monkeypatch):
+    """With no `cli` given, the side call and its `--help` flag check run the `claude` that
+    `claude_cli` finds (the native installer's `~/.local/bin/claude` is often not on PATH)."""
+    from tokeneconomizer.plugin import sidecall
+    native = "/home/me/.local/bin/claude"
+    started = []
+
+    def fake_run(cmd, **kw):
+        started.append(cmd[0])
+        if cmd[1:] == ["--help"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="  --no-session-persistence",
+                                               stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({
+            "result": "OK", "usage": {"input_tokens": 10, "output_tokens": 1}}), stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    monkeypatch.setattr(sidecall, "_HELP", {})
+    monkeypatch.setattr(sidecall, "claude_cli", lambda: native)
+    assert sidecall.claude_flags() == ["--no-session-persistence"]
+    assert started == [native]
+    assert sidecall.claude_call("Reply with exactly: OK")[0] == "OK"
+    assert set(started) == {native}
+
+
+def test_doctor_lists_claude_when_only_the_native_install_has_it(monkeypatch, tmp_path, capsys):
+    """`te doctor` looks for Claude Code where the side calls start it, not only on PATH."""
+    import shutil
+    from tokeneconomizer.plugin import cli, sidecall
+    native = str(tmp_path / ".local" / "bin" / "claude")
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(sidecall, "claude_cli", lambda: native)
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: name if name == native else None)
+    cli.main(["--host", "claude", "--cwd", str(tmp_path), "doctor"])
+    out = capsys.readouterr().out
+    assert "agents      claude" in out, out
 
 
 @pytest.mark.real_sidecalls

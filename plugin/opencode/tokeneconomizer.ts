@@ -121,7 +121,17 @@ function launch(
   return [process.env.TE_PYTHON || "python", [join(SCRIPTS, "te_bootstrap.py"), kind, ...args]];
 }
 
-const childEnv = () => ({ ...process.env, PYTHONUTF8: "1", TE_OPENCODE_MODE: mode() });
+/** Where this entry's notices go: 1.x shows them as toasts; 2.x writes them to the service's
+ * stderr, which no one sees (`setupV2`). The hooks read it, so as not to spend a notice the
+ * person would never see (the feedback ask). */
+let notices = "toast";
+
+const childEnv = () => ({
+  ...process.env,
+  PYTHONUTF8: "1",
+  TE_OPENCODE_MODE: mode(),
+  TE_OPENCODE_NOTICES: notices,
+});
 
 /** Every child starts with `windowsHide`. opencode 2.x runs plugins in its background service,
  * which on Windows has no console, so each `python` the hooks start (one per prompt, tool call
@@ -437,6 +447,7 @@ const deliverNudge = (e: any, ok: boolean, result: any, nudge: string): boolean 
 };
 
 const setupV2 = async (ctx: any) => {
+  notices = "stderr";
   const directory: string = ctx.location?.directory ?? ctx.location?.path ?? process.cwd();
   const open = new Set<string>();
   const unsettled = new Set<string>();          // sessions whose turn awaits its end signal
@@ -664,6 +675,60 @@ const setupV2 = async (ctx: any) => {
       notify(out?.systemMessage);
     });
   } catch { /* no tool.hook("execute.after") on this release */ }
+
+  // Slash commands run `te` in the plugin's own server, so 2.x needs no markdown command file
+  // to install. 1.x has no command transform, so its commands stay on the terminal.
+  if (!disabled()) {
+    try {
+      const commands: [string, string][] = [
+        ["status", "Show what TokenEconomizer has learned for this repository and what it has done"],
+        ["microskills", "Show the repository facts (micro-skills) TokenEconomizer learned and injects at session start"],
+        ["config", "Show or change TokenEconomizer's settings - turn each mechanism on or off, or tune it"],
+        ["repos", "List every repository TokenEconomizer keeps state for, or merge one repository's state into another"],
+      ];
+      await ctx.command.transform((editor: any) => {
+        for (const [name, description] of commands) {
+          editor.add({
+            name: `tokeneconomizer/${name}`,
+            description,
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              const args = String(prompt?.text ?? "").trim();
+              const line = args ? `${name} ${args}` : name;
+              let out = "";
+              try {
+                // `te` splits the line itself (shlex), so a quoted value stays one argument.
+                const [program, argv] = launch("te", [
+                  "--host", "opencode", "--cwd", directory, "--argline", line,
+                ]);
+                const res = spawnSync(program, argv, {
+                  ...HIDDEN,
+                  env: childEnv(),
+                  encoding: "utf8",
+                  timeout: HOOK_TIMEOUT_MS,
+                  maxBuffer: 16 * 1024 * 1024,
+                  stdio: ["ignore", "pipe", "pipe"],
+                });
+                out = `${res.stdout ?? ""}${res.stderr ?? ""}`.trim();
+                if (res.error) out = `te failed: ${res.error.message}`;
+                else if (!out && res.status) out = `te exited with status ${res.status}`;
+              } catch (e) {
+                out = `te failed: ${e instanceof Error ? e.message : String(e)}`;
+              }
+              if (!out) out = "te: no output";
+              let fence = "```";
+              while (out.includes(fence)) fence += "`";
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                delivery,
+                text: `TokenEconomizer ran \`${line}\`. Output:\n\n${fence}\n${out}\n${fence}\n\nShow this output verbatim in a code block. Add nothing unless the output contains a warning or a rejected setting, in which case explain it in one sentence.`,
+              });
+            },
+          });
+        }
+      });
+    } catch { /* no command.transform on this release */ }
+  }
 
   const controller = new AbortController();
   (async () => {

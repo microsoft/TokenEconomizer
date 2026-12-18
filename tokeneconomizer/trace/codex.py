@@ -12,6 +12,7 @@ A compressed rollout (`.jsonl.zst`) cannot be read with the standard library; it
 unreadable rather than half-read.
 """
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -99,8 +100,55 @@ _ROLLOUT_ITEM_TYPES = {
 
 def _command_text(command):
     if isinstance(command, list):
+        script = _powershell_script(command)
+        if script is not None:
+            # Preserve the script verbatim; POSIX shell quoting hides it from envfacts.
+            return script
         return shlex.join(str(c) for c in command)
     return str(command or "")
+
+
+def _powershell_switch(arg, name, shortest):
+    """Is `arg` PowerShell's `-<name>` switch? PowerShell takes any prefix of the name down to
+    its shortest form (`-nop`, `-NoProf`, `-c`, `-Comm`), case-insensitively, after `-`, `--`
+    or `/` (CommandLineParameterParser.MatchSwitch)."""
+    key = arg.lower()
+    if key.startswith("--"):
+        key = key[2:]
+    elif key[:1] in ("-", "/"):
+        key = key[1:]
+    else:
+        return False
+    return len(key) >= len(shortest) and name.startswith(key)
+
+
+def _powershell_script(command):
+    """The inline script of `pwsh`/`powershell [startup switches] -Command <script>`, else None.
+
+    Only -NoLogo, -NoProfile, -NonInteractive and -ExecutionPolicy <policy> may come first: any
+    other switch can start another mode (-File, -EncodedCommand), and that argv is left as it
+    is. As PowerShell does, the words after -Command are joined with spaces, and `-Command -`
+    (read the script from stdin) has no inline script."""
+    if not command or ntpath.basename(str(command[0])).lower() not in {
+            "pwsh", "pwsh.exe", "powershell", "powershell.exe"}:
+        return None
+    args = [str(a) for a in command[1:]]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if _powershell_switch(arg, "command", "c"):
+            rest = args[i + 1:]
+            return " ".join(rest) if rest and rest[0] != "-" else None
+        if any(_powershell_switch(arg, name, shortest) for name, shortest in (
+                ("nologo", "nol"), ("noprofile", "nop"), ("noninteractive", "noni"))):
+            i += 1
+        elif (_powershell_switch(arg, "executionpolicy", "ex")
+              or _powershell_switch(arg, "ep", "ep")) and (
+                i + 1 < len(args) and args[i + 1][:1] not in ("-", "/", "")):
+            i += 2
+        else:
+            return None
+    return None
 
 
 def rollout_item_to_exec(item):
@@ -241,14 +289,21 @@ def codex_session_meta(rollout_path):
     return meta
 
 
+# The counts of a Codex `TokenUsage` that only grow while a session runs (`total_tokens` is left out:
+# a context-window reset sets it to the window's size).
+_COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens",
+           "reasoning_output_tokens")
+
+
 def codex_session_usage(rollout_path):
-    """Token breakdown of a Codex session from its last cumulative `token_count`.
+    """Token breakdown of a Codex session from its cumulative `token_count` totals: the last one,
+    plus the last one before each reset that a context-window overflow makes.
 
     Fresh input is the grand input total less both cache fields. Codex's `output_tokens` already
     holds the reasoning tokens (its `total_tokens` is input plus output, and its own "tokens used"
     adds nothing for reasoning), so output is taken as reported; `reasoning_output_tokens` is kept
     as information only."""
-    total = None
+    total, before = None, {}
     requests = 0
     for line in _lines(rollout_path):
         if '"token_count"' not in line:
@@ -264,20 +319,29 @@ def codex_session_usage(rollout_path):
             continue
         info = p.get("info") or {}
         if info.get("total_token_usage"):
-            total = info["total_token_usage"]
-            requests += 1
+            new = info["total_token_usage"]
+            if total and any(int(new.get(k) or 0) < int(total.get(k) or 0) for k in _COUNTS):
+                # A turn that overflowed the context window sets the totals to the window's size
+                # and every count to 0 (`TokenUsageInfo::fill_to_context_window`), and later calls
+                # add to that: what was spent before the reset is kept.
+                before = {k: before.get(k, 0) + int(total.get(k) or 0) for k in _COUNTS}
+            # Codex re-sends the totals it has when nothing new was used (a rate-limit snapshot,
+            # the estimate after compaction); a model call always adds to them, and the reset is
+            # none.
+            if new != total and any(int(new.get(k) or 0) for k in _COUNTS):
+                requests += 1
+            total = new
     meta = codex_session_meta(rollout_path)
     if not total:
         return {"input_tokens": None, "cache_read_input_tokens": None,
                 "cache_creation_input_tokens": None, "output_tokens": None,
                 "requests": 0, "model": meta.get("model")}
-    inp = int(total.get("input_tokens") or 0)
-    cached = int(total.get("cached_input_tokens") or 0)
-    cw = int(total.get("cache_write_input_tokens") or 0)
-    reasoning = int(total.get("reasoning_output_tokens") or 0)
+    count = {k: before.get(k, 0) + int(total.get(k) or 0) for k in _COUNTS}
+    inp, cached = count["input_tokens"], count["cached_input_tokens"]
+    cw, reasoning = count["cache_write_input_tokens"], count["reasoning_output_tokens"]
     return {"input_tokens": max(0, inp - cached - cw),
             "cache_read_input_tokens": cached,
             "cache_creation_input_tokens": cw,
-            "output_tokens": int(total.get("output_tokens") or 0),
+            "output_tokens": count["output_tokens"],
             "reasoning_output_tokens": reasoning,
             "requests": requests, "model": meta.get("model")}

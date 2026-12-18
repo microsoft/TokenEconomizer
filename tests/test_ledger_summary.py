@@ -44,6 +44,19 @@ def test_a_session_priced_at_zero_is_priced():
     assert (s["sessions"], s["priced_sessions"], s["effective_tokens"]) == (1, 1, 0)
 
 
+def test_sessions_priced_on_the_fallback_curve_are_counted():
+    s = accounting.summarize([
+        {"kind": "session", "effective_tokens": 100.0, "priced_by": "model"},
+        {"kind": "session", "effective_tokens": 200.0, "priced_by": "fallback"},
+        {"kind": "session", "effective_tokens": 300.0, "priced_by": "fallback"},
+        {"kind": "session", "effective_tokens": None, "priced_by": "no_usage"},
+        {"kind": "session", "effective_tokens": 50.0},            # recorded before `priced_by`
+        # an imported session is in no other number, so it is not counted here either
+        {"kind": "session", "imported": True, "effective_tokens": 9.0, "priced_by": "fallback"},
+    ])
+    assert (s["sessions"], s["priced_sessions"], s["fallback_sessions"]) == (5, 4, 2)
+
+
 def test_an_empty_ledger_has_no_overhead_share():
     s = accounting.summarize([])
     assert (s["sessions"], s["effective_tokens"], s["overhead_tokens"]) == (0, 0, 0)

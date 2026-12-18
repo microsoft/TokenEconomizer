@@ -13,6 +13,7 @@ session.
 import os
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass
 
 from ..trace import SHELL_TOOLS, call_cwds, load_trajectory, strip_rtk_prefix, tool_kind
@@ -48,7 +49,7 @@ class Vocabulary:
 
 PYTHON_GIT = Vocabulary(
     name="python-git",
-    interpreters=frozenset({"python", "python2", "python3", "pypy", "pypy3"}),
+    interpreters=frozenset({"python", "python2", "python3", "pypy", "pypy3", "py"}),
     canonical_interpreter="python",
     runner_heads=frozenset({"pytest", "py.test", "tox", "nox", "nosetests", "trial"}),
     runner_scripts=("runtests.py", "bin/test", "bin/doctest", "manage.py"),
@@ -128,7 +129,10 @@ _CONDA_RUN_RE = re.compile(r"^(conda|mamba|micromamba)\s+run\s+"
                            r"(?:--no-capture-output\s+|--live-stream\s+)*"
                            r"(?:(?:-n|--name)(?:\s+|=)([\w.-]+)|"
                            r"(?:-p|--prefix)(?:\s+|=)([^\s;&|'\"]+))\s+")
-_TOOL_RUN_RE = re.compile(r"^(poetry|pipenv|uv|pdm|hatch|rye|npx|bundle|yarn|pnpm)\s+(?:run|exec)\s+")
+# The verb stays as typed in the form: `bundle exec rspec` is not `bundle run rspec`, which Bundler
+# has no command for, and `pnpm run jest` runs a `package.json` script named `jest`, not the
+# binary `pnpm exec jest` runs.
+_TOOL_RUN_RE = re.compile(r"^(poetry|pipenv|uv|pdm|hatch|rye|npx|bundle|yarn|pnpm)\s+(run|exec)\s+")
 # A Python launcher's own options before the command (`uv run --frozen --extra test pytest`), of
 # which these take a value; a bare `--` ends them. They stay in the form: an extra, a group or a
 # `--with` is often what makes the command work.
@@ -137,6 +141,27 @@ _RUN_OPTION_RE = re.compile(r"^(?:((?:--with(?:-editable|-requirements)?|--extra
                             r"--(?:only-|no-)?group|--python|-p|--package|--project|--directory|"
                             r"--env-file|--index|--pyproject)(?:=|\s+)[^\s-]\S*|"
                             r"--?[A-Za-z][\w-]*(?:=\S+)?)|--)\s+")
+# `pixi run`'s own options (pixi's CLI reference), of which these take a value; its `-m` is the
+# manifest path, not a module. Its dry run (`-n`, `--dry-run`) only prints the command.
+_PIXI_RUN_RE = re.compile(r"^pixi\s+run\s+")
+_PIXI_OPTION_RE = re.compile(r"^(?:((?:-[epmws]|--(?:environment|platform|manifest-path|workspace|"
+                             r"script|config-file|auth-file|concurrent-downloads|"
+                             r"concurrent-solves|pinning-strategy|pypi-keyring-provider|"
+                             r"tls-root-certs))(?:=|\s+)[^\s-]\S*|"
+                             r"--?[A-Za-z][\w-]*(?:=\S+)?)|--)\s+")
+# A dry run: `--dry-run`, or `-n`, alone or among short flags (`-xn`).
+_DRY_RUN_RE = re.compile(r"--dry-run|-[A-Za-z]*n[A-Za-z]*")
+
+
+def _past_options(body, option_re):
+    """`body` past a launcher's own options, and those options as typed; a bare `--` ends them."""
+    opts = []
+    while o := option_re.match(body):
+        body = body[o.end():]
+        if o.group(1) is None:                   # `--`: the command follows
+            break
+        opts.append(" ".join(o.group(1).split()))
+    return body, opts
 _NPX_RE = re.compile(r"^npx\s+(?:(?:--yes|-y|--no-install|--no)\s+)*")
 # Launchers that fetch and run a Python tool in a throwaway environment (generic reading only).
 _TOOL_LAUNCH_RE = re.compile(r"^(uvx|uv\s+tool\s+run|pipx\s+run)\s+")
@@ -144,6 +169,11 @@ _INTERP_VERSIONED_RE = re.compile(r"^(?:python|node)\d(?:\.\d+)?$")
 _ENV_ASSIGN_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S+)\s+)+")
 _ASSIGN_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAP_RE = re.compile(r"^/bin/(?:ba)?sh\s+-l?c\s+(.*)$", re.S)
+# The shells a command can come wrapped in. Codex records each call as `<shell> -lc '<script>'`,
+# the shell by name or by path: `bash`, `/bin/bash`, and the user's `/bin/zsh` on macOS.
+# loopguard/turn.py reads the same wrappers (`_SHELLS`).
+_WRAP_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+_WRAP_OPTION_RE = re.compile(r"-[a-z]*c")
 _HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\b", re.S)
 _URL_HOST_RE = re.compile(r"https?://([^/\s'\"`]+)")
 
@@ -192,8 +222,16 @@ _PROBE_HIT = {
 # observations
 # --------------------------------------------------------------------------------------
 def unwrap(cmd):
-    """Strip an agent's `/bin/bash -lc "<cmd>"` wrapper, if present."""
+    """Strip an agent's `/bin/bash -lc "<cmd>"` wrapper, if present: any of `_WRAP_SHELLS`, by
+    name or by path, with `-c` among its options."""
     cmd = cmd or ""
+    try:
+        parts = shlex.split(cmd)
+    except ValueError:
+        parts = []
+    if (len(parts) == 3 and posixpath.basename(parts[0]) in _WRAP_SHELLS
+            and _WRAP_OPTION_RE.fullmatch(parts[1])):
+        return parts[2]
     m = _WRAP_RE.match(cmd.strip())
     if not m:
         return cmd
@@ -372,15 +410,19 @@ def classify_command(cmd, call_index=0, vocab=None, cwd="", root=None, top=None)
             env = f"-n {m.group(2)}" if m.group(2) else f"-p {m.group(3)}"
             prefix = (prefix + " " if prefix else "") + f"{launcher} run {env}"
             body = body[m.end():]
+        m = _PIXI_RUN_RE.match(body)
+        if m:
+            body, opts = _past_options(body[m.end():], _PIXI_OPTION_RE)
+            if any(_DRY_RUN_RE.fullmatch(opt) for opt in opts):
+                continue
+            prefix = (prefix + " " if prefix else "") + " ".join(["pixi run", *opts])
         m = _TOOL_RUN_RE.match(body)
         if m:
-            launcher = [f"{m.group(1)} run"]
+            launcher = [f"{m.group(1)} {m.group(2)}"]
             body = body[m.end():]
-            while m.group(1) in _PY_LAUNCHERS and (o := _RUN_OPTION_RE.match(body)):
-                body = body[o.end():]
-                if o.group(1) is None:                   # `--`: the command follows
-                    break
-                launcher.append(" ".join(o.group(1).split()))
+            if m.group(1) in _PY_LAUNCHERS:
+                body, opts = _past_options(body, _RUN_OPTION_RE)
+                launcher += opts
             prefix = (prefix + " " if prefix else "") + " ".join(launcher)
         else:
             m = _NPX_RE.match(body)
@@ -468,9 +510,44 @@ def _coverage_target(args, vocab):
     return None
 
 
+# The Windows `py` launcher's choice of Python, before any other option: `-V:3.12`, or `-3.12`.
+_PY_TAG_RE = re.compile(r"^-(?:V:\S+|3\S*)$")
+
+
+# Maven and Gradle (and their wrappers) take options and other goals or tasks before `test`:
+# `mvn -q test`, `mvn clean test`, `./gradlew --offline test`, a subproject's `./gradlew
+# :core:test`. The loop guard reads them the same way (`loopguard.turn.VERIFY_RE`).
+_JVM_BUILDS = frozenset({"mvn", "mvnw", "gradle", "gradlew"})
+_MVN_SKIP_RE = re.compile(r"(?:-D|--define=)?(?:skipTests|maven\.test\.skip(?:\.exec)?)"
+                          r"(?:=(?i:true))?")
+
+
+def _jvm_runs_tests(base, args):
+    """Does this Maven or Gradle command line run the tests? Maven: a `test` goal, unless told
+    to skip them (`-DskipTests`, `-D maven.test.skip=true`); Gradle: a `test` task, or a
+    subproject's (`:core:test`), that `-x`/`--exclude-task` does not leave out."""
+    if base.startswith("mvn"):
+        if any(_MVN_SKIP_RE.fullmatch(a) for a in args):
+            return False
+        return "test" in args
+    after_exclude = False
+    for a in args:
+        if after_exclude:
+            after_exclude = False
+            continue
+        if a in ("-x", "--exclude-task"):
+            after_exclude = True
+        elif not a.startswith("-") and (a == "test" or a.endswith(":test")):
+            return True
+    return False
+
+
 def _classify(head, base, rest, body, prefix, seg, call, vocab):
     def form(expr):
         return (prefix + " " + expr).strip() if prefix else expr
+
+    if base == "py" and rest and _PY_TAG_RE.match(rest[0]):     # `py -3.12 -m pytest`
+        head, rest = f"{head} {rest[0]}", rest[1:]
 
     if base == "coverage" and rest[:1] == ["run"]:          # `coverage run -m pytest`
         target = _coverage_target(rest[1:], vocab)
@@ -496,6 +573,8 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
         if script and (script != "manage.py" or "test" in rest):
             return Observation(call, "run_tests", form(f"{head} {script}"), head, prefix, seg)
         return Observation(call, "run_interpreter", form(head), head, prefix, seg)
+    if base == "hatch" and rest[:1] == ["test"] and not _hatch_shows(rest[1:]):
+        return Observation(call, "run_tests", form(f"{head} test"), head, prefix, seg)
     if base in vocab.runner_heads:
         return Observation(call, "run_tests", form(head), head, prefix, seg)
     for s in vocab.runner_scripts:
@@ -507,9 +586,18 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
             return Observation(call, "run_tests",
                                form(f"{vocab.canonical_interpreter} " + head.lstrip("./")),
                                head, prefix, seg)
+    if vocab.generic and base in _JVM_BUILDS:
+        if _jvm_runs_tests(base, rest):
+            return Observation(call, "run_tests", form(f"{base} test"), head, prefix, seg)
+        if rest[:1] == ["test"]:         # `mvn test -DskipTests` compiles and runs no test
+            return (Observation(call, "package_tool", form(base), head, prefix, seg)
+                    if base in vocab.package_tools else None)
     if base in vocab.task_heads and rest and rest[0] == "test":
         return Observation(call, "run_tests", form(f"{base} test"), head, prefix, seg)
     if vocab.generic:
+        # Rails' test runner: `bin/rails test`, and its folders, `bin/rails test:system`
+        if base == "rails" and rest and (rest[0] == "test" or rest[0].startswith("test:")):
+            return Observation(call, "run_tests", form(f"{head} {rest[0]}"), head, prefix, seg)
         if base in _RUN_SCRIPT_HEADS and len(rest) > 1 and rest[0] == "run":
             script = rest[1]
             kind = script.split(":", 1)[0]
@@ -539,6 +627,10 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
                 return Observation(call, "probe_vcs_refs", form(f"git {sub}"), head, prefix,
                                    seg, probe=kind)
         return None
+    # cargo-nextest, Rust's other test runner: `cargo nextest run`, or its alias `cargo nextest r`
+    if vocab.generic and base == "cargo" and rest[:1] == ["nextest"] and rest[1:2] in (["run"],
+                                                                                     ["r"]):
+        return Observation(call, "run_tests", form(f"{base} nextest run"), head, prefix, seg)
     if base in vocab.package_tools:
         if base.startswith(("pip", "npm", "yarn", "pnpm")) and rest and rest[0] in (
                 "install", "download", "add", "ci"):
@@ -547,6 +639,17 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
                                seg, hosts=hosts)
         return Observation(call, "package_tool", form(base), head, prefix, seg)
     return None
+
+
+def _hatch_shows(args):
+    """Does `hatch test` only show its environments (`-s`/`--show`, also among combined short
+    flags such as `-ps`), not run the tests? What follows `--` is pytest's (`-- -s`)."""
+    for a in args:
+        if a == "--":
+            return False
+        if a == "--show" or re.fullmatch(r"-[rpca]*s[rpca]*", a):
+            return True
+    return False
 
 
 def _probe_kind(sub, args):
@@ -600,10 +703,18 @@ def _label_failed(labels, out):
 _LOADED_RE = re.compile(r"\bRan [1-9]\d* tests?\b|\b[1-9]\d* (?:passed|failed|passing|failing)\b|"
                         r"\bcollected [1-9]\d* items?\b")
 # Other runners' summaries, for the generic reading: Go's `ok  pkg 0.01s` and `--- PASS`, Rust's
-# `test result:`, RSpec's `3 examples, 0 failures`, .NET's `Passed!`, Maven's `Tests run: 3`.
-_LOADED_GENERIC_RE = re.compile(r"^ok\s+\S+\s+[\d.]+s\b|^--- (?:PASS|FAIL)\b|"
+# `test result:`, RSpec's `3 examples, 0 failures`, .NET's `Passed!`, Maven's `Tests run: 3`. Go
+# prints `(cached)` in place of the time for a package whose result it replays from its test
+# cache; minitest sums up as `3 runs, 3 assertions, ...` and test-unit as `3 tests, 3 assertions,
+# ...`. PHPUnit counts `Tests: 3, Assertions: 5, ...` below `FAILURES!` or `OK, but ...!`, or sums
+# up a clean pass as `OK (3 tests, 5 assertions)`; CTest as `67% tests passed, 1 tests failed out
+# of 3` (the loop guard reads the same summaries, `loopguard.turn._RUN_PASSED_RE`).
+_LOADED_GENERIC_RE = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s\b|\(cached\))|^--- (?:PASS|FAIL)\b|"
                                 r"\btest result: (?:ok|FAILED)\b|"
+                                r"^OK \([1-9]\d* tests?, |^Tests: [1-9]\d*, Assertions: |"
+                                r"^\d+% tests passed(?:, \d+ tests failed)? out of [1-9]\d*|"
                                 r"\b[1-9]\d* examples?, \d+ failures?\b|"
+                                r"^[1-9]\d* (?:runs|tests), \d+ assertions\b|"
                                 r"\b(?:Passed|Failed)!\s+-|\bTests run: [1-9]\d*", re.M)
 # Code asking for an environment variable by name, and the ways a command sets one.
 _ENV_NEED_RE = re.compile(r"environment variable\s+['\"`]?([A-Z][A-Z0-9_]{2,})")
@@ -828,4 +939,5 @@ def is_bare(form):
     """A form with no activation prefix and no explicit path is 'bare'."""
     head = form.split()[0] if form else ""
     return "/" not in head and " activate " not in form and " run " not in form and \
+        " exec " not in form and \
         not form.startswith(("conda run", "poetry run", "pipenv run", "uv run", "npx ", "uvx "))

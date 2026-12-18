@@ -143,6 +143,36 @@ def test_a_learned_fact_reaches_the_next_session_and_is_announced_once(env, repo
     assert starts[5]["hookSpecificOutput"]["additionalContext"] == ctx
 
 
+def subagent_trap_session(path, repo, i):
+    """The trap above, met by a Task subagent: the session's log holds only its `Agent` call,
+    and Claude Code logs the subagent's calls in `<session>/subagents/agent-*.jsonl`."""
+    lines = [{"type": "user", "message": {"role": "user", "content": f"fix bug {i}"}},
+             {"type": "assistant", "message": {
+                 "id": f"msg_agent_{i}", "model": "claude-opus-5-5", "role": "assistant",
+                 "usage": {"input_tokens": 10, "output_tokens": 50},
+                 "content": [{"type": "tool_use", "id": "tu_agent", "name": "Agent",
+                              "input": {"description": "fix the bug", "prompt": f"fix bug {i}"}}]}},
+             {"type": "user", "message": {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "tu_agent", "content": "fixed"}]}}]
+    with open(path, "w") as fh:
+        fh.write("\n".join(json.dumps(x) for x in lines) + "\n")
+    sub = os.path.join(os.path.splitext(path)[0], "subagents")
+    os.makedirs(sub)
+    trap_session(os.path.join(sub, "agent-a1.jsonl"), repo, i)
+    return path
+
+
+def test_a_fact_is_learned_from_the_calls_a_subagent_made(env, repo, tmp_path):
+    starts = [run_session(env, repo, f"s{i}",
+                          subagent_trap_session(str(tmp_path / f"s{i}.jsonl"), repo, i))
+              for i in range(6)]
+    assert all(s == {} for s in starts[:4])
+    assert ("`pytest …` fails here with command not found; `python -m pytest …` works."
+            in starts[4]["hookSpecificOutput"]["additionalContext"])
+    ledger = store_for(env, repo).read_lines("ledger.jsonl")
+    assert [r["prompts"] for r in ledger] == [1] * 6        # the subagent's prompt is not one
+
+
 def test_micro_skills_is_off_by_default_and_learns_nothing(env, repo, tmp_path, monkeypatch,
                                                            capsys):
     """The sessions that teach the fact above leave nothing behind unless it is turned on."""
@@ -324,7 +354,10 @@ def _guard_turn(env, repo, sid, key, calls, host):
     rkey = "tool_result" if host == "copilot" else "tool_response"
     call(env, dict(base, hook_event_name="UserPromptSubmit", prompt="go"), host)
     outs = [call(env, _post(base, n, i, r, rkey), host) for n, i, r in calls]
-    call(env, dict(base, hook_event_name="Stop", stop_hook_active=False), host)
+    stop = dict(base, hook_event_name="Stop", stop_hook_active=False)
+    if host == "dsh":
+        stop["reason"] = "completed"            # the turn's `turn/end` reason, as the plugin sends
+    call(env, stop, host)
     return outs
 
 
@@ -342,6 +375,11 @@ def _stuck(host, n=40):
                 if k % 2 == 0 else ("bash", {"command": "pytest -q"},
                                     {"content": fail, "isError": True, "exit_code": 1})
                 for k in range(n)]
+    if host == "dsh":
+        return [("edit", {"file_path": "/r/pkg/a.py", "old_string": "x", "new_string": "y"},
+                 {"content": "ok", "isError": False}) if k % 2 == 0 else
+                ("bash", {"command": "pytest -q"},
+                 {"content": fail, "isError": True, "exit_code": 1}) for k in range(n)]
     return [("Edit", {"path": "/r/pkg/a.py"}, {"result_type": "success",
                                                 "text_result_for_llm": "ok"})
             if k % 2 == 0 else ("Bash", {"command": "pytest -q"}, {
@@ -350,7 +388,7 @@ def _stuck(host, n=40):
             for k in range(n)]
 
 
-@pytest.mark.parametrize("host", ["claude", "codex", "copilot", "pi", "droid"])
+@pytest.mark.parametrize("host", ["claude", "codex", "copilot", "pi", "droid", "dsh"])
 @pytest.mark.parametrize("mode", ["interactive", "headless"])
 @pytest.mark.parametrize("setting", ["nudge", "stop"])
 def test_the_guard_redirects_then_tells_the_person_how_to_stop_on_every_agent(
@@ -380,9 +418,9 @@ def test_the_guard_redirects_then_tells_the_person_how_to_stop_on_every_agent(
     assert len(stuck) == 1                                             # one notice
     hint = hosts.HOSTS[host]().stop_hint(mode == "headless")
     assert stuck[0].endswith(hint)
-    if host == "claude":
-        # Claude Code keeps hook messages out of the main view, so the notice also goes to the
-        # model, word for word, to pass on in its reply; the redirect comes first.
+    if host in ("claude", "dsh"):
+        # Claude Code and dsh keep hook messages out of the main view, so the notice also goes
+        # to the model, word for word, to pass on in its reply; the redirect comes first.
         redirect, relay = to_model
         assert "Process check (automated)" in redirect
         assert stuck[0] in relay and "it does not change your task" in relay
@@ -390,12 +428,14 @@ def test_the_guard_redirects_then_tells_the_person_how_to_stop_on_every_agent(
         assert len(to_model) == 1                                      # the redirect alone
 
 
-def _fake_judges(monkeypatch, seen, stuck=True):
+def _fake_judges(monkeypatch, seen, stuck=True, confidences=(0.95,)):
     from tokeneconomizer.loopguard import judge as reflect
+    scores = iter(confidences)
 
     def judge(digest, runner, model="agent"):
         seen.append(digest)
-        return {"stuck": stuck, "confidence": 0.95, "reason": "loop", "_tokens": 1000.0}
+        confidence = next(scores, confidences[-1])
+        return {"stuck": stuck, "confidence": confidence, "reason": "loop", "_tokens": 1000.0}
 
     def writer(digest, runner, model="agent"):
         return {"text": "Read the failing assertion before editing again.", "_tokens": 300.0}
@@ -464,6 +504,49 @@ def test_the_judge_decides_every_redirect_but_the_backstops(env, repo, monkeypat
     assert first and first[0] + 1 < 25
     assert judged[first[0]]["hookSpecificOutput"]["additionalContext"] == (
         "Read the failing assertion before editing again.")
+
+
+def test_an_ambiguous_verdict_waits_for_the_envelope(env, repo, monkeypatch):
+    env = dict(env, TE_LOOPGUARD_AGGR="aggressive")
+    store = store_for(env, repo)
+    store.write("envelope.json", {"resolved_turns": [60] * 5})
+    seen = []
+    _fake_judges(monkeypatch, seen, confidences=(0.4,))
+    outs = _turn(env, repo, "s", "red", stuck_calls(60))
+    # The job started before the envelope, but its verdict arrives right on it.
+    assert len(seen) > 1
+    assert _redirects(outs) == [59]
+    (nudge,) = [e for e in store.read_lines("events.jsonl") if e["kind"] == "nudge"]
+    assert nudge["tool_calls"] == nudge["envelope"] == 60
+    assert nudge["reason"] == "ambiguous-past-envelope"
+
+
+def test_an_ambiguous_verdict_cannot_nudge_without_an_envelope():
+    from tokeneconomizer import loopguard
+    # The hook normally leaves the judge off until it has an envelope.
+    guard = loopguard.TurnGuard()
+    thr = loopguard.scaled_thresholds("aggressive")
+
+    def judge(digest):
+        return {"stuck": True, "confidence": 0.4}
+
+    for _ in range(25):
+        assert guard.fold("Bash", {"command": "pytest -q"}, "FAILED tests/test_a.py::test_x",
+                          1, envelope=None, thr=thr, judge=judge) is None
+    assert guard.judge_calls and not guard.events
+
+
+def test_an_ambiguous_verdict_counts_the_whole_turn_after_a_nudge(env, repo, monkeypatch):
+    env = dict(env, TE_LOOPGUARD_AGGR="aggressive", TE_LOOPGUARD_NUDGES="2")
+    store = store_for(env, repo)
+    store.write("envelope.json", {"resolved_turns": [60] * 5})
+    _fake_judges(monkeypatch, [], confidences=(0.4, 0.95, 0.4))
+    outs = _turn(env, repo, "s", "red", stuck_calls(60))
+    first, second = [e for e in store.read_lines("events.jsonl") if e["kind"] == "nudge"]
+    assert first["reason"].startswith("judge-stuck@0.95:") and first["tool_calls"] < 60
+    # The first nudge reset the segment, not the turn's call count.
+    assert second["reason"] == "ambiguous-past-envelope" and second["tool_calls"] == 60
+    assert _redirects(outs) == [first["tool_calls"] - 1, 59]
 
 
 def test_the_judge_is_not_asked_before_the_repository_is_learned(env, repo, monkeypatch):
@@ -989,6 +1072,34 @@ def test_a_fold_that_cannot_take_the_lock_skips_and_the_session_is_still_folded_
     assert len(st.read_lines("ledger.jsonl")) == 1
 
 
+def test_a_session_resumed_while_its_fold_runs_keeps_what_its_hooks_wrote(env, repo, tmp_path):
+    """The fold reads the session's document when it starts and marks it folded when it ends,
+    seconds later when the proposer runs. A `--resume` of the same session in between writes
+    its own turn and source there; marking the document folded must not put the old copy back."""
+    t = trap_session(str(tmp_path / "s.jsonl"), repo, 0)
+    base = {"session_id": "s", "transcript_path": t, "cwd": repo}
+    call(env, dict(base, hook_event_name="SessionStart", source="startup"))
+    call(env, dict(base, hook_event_name="UserPromptSubmit", prompt_id="p1", prompt="hi"))
+    call(env, dict(base, hook_event_name="Stop", prompt_id="p1"))
+    ctx = LiveContext.build(hosts.HOSTS["claude"](), repo, env)
+    usage = ctx.host.session_usage
+
+    def resumed_meanwhile(transcript):      # the fold's slow part, with the resume's hooks in it
+        call(env, dict(base, hook_event_name="SessionStart", source="resume"))
+        call(env, dict(base, hook_event_name="UserPromptSubmit", prompt_id="p2", prompt="again"))
+        for i in range(3):
+            call(env, dict(base, hook_event_name="PostToolUse", prompt_id="p2", tool_name="Bash",
+                           tool_input={"command": f"ls {i}"},
+                           tool_response={"stdout": "x", "stderr": "", "interrupted": False}))
+        return usage(transcript)
+    ctx.host.session_usage = resumed_meanwhile
+    assert fold.fold_session(ctx, "s") is not None
+    sess = store_for(env, repo).read(os.path.join("sessions", "s.json"))
+    assert sess["folded"] is True
+    assert sess["source"] == "resume"
+    assert (sess["turn"]["turn_key"], sess["turn"]["cum_turns"]) == ("p2", 3)
+
+
 def test_a_session_whose_end_was_missed_is_folded_by_the_next_start(env, repo, tmp_path):
     t = trap_session(str(tmp_path / "lost.jsonl"), repo, 0)
     call(env, {"hook_event_name": "SessionStart", "session_id": "lost", "source": "startup",
@@ -1158,6 +1269,44 @@ def test_copilot_learns_from_its_own_logs_and_injects_at_top_level(env, repo, tm
     assert len(turns) == 5 and all(t["tool_calls"] == 2 for t in turns)
 
 
+def test_copilot_folds_a_late_transcript_once(env, repo, tmp_path):
+    env["TE_TOOLPRUNE"] = "propose"
+    transcript = str(tmp_path / "late" / "events.jsonl")
+    run_session(env, repo, "late", transcript, "copilot")
+    st = store_for(env, repo, "copilot")
+    assert st.read_lines("ledger.jsonl") == []
+    assert "late" not in (st.read("folded.json") or {})
+
+    copilot_events(transcript, COPILOT_TRAP, cwd=repo, sid="late")
+    call(env, {"hook_event_name": "SessionStart", "session_id": "next", "source": "new",
+               "cwd": repo}, "copilot")
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    assert fold.fold_session(ctx, "late") is None           # the manual fold also de-duplicates
+    (rec,) = st.read_lines("ledger.jsonl")
+    assert rec["session_id"] == "late" and "error" not in rec
+    assert rec["requests"] == 4 and rec["output_tokens"] == 80
+    assert st.read("injection.json")["sessions"] == 1
+    assert st.read("untool.json")["sessions"] == 1
+
+
+def test_copilot_records_an_unreadable_transcript_after_the_retry_window(env, repo, tmp_path):
+    transcript = str(tmp_path / "missing" / "events.jsonl")
+    run_session(env, repo, "missing", transcript, "copilot")
+    st = store_for(env, repo, "copilot")
+    assert st.read_lines("ledger.jsonl") == []
+
+    name = "sessions/missing.json"
+    session = st.read(name)
+    session["ended"] -= hosts.Copilot.FOLD_RETRY_S + 1
+    st.write(name, session)
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    assert fold.fold_session(ctx, "missing")["error"] == "transcript unreadable"
+    assert "missing" in st.read("folded.json")
+    assert "missing" not in fold.pending_sessions(ctx)
+    assert fold.fold_session(ctx, "missing") is None
+    assert len(st.read_lines("ledger.jsonl")) == 1
+
+
 SIGNED_OUT = ("Error: No authentication information found. Copilot can be authenticated with "
               "GitHub using an OAuth Token or a Fine-Grained Personal Access Token. To "
               "authenticate, you can use any of the following methods: Start 'copilot' and run "
@@ -1203,6 +1352,25 @@ def test_only_a_signed_out_answer_pauses_the_model_calls(env, monkeypatch):
                                                                     "run /login", ""))
     assert sidecall.paused("claude") and sidecall.paused("pi") is None
     assert sidecall.resume("claude") and sidecall.paused("claude") is None
+
+
+PI_NO_PROVIDER = ("No API key found for the selected model.\n\nUse /login to log into a provider "
+                  "via OAuth or API key. See:\n  /pi/docs/providers.md\n  /pi/docs/models.md")
+
+
+def test_a_paused_pi_names_the_settings_for_a_provider_from_an_extension(env, repo, tmp_path,
+                                                                        monkeypatch):
+    """Pi answers with `/login` when it is not signed in, and also when the model's provider
+    comes from an extension, which the plugin's calls do not load. The notice at the next start
+    names the settings for the second."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", env["TOKENECONOMIZER_HOME"])
+    sidecall._no_reply("pi", subprocess.CompletedProcess([], 1, "", PI_NO_PROVIDER))
+    start = run_session(env, repo, "pi0", pi_trap_session(str(tmp_path / "p0.jsonl"), repo, 0),
+                        host="pi")
+    notice = start["systemMessage"]
+    assert "not signed in" in notice and "`pi_extensions`" in notice and "`pi_cli`" in notice
 
 
 def test_a_failed_copilot_tool_reaches_the_guard(env, repo, tmp_path, monkeypatch):
@@ -1590,6 +1758,18 @@ def test_codex_trust_matches_the_lowercased_path_codex_writes_on_windows(tmp_pat
     (home / "config.toml").write_text(f"[projects.'{str(repo).lower()}']\n"
                                       'trust_level = "trusted"\n')
     assert denylist.codex_project_trusted(repo, env) is True
+
+
+def test_codex_trust_compares_paths_through_normcase(tmp_path, repo, monkeypatch):
+    # Windows' normcase on any system: Codex there records a trusted project lowercased, and the
+    # repository root keeps its real case (fix 910b906; the test above runs on Windows only).
+    import ntpath
+    monkeypatch.setattr(denylist.os.path, "normcase", ntpath.normcase)
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[projects.'{str(repo).upper()}']\n"
+                                      'trust_level = "trusted"\n')
+    assert denylist.codex_project_trusted(repo, {"CODEX_HOME": str(home)}) is True
 
 
 def test_copilot_trust_is_read_from_its_config(tmp_path, repo):

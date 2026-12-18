@@ -27,6 +27,27 @@ class WindowsIdentityTests(unittest.TestCase):
             self.assertNotIn(':', os.path.basename(os.path.dirname(profile.path)))
             _rename_label(directory, label)
 
+    def test_state_files_for_windows_labels_have_windows_valid_names(self):
+        # ':' and '\\' are legal in a POSIX file name, so only the name itself shows a file
+        # Windows would refuse to create (fix ee1a5e6).
+        from tokeneconomizer.microskills.distiller import Distiller
+        from tokeneconomizer.microskills.envfacts import EnvFactsDistiller
+        from tokeneconomizer.plugin.repos import _rename_label
+        label = r'C:\Work\Sample\Repo'
+        bad = '<>:"/\\|?*'
+        with tempfile.TemporaryDirectory() as directory:
+            for writer in (Distiller(label), EnvFactsDistiller(label)):
+                name = os.path.basename(writer._path(directory, label))
+                self.assertFalse(any(c in name for c in bad), name)
+        with tempfile.TemporaryDirectory() as directory:
+            moved = os.path.join(directory, 'manual_state')
+            os.makedirs(moved)
+            with open(os.path.join(moved, 'old__repo.json'), 'w', encoding='utf-8') as file:
+                file.write('{"repo": "old/repo"}')
+            _rename_label(directory, label)
+            (name,) = os.listdir(moved)
+            self.assertFalse(any(c in name for c in bad), name)
+
     def test_repo_labels_are_valid_single_filenames(self):
         from tokeneconomizer.names import repo_filename
         for label in ('owner/repo', r'C:\Work\Repo', 'owner:repo', 'name?bad', ''):

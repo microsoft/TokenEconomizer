@@ -152,8 +152,30 @@ def _sed_script_flag(t):
     return _short_script_flag(t, "ef", "i")
 
 
+# GNU sed is installed as `gsed` on macOS (Homebrew), next to the system's BSD `sed`.
+_SEDS = {"sed", "gsed"}
+
+
+# perl options whose value is the rest of the word: `-Ilib`, `-Mwarnings`, `-CSD`, `-F/,/` ...
+_PERL_VALUE_LETTERS = "IMmxdDCF"
+
+
 def _perl_script_flag(t):
-    return _short_script_flag(t, "eE", "iIMmxdDC")   # `-i.bak`, `-Mmod`, `-Idir` ...
+    return _short_script_flag(t, "eE", "i" + _PERL_VALUE_LETTERS)   # `-i.bak`, `-Mmod` ...
+
+
+def _perl_inplace_flag(t):
+    """Whether a perl option cluster turns on `-i`: `-pi`, `-0pi`, `-0777pi`, `-i.bak`. The
+    `i` in `-Ilib`, `-Mwarnings` or `-e'...'` belongs to that option's value, and the digits
+    in `-0777` or `-l0` are the value of `-0` or `-l`, not the end of the cluster."""
+    if not t.startswith("-") or t.startswith("--"):
+        return False
+    for c in t[1:]:
+        if c == "i":
+            return True
+        if c in "eE" + _PERL_VALUE_LETTERS:
+            return False
+    return False
 
 
 def _py_writes(text):
@@ -283,13 +305,12 @@ def shell_edit_targets(cmd):
     found = [w for w in writes if _SOURCE_FILE.search(w)]
     for tokens in _bare(cmds):
         head = tokens[0].rsplit("/", 1)[-1]
-        if head == "sed":
+        if head in _SEDS:
             found += _inplace_files(
                 tokens, lambda t: bool(re.match(r"^(?:-[a-zA-Z]*i|--in-place)", t)),
                 _sed_script_flag)
         elif head == "perl":
-            found += _inplace_files(tokens, lambda t: bool(re.match(r"^-[a-zA-Z]*i", t)),
-                                    _perl_script_flag)
+            found += _inplace_files(tokens, _perl_inplace_flag, _perl_script_flag)
         elif head == "tee":
             found += [t for t in tokens[1:] if not t.startswith("-") and _SOURCE_FILE.search(t)]
         elif head == "apply_patch":

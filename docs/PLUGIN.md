@@ -1,7 +1,7 @@
 # The plugin: design and verified agent behaviour
 
 How the plugin runs the three mechanisms inside your own Claude Code, Codex, Copilot CLI, Pi,
-opencode, Cursor, Grok Build, Hermes Agent, Antigravity CLI and Factory Droid sessions, through the hooks (on Pi, the extension events) each agent
+opencode, Cursor, Grok Build, Hermes Agent, Antigravity CLI, Factory Droid and DeepSeek Harness (dsh) sessions, through the hooks (on Pi, the extension events; on dsh, its event bus) each agent
 exposes: what it does at each hook, what differs from the experiments and why, the agent
 behaviour each choice rests on, where its state lives, and its known limitations. The code is `tokeneconomizer/plugin/` (what
 the hooks run) and `plugin/` (the packaging for each agent). To install and use it, see
@@ -13,11 +13,11 @@ the hooks run) and `plugin/` (the packaging for each agent). To install and use 
 
 | Hook | What the plugin does | Mechanism it drives |
 |---|---|---|
-| `SessionStart` | Injects the repository's micro-skills (a cached render) as `additionalContext`, at a new start, and on a Copilot resume the text that session started with (§3); announces changed facts, tools the deny list newly left out, or, under `toolprune=propose` (or when `auto` could not write the file), a proposal still waiting, each in one `systemMessage` line; folds any earlier session whose end was never seen; on Claude Code with `history_import` on, the first time in a repository with nothing folded, starts a detached `te history import` of its sessions from before the plugin, and says once when that is done | microskills |
+| `SessionStart` | Injects the repository's micro-skills (a cached render) as `additionalContext`, at a new start, and on a Copilot resume the text that session started with (§3); announces changed facts, tools the deny list newly left out, or, under `toolprune=propose` (or when `auto` could not write the file), a proposal still waiting, each in one `systemMessage` line, and now and then a line pointing to `te feedback` (§4); folds any earlier session whose end was never seen; on Claude Code with `history_import` on, the first time in a repository with nothing folded, starts a detached `te history import` of its sessions from before the plugin, and says once when that is done | microskills |
 | `UserPromptSubmit` | Opens a prompt-turn for the loop guard | loopguard |
 | `PostToolUse` | Folds the call into the turn's guard; delivers a redirect as `additionalContext`, then, if the turn is still stuck, a one-line notice to the person (on Claude Code, also as context asking the model to repeat it); never stops the turn | loopguard |
 | `PostToolUseFailure` | The same, for a call that failed (Claude Code and Copilot report a failed call only here); the answer names this event, as Claude Code requires | loopguard |
-| `Stop` | Closes the turn; a turn that *ended green* feeds the per-repository envelope | loopguard |
+| `Stop` | Closes the turn; a turn that *ended green* feeds the per-repository envelope; when a feedback ask is due (§4), continues a turn that ended normally once, for the model to ask (Claude Code, Codex, Copilot CLI, Grok Build), or hands Pi's extension the questions for its own dialogs | loopguard |
 | `SessionEnd` | Hands the session to a detached `te fold` and returns at once | microskills, toolprune, ledger |
 
 `te fold` runs the **same classes the experiments ran** over the finished session's log:
@@ -44,15 +44,23 @@ re-tuned. Three things it adds:
   the hook. The hook starts the job and returns; a later PostToolUse picks up the verdict, with
   the redirect already written. Each job's spend is charged to the ledger when it is spent.
 
-**Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, so the
+**Missing Copilot logs.** A recently ended Copilot session whose `events.jsonl` is missing
+stays pending. The next session start in the same repository or
+`te --host copilot fold --session <id>` can retry it. If the log is still missing on an attempt
+at least ten minutes after the session ended, the fold records it as unreadable.
+
+**Earlier sessions** (`plugin/history.py`). Claude Code keeps every session's log, and so do
+Droid, Pi and its fork omp (whose sessions are Pi's: it loads the same extension, per #166), so the
 sessions a repository ran before the plugin was installed can be folded too: `te history
 import`, which the first session start in a repository runs by itself when `history_import` is
 on (it is off by default). Which
 logs are the repository's is decided as for a live session, by `repo_identity` of the directory
 each log records; where that directory is gone, by an exact match of the log's folder with the
-one Claude Code derives from the repository's root. A log written in the last ten minutes, one
+one Claude Code derives from the repository's root (Pi does not move a log with its directory,
+so there it is left out). A log written in the last ten minutes, one
 already folded or recorded by the plugin's hooks, one with no prompt, one over 256 MB, one older
-than `history_days`, and a one-prompt SDK run (`claude -p`) are left out, and the newest
+than `history_days`, and a one-prompt SDK run (`claude -p`; Pi's log does not tell one) are left
+out, and the newest
 `history_max_sessions` are folded, oldest first. Folding treats each session as the newest so
 far, so the import keeps time order: it runs only into a store with nothing folded yet (otherwise
 `history.json` records the skip, and `te history import` refuses with the reason); it holds the
@@ -166,6 +174,11 @@ isolated `CODEX_HOME`, `--dangerously-bypass-hook-trust`; 2026-09-30):
   variables, which is why the host is detected from the payload (`turn_id`), never the env.
 * `CODEX_HOME` under `/tmp` makes Codex refuse to install its helper binaries, and its sandbox then
   fails every command (`codex-linux-sandbox: No such file`); keep it out of temporary dirs.
+* Codex on Windows runs commands in PowerShell, which hands the extensionless `bin/te` (a shell
+  script) to its file association, an editor, instead of running it (reported in #324; Codex on
+  Windows is otherwise untested, §5). Each skill therefore has a PowerShell block beside its `sh`
+  one, as the Copilot slash commands do: it runs the Python and bootstrap the hooks record in
+  `bin/te.json`, with `cli --host codex`.
 * Codex also turns a plugin's `commands/` folder into skills of its own (`source-command-status`,
   …), which listed every command twice in its skill picker beside `codex-skills/`. The slash
   commands therefore live in `slash-commands/`, which the Claude Code and Copilot manifests name
@@ -334,6 +347,32 @@ settings would be):
 * Not yet exercised: `pi install git:github.com/…` against GitHub itself, which needs the
   root manifest pushed.
 
+**oh-my-pi (`omp`) — side calls verified live, 2026-12-01** (the person's own omp 19.4.0 and a
+temp install of the npm package `@oh-my-pi/pi-coding-agent` 19.1.1, both against an isolated
+copy of the person's agent dir in `PI_CODING_AGENT_DIR`, whose `mcp.json` holds their MCP
+servers: firecrawl, grep, ctx7, graphify, rea, cloudflare, github, …):
+
+* omp 19.1.1 rejects `--no-mcp` and `--no-prompt-templates` in one line, `Error: unknown flags:
+  --no-prompt-templates, --no-mcp`, so `pi_call`'s retry runs without both. That run still
+  started the person's MCP servers (stderr: `Warning: MCP server "gitlab" failed to connect:
+  HTTP 403 …`, `Warning: MCP server "coderabbit" failed to connect: HTTP 401 …`) and offered
+  the model 96 of their tools (`mcp__cloudflare_docs`, `mcp__github_search_repositories`,
+  `mcp__firecrawl_search`, `mcp__playwright_browser_navigate`, `mcp__rea_open_binary`, …;
+  171,429 input tokens). omp's own internal model calls turn MCP off with an SDK option
+  (`enableMCP: false`, `src/commit/agentic/agent.ts` in the package), which the CLI cannot
+  pass -- so omp before 19.2.0 cannot host a side call, and `pi_cli` does not choose it.
+* From 19.2.0 `--no-tools` is omp's own MCP off ("allow only the built-in tools named in
+  `--tools`; load no MCP, LSP, extensions, custom tools or memory"; in source it sets
+  `restrictToolNames`, which makes `enableMCP` false), and `PI_FLAGS` already passes it.
+* On 19.4.0, `pi_call`'s exact command after the retry — `omp --print --mode json
+  --no-session --no-tools --no-extensions --no-skills --no-context-files --offline --
+  <prompt>` in a throwaway directory — started none of the person's MCP servers (stderr
+  empty, where 19.1.1 had warned) and offered the model no tool (it could name none; 516
+  input tokens, where 19.1.1's 96 tools had made 171,429). The plugin's own `pi_call` through
+  `omp` returned its text and usage (`trace.pi_json_reply`), 528 effective tokens.
+* Not yet exercised here: installing the plugin into omp and a session in it. #166 reports
+  omp loading the Pi extension and its sessions folding under `pi`.
+
 **opencode 1.19.5 and 2.2.0 — verified live, 2026-10-29** (scripted local model endpoint; on
 1.19.5 also the free `opencode/big-pickle`; the 2.x entry also runs against 2.2.5 in CI):
 
@@ -365,6 +404,12 @@ settings would be):
   service's other plugins — this one included — cannot fire inside them) and `bash`, `edit`,
   `webfetch`, `websearch` denied; a `read`, `task` or `*` denial stalls 1.19.5 at start-up. On
   2.x a reply that used no tool carries no usage, so its cost is estimated.
+* Slash commands (2.x only; reported live on 2.5.1 in #411, 2026-12-15): `ctx.command.transform`
+  registers `/tokeneconomizer/status`, `microskills`, `config` and `repos` (the same
+  `CommandInvocation` type is in `@opencode/plugin` 2.2.5). A command's `execute` returns
+  nothing to show, so the plugin runs `te --host opencode --cwd <directory> --argline …` and
+  submits its output with `ctx.session.prompt`, asking the model to show it verbatim: one model
+  turn, as on Claude Code. 1.x has no command transform.
 
 **End to end, as a new user, 2026-10-14** — on each agent a fresh home followed `README.md` and
 this plugin's guide step by step (Claude Code 2.1.300, Codex 0.153.1, Copilot CLI 1.0.83, Pi
@@ -411,6 +456,102 @@ ended and was folded and priced. What the run showed:
   the arguments above". Rewritten to name the typed arguments plainly, it ran what was typed.
 * Pi announced `pi update --extensions` itself when the repository moved on, and `/te` answered
   in its terminal UI with no model call.
+
+**Claude Code 2.1.337 — hook messages, 2026-12-06** (a throwaway config directory, a local stub
+Messages endpoint through `ANTHROPIC_BASE_URL`, the terminal UI read through `tmux
+capture-pane`; no model spend):
+
+* A `systemMessage` from `SessionStart`, `UserPromptSubmit` and `Stop` shows in the conversation
+  itself, as `⎿ SessionStart:startup says: …`, no longer only under Ctrl+O as on 2.1.306 (below).
+  It still does with `hookSpecificOutput.additionalContext` in the same answer.
+* None of it reaches the model: the marker in each `systemMessage` was in none of the 19 requests
+  the stub received, while the `additionalContext` marker was in each.
+* A `Stop` hook that answers with `additionalContext` makes Claude Code continue the turn, up to
+  its cap of 9 blocks in a row.
+* Not re-checked: a `PostToolUse` hook's `systemMessage`, so the still-stuck notice is still
+  relayed through the model (`hosts.relay`).
+* Again on 2.1.348 (2026-12-15), with this plugin loaded by `--plugin-dir` and a state directory
+  holding ten sessions it had acted in: the feedback ask showed at the session start, in the
+  conversation; no request to the model held it; the next session start did not ask again; and
+  the link `te feedback` printed opened signed out with the summary and the answer filled in.
+
+**The feedback ask at a turn's end, 2026-12-15** (each agent installed in a scratch directory,
+a local stub model, the terminal UI read through `tmux capture-pane`; no model spend, and the
+model's part scripted, so whether a real model follows the request is not shown here):
+
+* Claude Code 2.1.329 and 2.1.348: a `Stop` answer's `additionalContext` continues the turn,
+  shown as `Stop hook says: …` (a `decision: block` reason shows under "Stop hook reported a
+  problem"); 2.1.348 hands it to the model as a `system` message. On 2.1.348 with this plugin
+  loaded, the turn went on, `AskUserQuestion` showed the three questions with the summary, the
+  command the request names ran after the person approved it, and a stand-in form received the
+  summary, the answer and the comment as typed (its `$(…)` and backticks unrun). The next
+  `Stop` carried `stop_hook_active` and ended the turn; later turns did not ask.
+* Codex 0.178.0: `decision: block` continues the turn (its reason shown under "Blocked by
+  hook"); `request_user_input` answers "unavailable in Default mode" outside Plan mode unless
+  `features.default_mode_request_user_input` is on, and takes 2–3 options, so the model asks
+  in a message.
+* Copilot CLI 1.0.127 (BYOK, no GitHub login): `decision: block` continues the turn; its reason
+  shows as the person's prompt and reaches `UserPromptSubmit` as one (the plugin ignores it
+  there). `ask_user` shows a form; in Autopilot it is answered with a guess, and under `-p` it
+  is not offered. Top-level `additionalContext` on `Stop` does not continue the turn.
+* Grok Build 1.0.112: `decision: block` continues a turn whose `Stop` has reason `end_turn`
+  (shown as "Stop blocked by …, continuing: …"); `ask_user_question` shows a picker; under
+  `grok -p` it answers that no one is there.
+* Pi 1.10.0: an extension's `ctx.ui.select` and `ctx.ui.input` show dialogs from `agent_end`
+  (cancel or a timeout gives `undefined`); `ctx.hasUI` is true under `--mode rpc` too, so the
+  extension asks only when `ctx.mode` is `tui`. Pi offers the model no question tool.
+* opencode 2.5.1 (not built on yet): a `question` tool, on by default, and
+  `session.synthetic` to continue; a form the plugin creates itself shows only once the
+  terminal UI reloads the session. Hermes Agent: its turn-end hook cannot continue the turn.
+  Cursor, the Antigravity CLI and Factory Droid need an account to run, and were not checked.
+
+The same day, the whole ask with the plugin installed as `plugin/README.md` says, on Codex,
+Copilot CLI, Grok Build and Pi as well (stub model; a stand-in form through
+`TE_FEEDBACK_FORM`; the agent in a network namespace of its own): on each, Share sent the
+summary -- equal to one computed apart from the hooks -- with the answer and the comment as
+typed; Not now and Don't ask again sent nothing; a headless run (`codex exec`, `copilot -p`,
+`grok -p`, `pi -p`, `--mode json`, `--mode rpc`) asked nothing. Found on the way:
+
+* Codex's terminal UI runs hooks, and the model's commands, in a long-lived
+  `codex app-server --managed-daemon`, with the environment the daemon started with: a changed
+  `TOKENECONOMIZER_HOME` or `TE_FEEDBACK_FORM` applies once the daemon restarts.
+* Copilot's `Stop` carries no last reply (the log's last `assistant.message` has it), and its
+  log records the ask that continued a turn as a `user.message` (not counted as a prompt).
+  Declining its `ask_user` form tells the model that the person "is not available" and to
+  "make good decisions"; the request says to run nothing then.
+* Grok's `Stop` carries `last_assistant_message`, and `backgroundTasks` in camelCase. Its
+  `shutdown` `Stop` asks nothing (only a turn that ended with `end_turn` is continued).
+* opencode 2.5.1's terminal UI does not show what the 2.x entry writes to stderr, so the start
+  line would be an ask spent unseen: on 2.x the plugin does not ask.
+
+**The feedback ask with real models, 2026-12-16** (through OpenRouter: Claude Code 2.1.348 with
+Claude Sonnet 5.5 and Haiku 5.5, Codex 0.178.0 with GPT-5.5 and GPT-5.6 Luna, Copilot CLI 1.0.127
+with Claude Sonnet 5.5 and Haiku 5.5, Grok Build 1.0.112 with Grok 4.7; a stand-in form; about
+$0.57 in all). Each ran Share after a small task, a turn ending on a question followed by Not
+now, and Don't ask again; Codex also an unrelated answer, Copilot a declined form.
+
+* Claude Code, Copilot and Grok: one call of the question tool, each question, option and the
+  whole summary word for word; then the one command the answers named, the comment through the
+  here-document as typed and unrun; nothing for Not now, or after Copilot's decline (which tells
+  the model the person "is not available" and to "make good decisions").
+* Changed after the first round, each then checked again with the same model:
+  * Codex's models shortened the questions to a line and left out the summary ("one short
+    message"), and GPT-5.5 answered only "OK" when the person had asked for just that: the
+    request now says to write the questions word for word and to ask regardless. GPT-5.5 also
+    opened the `feedback` skill mid-ask and followed it (output in a code block); the skill no
+    longer claims the ask.
+  * GPT-5.5 sometimes asks in a `commentary` message, which Codex folds away, and ends on a
+    final answer that is no question: the plugin reads the turn's messages in the rollout.
+  * Copilot: after a turn ending on a question, the plugin had recorded its check and did not
+    ask again in that session; the question is now looked at first.
+  * Claude Code's approval prompt warned that the command's `${...}` could not be checked: the
+    launcher is named by its path. Haiku preselected answers in Copilot's form: the request asks
+    for none. Choosing "I'll type one" with nothing typed now has the model ask for the comment.
+  * Grok's `ask_user_question` returns a typed answer as `user notes: <text>. You can now
+    continue ...`, and the comment reached the form with that period: the model is told to
+    leave it out.
+* Grok's auto-review blocks both commands ("not requested by the user"); the person approves
+  them by hand. Every agent shows the person the whole request, commands included.
 
 **The loop guard on every agent and mode, 2026-10-21** (Claude Code 2.1.306, Codex 0.163.0,
 Copilot CLI 1.0.101, Pi 1.3.0; every model through OpenRouter): each agent ran a provoked loop
@@ -654,6 +795,34 @@ was not.)
   portable Agent Plugin carries no hooks. `llm_request` middleware did remove a tool from the wire
   (20 to 19), and `sessions.tool_names` records each session's list, so it is a possible route.
 
+**Hermes Agent 1.0.2 -- verified 2026-12-11**, the terminal UI only, from the source at its tag and
+from a `hermes --tui` run with an isolated `HERMES_HOME` against the scripted endpoint the tests
+use.
+
+* A TUI session's row is `source` `local`, `created_source` `tui`, with the directory it was
+  started in as `cwd`. `HERMES_TUI=1` and `display.interface: tui` start the same TUI
+  (`hermes_cli/main.py`). The plugin follows `created_source` `tui` as it does `cli`.
+* Hooks run as for the classic CLI: in a two-turn session the guard saw the first turn's three
+  tool calls, and `/exit` folded it once, as one two-turn session.
+* Closing a TUI session through the gateway fires `on_session_finalize`, then for `/new`
+  `on_session_reset` with `old_session_id` (`gateway/session_viewer_close.py`). The TUI's sidecar
+  (`tui_gateway/`) also fires `on_session_reset` with only the id of the session it opens or
+  rebuilds (`tui_gateway/session_registry.py`), and finalizes that session when it closes.
+* A TUI chat can be moved to another folder by the `desktop_project` tool at the end of a turn
+  (`gateway/local_desktop_ui.py`), which a CLI chat cannot.
+
+**Hermes Agent 1.0.3 -- Desktop, reported in #402, 2026-12-14**, against the real gateway over
+WebSocket with a scripted local model on macOS (the Electron UI itself was not run):
+
+* Desktop sessions' rows in `state.db` have `source` `gui` or `local`; both have
+  `created_source` `desktop`. The plugin follows `created_source` `desktop` as it does `cli`.
+* The same sidecar as the terminal UI's (`tui_gateway/session_registry.py`) fires
+  `on_session_reset` with only the id of the session it opens or rebuilds; closing the session
+  with `session.detach` finalizes it, then fires a reset naming it as `old_session_id`. Two
+  two-turn conversations each folded once, with two prompts and two requests.
+* A fact seeded in `injection.json` between the two conversations was in both system prompts
+  of the second and in neither of the first.
+
 **Grok Build 1.0.70 -- verified 2026-11-05**, from its docs (`user-guide/10-hooks.md`, `09-plugins.md`,
 `14-headless-mode.md`) and from hook payloads and session files of live `grok -p` runs:
 
@@ -736,6 +905,96 @@ was not.)
   call also writes a session log of its own, so side calls stay off until `droid_sidecall` is
   on (or `TE_DROID_SIDECALL=1`).
 
+**DeepSeek Harness (dsh) 0.2.2-rc.5 and 0.3.0-rc.2 -- adapter built 2026-11-24, verified live:**
+
+* dsh's plugins are Cordis modules on its event bus, loaded from a profile's bundles. dsh also
+  publishes a Claude Code hook bridge, `@deepseek-ai/dsh-hooks-claude-code` (0.0.1-rc.5, not
+  installed with dsh), which cannot carry this plugin: by its README it sends no `SessionEnd`
+  and no `prompt_id`, its `transcript_path` is dsh's Zstandard-compressed log or empty, and a
+  hook's `systemMessage` is logged but not shown. `plugin/dsh/index.js` is a plain ES module
+  that imports no dsh package (their peer
+  ranges pin one exact version), mounted by one `insert` row in its bundle patch. It turns
+  `agent/created` into `SessionStart`, the first `agent/pre-step` of a person's prompt into
+  `UserPromptSubmit`, `tools/post-execute` into `PostToolUse`, `agent/status` idle into `Stop`,
+  and `agent/disposed` (or the process's `exit`) into `SessionEnd`, each one call of
+  `scripts/te-hook --host dsh`, one at a time per session. A headless run also ends there, not at
+  its first idle: a settled subagent wakes the parent for more turns (dsh-headless waits on
+  `whenIdle()` and then the subagent tree). `Stop` carries the `reason.kind` of the turn's
+  `turn/end` event, and only `completed` is a normal end: a turn stopped with the stop button
+  (`aborted`) is not recorded into the envelope. dsh does not await `agent/status` listeners, so
+  a prompt can open the next turn while `Stop` runs; the plugin clears the turn key only if it is
+  unchanged. Subagents (`header.origin` `subagent`, or a delegation depth) get no hooks.
+* **Context.** The session-start manual is registered as a system-prompt section (`order`
+  10150, after dsh's last own section, `WEB_SURFACE` at 10100, and before the persona suffix
+  at 10200), which dsh evaluates on every assemble. The system prompt is assembled
+  before `agent/pre-step`, so prompt-time context is added to that step as a user message with
+  `source.kind` `tokeneconomizer`. A redirect is appended to the accepted tool result as a text
+  block; a result another plugin blocked is left as it is.
+* **Transcript.** dsh's session log is Zstandard-compressed, which the standard library cannot
+  read, so the plugin records each event as dsh commits it (`session/event`, as dsh's own
+  headless `--json` stream does) and appends what the fold reads of it to
+  `<state>/dsh-sessions/<session id>.jsonl`: a person's prompts, the replies' text and tool calls
+  with each step's usage and model (no timed stream, no reasoning), the usage of attempts that
+  committed no message (`assistant/attempt`, from the stream's last `usage` chunk, as dsh's own
+  headless accounting adds them), the tool results, and the model. A subagent's steps and
+  attempts go to the export of the top-level session it belongs to, as `usage` records.
+  Compaction's replacement copies are skipped. A resumed session continues its file, and its
+  prompts are counted from it, since dsh does not publish the restored events again.
+  `tokeneconomizer/trace/dsh.py` reads the file, mapping tool names to Claude Code's (`bash`
+  to `Bash`, `pwsh`, the shell tool on Windows, to `PowerShell`, `apply_patch` to `Edit`,
+  `subagent` to `Task`, ...). A prompt is a user message whose source is `user`. A shell command
+  that exits non-zero comes back as a result that is not an error, its text ending
+  `[exit code: N]`; the reader counts a `bash` or `pwsh` call as failed when the result's first
+  text block (the command's own output; a redirect is appended after it) ends so. Usage is the
+  sum of every request's `TokenUsage`, whose counts are disjoint, also split by model (`by_model`);
+  `reasoningTokens` is not added to output. No DeepSeek price is in the table, so cost is the
+  labelled fallback. Nothing imports sessions from before the plugin.
+* **Offline, tested here:** the reader, tool names, usage, the headless reply, the host, the side
+  call's switch and patch, and, driving the plugin under node with a fake dsh, a fact folded from
+  five sessions reaching the sixth session's section, a redirect reaching the tool result, and
+  the plugin doing nothing for a subagent or under `TE_SIDECALL`; and the reader, the host and
+  the plugin over an export recorded from a live 0.2.2-rc.5 session on Windows, trimmed
+  (`tests/fixtures/dsh-0.2.2-rc.5-session.jsonl`); and the raw `session/event` payloads of a live
+  0.3.0-rc.2 run with a subagent, trimmed and scrubbed, through `slimEvent` and the reader
+  (`tests/fixtures/dsh-0.3.0-rc.2-events.jsonl`). `tests/test_dsh.py` and
+  `tests/test_live_hooks.py` cover each.
+* **Verified on 0.2.2-rc.5,** headless with no model key: `--dump-config` lists the plugin's row;
+  a run fires all four events and the session is folded with one prompt; with a fact in place
+  and `TE_MICROSKILLS=envfacts`, the fact is in the system message dsh builds, after its own
+  sections.
+* **Verified live on 2026-11-24,** in the web UI (`dsh web`) with a live model: a new session
+  received the 154-character block at the end of its system message and the model ran the test
+  command the fact names; each turn was recorded with its tool calls; both sessions were folded
+  when the server exited and priced on the fallback. A session reopened after a restart is a
+  resume: its turn keys continue from its saved prompts, and one that started without facts gets
+  none (dsh replays the system message it saved). The third-party `dsh-tui` 0.2.19 speaks the
+  pre-0.1.5 `/api` protocol and cannot connect to 0.2.x.
+* **Verified live on 2026-12-01,** on Windows, headless and in the web UI, with DeepSeek V4.1
+  Flash and low guard thresholds: a turn told to rerun one failing `pwsh` command was judged
+  stuck through the side call, the redirect was appended to the tool result the model read
+  next, and the still-stuck notice was printed on stderr (headless) and appended to a later
+  result for the model to relay. The model read that request as text injected into a tool
+  result and did not relay it in either surface; the web UI shows no plugin message. The web
+  UI's stop button ended the turn within a second and aborted the running command; Ctrl+C
+  ended a headless run with exit code 130, and the session was still folded (`exit`). A side
+  call with the overlay and `--permission-mode read-only` answered, and the model reported no
+  write tool and a read-only file policy.
+* **Verified live on 0.3.0-rc.2, 2026-12-18,** headless on Windows with DeepSeek V4.1 Flash: a
+  turn ran a failing `pwsh` command and a subagent that read a file, and the parent took two more
+  steps after the subagent settled. The session was folded once, at `agent/disposed`, its one
+  turn closed by `Stop` with `completed`; the export held the parent's five steps and the
+  subagent's four as `usage` records, all priced under one model. Those raw `session/event`
+  payloads are the 0.3.0-rc.2 fixture.
+* **Side call.** `dsh --profile headless --patch <overlay> --permission-mode read-only --json -`,
+  the prompt on stdin, the overlay turning off every tool row (shell, files, search, skills,
+  subagents, web, MCP resources and the rest) and the first-prompt session title, which makes a
+  model request of its own; all 19 ids match the rows `--dump-config` lists on 0.2.2-rc.5. The
+  base profile's `read-only` preset keeps a tool that is still mounted (an MCP server row the
+  person added) from writing. A `provider/model` setting is split at the first slash, since a
+  model id can hold its own (`magpie/opencode-go/deepseek-v4.1-flash`). It stays off unless
+  `TE_DSH_SIDECALL=1`.
+* **Tool pruning** is not available yet.
+
 ## 4. State and privacy
 
 All state is local, under `$TOKENECONOMIZER_HOME` (default `~/.tokeneconomizer`), one directory
@@ -778,38 +1037,57 @@ Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
   `merged/`, displaced learned state to `premerge-*`. `te repos merge KEY [INTO]` joins two by
   hand, for state whose checkouts are gone.
 
-Besides the logs of the sessions whose hooks it sees, the plugin reads Claude Code's own logs
+Besides the logs of the sessions whose hooks it sees, the plugin reads the agent's own logs
 once per repository, for the import of its earlier sessions (with `history_import` on, or `te
 history import`; off by default):
 the head of each log under `~/.claude/projects/` (or `CLAUDE_CONFIG_DIR`, and `history_dirs`), to
-tell which are the repository's, and those in full.
+tell which are the repository's, and those in full. On Droid it reads `~/.factory/sessions/`, and
+on Pi `~/.pi/agent/sessions/` (or `PI_CODING_AGENT_DIR`) and `~/.omp/agent/sessions/`, the same
+way.
 
 The state directory, like the agents' own session logs it is derived from, is private to you:
 the plugin creates it `0700` and its files `0600`, and tightens a looser one it finds.
 
-The plugin reads most agents' session logs where they are. Hermes's and opencode's have to be
-exported beside the state: opencode's export is the conversation as it stands; Hermes's holds the
-columns the fold reads, tool calls and results among them, with each prompt a placeholder and the
-model's replies left out, so a prompt's words stay in Hermes's own database. A tool's arguments and
-results are kept, and can repeat what a person wrote.
+The plugin reads most agents' session logs where they are. Hermes's, opencode's and dsh's have to
+be exported beside the state: opencode's export is the conversation as it stands; Hermes's holds
+the columns the fold reads, tool calls and results among them, with each prompt a placeholder and
+the model's replies left out, so a prompt's words stay in Hermes's own database; dsh's keeps the
+prompts, the replies' text, every tool call and every tool result, but not the model's reasoning.
+A tool's arguments and results are kept, and can repeat what a person wrote.
 
 Nothing leaves the machine but the model calls of the loop guard (its judge and nudge writer, on
 by default with the guard), of micro-skills (its proposer, when it is on), and, only when you run
-it, of `toolprune measure` on Claude Code. Those calls send
+it, of `toolprune measure` on Claude Code; and feedback, only when the person chooses to share it
+(below). Those calls send
 **digests** — command templates, edited file basenames, error lines with paths and numbers
 masked, never file contents — through your own agent CLI (`claude -p` / `codex exec` /
-`copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat` / `droid exec`, the last only with
-`droid_sidecall` on), billed where your session is. The proposer keeps the digests of the last eight
+`copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat` / `droid exec` / `dsh --profile headless`, the last two only with
+`droid_sidecall` on or `TE_DSH_SIDECALL=1`), billed where your session is. The proposer keeps the digests of the last eight
 sessions with its state, raw commands and output capped, so that each run sees more than the
 session that just ended. Sessions imported from Claude Code's history call no model, but their
 digests join that window, so the proposer's next call can include digests of sessions from
 before the plugin.
 
+Feedback is sent only after the person chose **Share** in answer to the plugin's question, which
+shows the summary in full, or ran `te feedback --send` themselves: `te feedback --send` posts the
+summary, their answer to "Is TokenEconomizer genuinely useful?" and their comment, if any, to the
+project's Google Form, as the form's own page would (`plugin/feedback.py`). The summary is
+counts only, from the repository's ledger and state: no repository name, path, command, fact
+text, tool name or session id. The comment reaches the command on standard input, never on its
+command line. The plugin asks at most three times in all, never in a headless run, a subagent or
+`shadow`, and never once `feedback=off`; where the model asks (Claude Code, Codex, the Copilot
+CLI, Grok Build), the agent's own approval of the command comes before anything is sent.
+Without `--send`, `te feedback` sends nothing: it prints a link to the form with everything
+filled in.
+
 The deny-list writer adds and removes only deny rules it recorded adding, never one you wrote, and
 adds a `settings.local.json` it creates to `.git/info/exclude`. A repository decides what its
 `.claude`, `.codex` and `.github` paths are, so the writer refuses one that is, or goes through,
 a symlink leading out of the repository, and refuses to edit a settings file that does not
-parse rather than write over it.
+parse rather than write over it. Its temporary file is created anew, never written through what
+sat at that name, and (except on Windows) the settings file is read without following a symlink.
+The detached `te` a hook starts runs in the repository but imports only the plugin's own code,
+never a module the repository carries, whatever `PYTHONPATH` it inherits.
 
 A learned fact is text injected into your agent's context, derived from your sessions' command
 output — which a repository controls. The free layer only fills fixed templates with observed
@@ -852,8 +1130,9 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
   never gets it), and the ledger counts it as injected from `SessionStart`. A turn interrupted
   with Ctrl+C is closed by the next prompt, not by an event. Side calls leave a session under
   `~/.grok/sessions/`; xAI models are priced on the fallback curve.
-* **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, one-shot
-  runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`; verified with a scripted model and one free real model. Its limits are listed in
+* **Hermes Agent** (experimental): micro-skills and the loop guard, on the classic CLI, the terminal
+  UI, Desktop, one-shot runs, gateway sessions and `cron`, and `/te` where Hermes has `register_command`;
+  verified with a scripted model and one free real model. Its limits are listed in
   `plugin/README.md`.
 * **Antigravity CLI (`agy`, experimental)** — micro-skills' LLM-free facts, tested against
   `agy` 1.5.1 and 1.5.2 on Windows 11, macOS, and Linux, using its installed hook documentation;
@@ -882,6 +1161,9 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
 * **Factory Droid (experimental)** — micro-skills, the loop guard and session cost, on 0.233.0
   (macOS). No tool pruning: the TUI has no persistent per-tool setting (Factory issue #65). Side
   calls are off until `droid_sidecall` is on; see `docs/DROID.md`.
+* **DeepSeek Harness (experimental)** — micro-skills, the loop guard and session cost, on dsh
+  0.2.2-rc.5 (macOS and Windows) and 0.3.0-rc.2 (Windows), headless and in the web UI. No tool pruning and no history import. Side calls are off
+  unless `TE_DSH_SIDECALL=1`.
 * **Known gaps:**
   * `codex exec` prints no hook messages, so a headless Codex run shows no notice; `te status`
     counts it afterwards. On Claude Code the notice reaches the conversation and `claude -p`'s
