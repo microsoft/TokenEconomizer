@@ -26,13 +26,15 @@ in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
   folder's `.github/copilot` settings otherwise
 
 No extra API key is needed. Plugins load when a session starts, so start a new session after
-installing. Claude Code, Codex and the Copilot CLI install from a clone of this repository:
+installing. Claude Code, Codex and the Copilot CLI install from a clone of this repository.
+Cursor, the Antigravity CLI and Factory Droid also need a clone to build their plugins:
 
 ```bash
 git clone https://github.com/microsoft/TokenEconomizer.git
 ```
 
-Keep the clone where it is: the installed plugin runs from it.
+Keep the clone where it is: Claude Code, Codex and the Copilot CLI run the installed plugin from it.
+If Python is on `PATH` only as `python3`, use that name in the build commands.
 
 > **Where commands go.** Lines starting with `/` or `$` (`/plugin …`, `/tokeneconomizer:…`,
 > `$tokeneconomizer:…`, `/te …`) are typed into **the agent's prompt**, not your shell. Shell
@@ -660,8 +662,8 @@ log a warning for the empty section of a session with no facts.
 
 Experimental: **micro-skills' LLM-free facts**, tested against `agy` 1.5.1 and 1.5.2 on Windows 11, macOS and Linux.
 
-**1. Install.** Build the self-contained plugin, which copies the package into it, and install the
-directory:
+**1. Install.** From the TokenEconomizer checkout, build the self-contained plugin, which copies
+the package into it, and install the directory:
 
 ```bash
 python scripts/build_plugin.py --out dist/marketplace
@@ -701,8 +703,9 @@ is off by default: `te --host antigravity config set microskills=envfacts` (on W
 
 Experimental. Full notes are in [`docs/DROID.md`](../docs/DROID.md).
 
-**1. Install.** Droid needs a native plugin layout, so build the Droid bundle (it copies the
-Python package into `lib/`, since Droid copies the plugin directory into its cache):
+**1. Install.** Droid needs a native plugin layout, so from the TokenEconomizer checkout, build the
+Droid bundle (it copies the Python package into `lib/`, since Droid copies the plugin directory into
+its cache):
 
 ```sh
 python scripts/build_plugin.py --droid

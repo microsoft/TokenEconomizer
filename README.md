@@ -119,7 +119,7 @@ follow. Four principles guide the mechanisms:
 
 You need one of these agents, signed in any way it supports, and Python 3.10 or newer on
 `PATH`. The plugin needs no API key of its own and never handles credentials, so any plan or
-login works.
+login works. If Python is on `PATH` only as `python3`, use that name in the build commands.
 
 ### Install
 
@@ -214,6 +214,8 @@ See [its section](plugin/README.md#deepseek-harness-dsh) for what was verified.
 **Cursor Agent** (experimental)
 
 ```sh
+git clone https://github.com/microsoft/TokenEconomizer.git
+cd TokenEconomizer
 python scripts/build_plugin.py --out ~/.cursor/plugins/local/
 ```
 
@@ -245,6 +247,8 @@ The learned facts arrive with the session's first tool call, not at its start
 **Antigravity CLI** (`agy`; experimental; micro-skills' LLM-free facts only)
 
 ```sh
+git clone https://github.com/microsoft/TokenEconomizer.git
+cd TokenEconomizer
 python scripts/build_plugin.py --out dist/marketplace
 agy plugin install dist/marketplace/tokeneconomizer
 ```
