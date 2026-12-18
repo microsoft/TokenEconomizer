@@ -2,14 +2,16 @@
 
 How to install and use TokenEconomizer in Claude Code, Codex, the GitHub Copilot CLI, Pi, Cursor
 (experimental), Grok Build (experimental), opencode (experimental), Hermes Agent (experimental),
-the Antigravity CLI (experimental) and Factory Droid (experimental). What the plugin does and
+the Antigravity CLI (experimental), Factory Droid (experimental) and DeepSeek Harness (dsh,
+experimental). What the plugin does and
 why is in the [main README](../README.md); its design and the verified behaviour of each agent are
 in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
 
 - [Before you start](#before-you-start)
 - Install and use it on [Claude Code](#claude-code) · [Codex](#codex) ·
   [Copilot CLI](#copilot-cli) · [Pi](#pi) · [Cursor](#cursor) · [Grok Build](#grok-build) · [opencode](#opencode) ·
-  [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid)
+  [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid) ·
+  [DeepSeek Harness](#deepseek-harness-dsh)
 - [What to expect](#what-to-expect) · [Commands](#commands) · [Settings](#settings)
 - [Repository map](#repository-map) · [Using with rtk](#using-with-rtk) ·
   [Model calls and API keys](#model-calls-and-api-keys) · [Troubleshooting](#troubleshooting)
@@ -354,10 +356,11 @@ using your clone's full path; `git pull` in the clone updates it.
 
 **2. Check it.** Start a new Pi session and type `/te status`. The commands are `/te status`,
 `/te microskills`, `/te config …` and `/te repos`; from a terminal, inside the repository,
-`~/.tokeneconomizer/bin/te --host pi <command>`. Tool pruning does not apply: Pi loads four
-tools. In print and JSON modes the plugin's notices go to stderr. A turn that is still stuck
-after the loop guard's redirect gets a notice: press **Esc** to abort it, or Ctrl+C to end a
-`pi -p` run (a command Pi started then runs on until it finishes).
+`~/.tokeneconomizer/bin/te --host pi <command>`. oh-my-pi (`omp`) loads the same extension; its
+sessions count as Pi's, and in a shell `omp` runs, `te` picks `pi` by itself. Tool pruning does
+not apply: Pi loads four tools. In print and JSON modes the plugin's notices go to stderr. A turn
+that is still stuck after the loop guard's redirect gets a notice: press **Esc** to abort it, or
+Ctrl+C to end a `pi -p` run (a command Pi started then runs on until it finishes).
 
 **3. Work normally.** See [What to expect](#what-to-expect).
 
@@ -365,7 +368,13 @@ after the loop guard's redirect gets a notice: press **Esc** to abort it, or Ctr
 on your default model (`paid_model` names another). If that model's provider comes from an
 extension (a company gateway, a package's provider), list the extension's file in
 `pi_extensions` so the calls can reach it; it loads with no tools. If the first `pi` on your PATH
-is a wrapper the calls should not run, set `pi_cli` to the real one.
+is a wrapper the calls should not run, set `pi_cli` to the real one. oh-my-pi's `omp` runs the
+same calls: inside an omp session it is preferred, and with no `pi` on PATH `pi_cli` falls back
+to it; a side call leaves out the flags that CLI reports unknown (`--no-prompt-templates`,
+`--no-mcp`). Only `omp` 19.2.0 or newer is chosen -- there `--no-tools` turns MCP off as well --
+and what has been run on omp itself is one such side call on 19.4.0, its text and usage read
+back ([docs/PLUGIN.md](../docs/PLUGIN.md)); an omp session with the plugin loaded has not been
+run here (#166 reports one).
 
 **Update.** `pi update --extensions` (plain `pi update` does not update extensions).
 
@@ -469,9 +478,11 @@ dispatcher, so it cannot make the first one work. On 2.x the variable must reach
 `opencode service restart` from a shell where it is set (see below).
 
 **2. Check it.** Run a session, then `~/.tokeneconomizer/bin/te --host opencode status` in the
-repository. opencode has no plugin slash commands, so every command runs from a terminal. Tool
-pruning does not apply. Micro-skills is off by default: `te --host opencode config set
-microskills=on` (or `envfacts`, without model calls).
+repository, or `/tokeneconomizer/status` in an opencode 2.x session. On 2.x the plugin also
+registers `/tokeneconomizer/microskills`, `/tokeneconomizer/config` and
+`/tokeneconomizer/repos`; on 1.x every command runs from a terminal. Tool pruning does not
+apply. Micro-skills is off by default: `te --host opencode config set microskills=on` (or
+`envfacts`, without model calls).
 
 **Environment variables on 2.x.** opencode 2.x runs plugins in its background service, not in
 the terminal you start it from, so a `TE_` variable you set there (`TE_DISABLE=1`, `TE_PYTHON`,
@@ -510,10 +521,12 @@ the side call denies only `bash`, `edit`, `webfetch` and `websearch`.
 
 Experimental, and narrower than the other agents: **micro-skills and the loop guard**, on Hermes's
 **classic CLI** (`hermes`, `hermes chat`), **one-shot runs** (`hermes -z`, `hermes chat --oneshot`),
-and gateway sessions (the API server and messaging platforms such as Discord and Telegram) and `cron`
-runs, with `terminal.backend: local`. Tested on 0.22.5 only; the gateway and `cron` sessions have
-been exercised against a recorded `state.db` and not against a live platform. Where Hermes has
-`register_command`, `/te` runs the command line below.
+the **terminal UI** (`hermes --tui`), the **Desktop app**, and gateway sessions (the API server and
+messaging platforms such as Discord and Telegram) and `cron` runs, with `terminal.backend: local`.
+Tested on 0.22.5; the terminal UI on 1.0.2 only, in one live session with a scripted model; Desktop
+on 1.0.3, against the real gateway with a scripted model but not in the app itself (reported in
+#402). The gateway and `cron` sessions have been exercised against a recorded `state.db` and not
+against a live platform. Where Hermes has `register_command`, `/te` runs the command line below.
 
 **1. Install.** Link the plugin directory, keeping it next to `scripts/` and `lib/`, enable it, and
 restart the gateway, which is what runs your sessions:
@@ -541,12 +554,12 @@ the gateway restarts from a shell where it is set. Settings made with `te config
 **How it hands a session over.** When a session is folded, the plugin copies its rows from
 Hermes's `state.db`, read-only, to `~/.tokeneconomizer/hermes-sessions/<id>.json`, which is private
 to you and holds the tool calls and their results; a prompt is kept as a placeholder, and what the
-model replied is not kept. A one-shot run is folded when its turn ends. A session in the classic CLI
-is folded when Hermes finalizes it. One that never reaches an end (a killed terminal, a gateway that
-died in a turn) is folded by the next session's start in that repository, once its hooks have been
-quiet for 10 minutes. A session whose rows cannot be read then stays unfolded and is tried again at
-each later start in that repository, for a week after its last hook; after that it is recorded as
-unreadable.
+model replied is not kept. A one-shot run is folded when its turn ends. A session in the classic CLI,
+the terminal UI or Desktop is folded when Hermes finalizes it. One that never reaches an end (a
+killed terminal, a gateway that died in a turn) is folded by the next session's start in that
+repository, once its hooks have been quiet for 10 minutes. A session whose rows cannot be read then
+stays unfolded and is tried again at each later start in that repository, for a week after its last
+hook; after that it is recorded as unreadable.
 
 **Which repository.** Each session names its own directory, so sessions in different repositories
 can run at once in the one gateway; the gateway's working directory and `TERMINAL_CWD` are never
@@ -612,8 +625,15 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
 * A session resumed after it was folded: its later turns are neither learned from nor priced, since
   a session folds once. That rule is shared by every agent. It matters more here, because a one-shot
   run folds as soon as its turn ends, so `hermes -c` after `hermes -z` always lands on it.
-* The Ink TUI (`--tui`), Desktop and ACP are ignored, on purpose: nothing has been verified there.
-  So are subagents, whose tokens are counted with their session and whose tool calls are not.
+* Sessions created over ACP are ignored, on purpose: nothing has been verified there. So are
+  subagents, whose tokens are counted with their session and whose tool calls are not.
+* Desktop has been run against the gateway, not in the app's own window; its tests use the `gui`
+  and `local` rows seen on Hermes 1.0.3, both with `created_source` `desktop`. Rebuilding the
+  agent does not end the conversation.
+* In the terminal UI, a chat moved to another folder (`desktop_project`) keeps the repository it
+  started in; resuming another session ends the one it leaves, so if that one is resumed later, its
+  new turns are not learned from; and a notice at a session's end is not shown, since the gateway
+  has no viewer left to show it.
 * Remote terminal backends, named profiles and `plugins.isolation: host`.
 * Tool pruning. Hermes has no per-repository tool setting. `llm_request` middleware removed a tool
   from a request in a probe, but keeping a session's list stable across its cache has not been built.
@@ -719,6 +739,56 @@ Droid has no setting for none at all. With it off, `microskills=envfacts` still 
 model repeated it verbatim. The hook output is covered by tests; Droid appending it to the
 model's context has now been observed.
 
+## DeepSeek Harness (dsh)
+
+Experimental, tested on dsh 0.2.2-rc.5 (macOS and Windows) and 0.3.0-rc.2 (Windows).
+
+**1. Install.** dsh loads plugins from each profile's bundles. From the clone, add the plugin
+folder by link, once per profile you run (`headless`, `web`, ...):
+
+```sh
+dsh plugin --profile headless add "link:$PWD/plugin/dsh"
+```
+
+dsh installs plugins with pnpm, so pnpm must be on your `PATH`. Restart dsh afterwards. To check
+that the profile mounts it, `dsh --profile headless --dump-config` lists a `tokeneconomizer` row.
+
+**2. Check it.** From a terminal in the repository:
+`~/.tokeneconomizer/bin/te --host dsh status`. dsh has no slash command for it.
+
+**3. Turn on micro-skills.** Facts are only injected once micro-skills is on (it is off by
+default): `te --host dsh config set microskills=on`, or `TE_MICROSKILLS=envfacts` for the facts
+that need no model call.
+
+**What works.** Micro-skills, the loop guard and session cost. The plugin is a plain ES module
+(`plugin/dsh/index.js`) that imports no dsh package; it runs the same hook dispatcher as the other
+agents. Learned facts become a `tokeneconomizer` section of the system prompt, after dsh's own;
+prompt-time context enters that step as a user message; a redirect is appended to the tool result.
+Subagents get no hooks; their usage counts toward the session that started them. As dsh commits
+each event, the plugin appends what it needs of it to
+`~/.tokeneconomizer/dsh-sessions/<session id>.jsonl`, and folds and prices the session from that
+file when dsh disposes of it or the process exits. DeepSeek's own models (`deepseek-flash`,
+`deepseek-v4-pro`) are priced from DeepSeek's price list; a model the table does not name, such
+as one a router serves under its own id, is priced on the fallback curve and labelled `fallback`.
+
+**What does not.** Tool pruning, and history import (dsh keeps no session log the plugin can
+read, so only sessions run with the plugin are learned from). **Model calls** run
+`dsh --profile headless --json` with a patch that turns off every tool row, and stay off unless
+`TE_DSH_SIDECALL=1` is set; `dsh_paid_model` (`provider/model`) picks their model.
+
+**Verified on 0.2.2-rc.5,** in headless runs with no model key: the profile mounts the plugin;
+one run fires `SessionStart`, `UserPromptSubmit`, `Stop` and `SessionEnd`, and the session is
+folded with one prompt; a learned fact appears in the system message dsh builds, after its own
+sections. **Verified live on 2026-11-24** in the web UI with a live model: a learned fact
+reached the model, which ran the command it names; sessions were folded and priced; a session
+reopened after a restart kept its turn count. **Verified live on 2026-12-01** on Windows, headless
+and in the web UI: the loop guard judged a turn stuck through the side call and the redirect
+reached the tool result the model read next; the side call answered with every tool off.
+**Verified live on 0.3.0-rc.2 (2026-12-17)**, headless on Windows: a run whose subagent read a
+file was folded once at `agent/disposed`, with the subagent's usage in the session's cost and the
+turn's `completed` end reason. The third-party `dsh-tui` 0.2.19 cannot connect to dsh 0.2.x (it
+speaks the older `/api` protocol).
+
 ## What to expect
 
 The plugin works session by session: what it learns from a repository's earlier sessions is
@@ -791,7 +861,7 @@ repository is not used by Codex there), while settings are shared by every agent
 | `config set KEY=VALUE … [--global]` | change settings for this repository (or every one); see [Settings](#settings) |
 | `config unset KEY … [--global]` | remove the setting at this level, so the global value (or the default) applies |
 | `repomap` / `repomap refresh` | the cached repository map / make it now (see [Repository map](#repository-map)) |
-| `history` / `history import [--dry-run]` | Claude Code: what the import of this repository's earlier sessions did / run it now, or say what it would read (see [Earlier sessions](#earlier-sessions)) |
+| `history` / `history import [--dry-run]` | Claude Code, Droid, Pi: what the import of this repository's earlier sessions did / run it now, or say what it would read (see [Earlier sessions](#earlier-sessions)) |
 | `repos` | every repository it keeps state for: how it was identified, its sessions per agent, the checkouts seen |
 | `repos migrate` | file state an earlier version recorded under the repository it belongs to (runs by itself, once, after an upgrade) |
 | `repos merge KEY [INTO]` | merge one repository's state into another's (default: this one), for state whose checkouts are gone |
@@ -806,11 +876,12 @@ How to run them:
 | Codex | `$tokeneconomizer:<command>` (`status`, `microskills`, `toolprune`, `config`, `repos`, `feedback`) | `~/.tokeneconomizer/bin/te --host codex <command>` |
 | Copilot CLI | `/tokeneconomizer:<command>` (interactive mode) | `~/.tokeneconomizer/bin/te --host copilot <command>` |
 | Pi | `/te <command>` | `~/.tokeneconomizer/bin/te --host pi <command>` |
-| opencode | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host opencode <command>` |
+| opencode | 2.x: `/tokeneconomizer/<command>` (`status`, `microskills`, `config`, `repos`); 1.x: none | `~/.tokeneconomizer/bin/te --host opencode <command>` |
 | Grok Build | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host grok <command>` |
 | Hermes Agent | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host hermes <command>` |
 | Antigravity CLI | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host antigravity <command>` (on Windows: `<plugin>\scripts\te.cmd --host antigravity <command>`, in the repository) |
 | Factory Droid | `/tokeneconomizer-<command>` | `~/.tokeneconomizer/bin/te --host droid <command>` |
+| DeepSeek Harness | none (run from a terminal) | `~/.tokeneconomizer/bin/te --host dsh <command>` |
 
 `doctor`, `history`, `repomap` and `microskills forget`/`unforget` run from a terminal (or as `/te …` on
 Pi); there is no slash command or Codex skill for them. Quote a fact id that holds spaces or shell
@@ -876,6 +947,7 @@ and are shared by every agent working in it. The examples use Claude Code's form
 | `toolprune_protect` | none | tools never left out however long they go unused, by name or pattern (`mcp__headroom__*`), separated by commas (on Codex, capability packages: `collaboration`, `goals`, `image_media`); a deny rule the plugin added for one is removed at the next fold, and rules you wrote are never touched |
 | `loopguard_aggr` | `default` | the guard's threshold preset: `conservative`, `default` or `aggressive` |
 | `loopguard_nudges` | `1` | redirects per turn before the guard only tells you |
+| `loopguard_single_pass` | `off` | when on, ask the stuck judge for the redirect in the same model call instead of running a separate redirect-writer call (when judge and redirect use the same non-local route); falls back to the separate writer if no redirect is returned |
 | `loopguard.<name>` | from the preset | one guard threshold, set by hand (below) |
 
 The guard looks for a turn that keeps editing the same files and hitting the same failures. It
@@ -908,15 +980,19 @@ of the preset. A value you set with `loopguard.<name>` wins over both. Defaults 
 | `repomap_python` | auto | the Python that has aider installed |
 | `repomap_timeout` | `8` | seconds the first prompt may wait for a ranked map before the cached one is used |
 
-<a id="earlier-sessions"></a>**Earlier sessions** (Claude Code). Claude Code keeps every
-session's log (`~/.claude/projects/`, or under `CLAUDE_CONFIG_DIR`). With `history_import` on
+<a id="earlier-sessions"></a>**Earlier sessions** (Claude Code, Droid, Pi). Claude Code keeps every
+session's log (`~/.claude/projects/`, or under `CLAUDE_CONFIG_DIR`); so do Droid
+(`~/.factory/sessions/`), Pi (`~/.pi/agent/sessions/`, or under `PI_CODING_AGENT_DIR`) and omp
+(`~/.omp/agent/sessions/`), whose sessions are read as Pi's. With `history_import` on
 (it is off by default), the first session start in a repository where nothing has been folded
 yet reads that repository's earlier sessions from there, in a background `te history import`,
 oldest first and each once, without any model call; `history import` does the same by hand. A log
 belongs to the repository its recorded directory is in; when that directory no longer exists,
-to the repository whose root Claude Code would file under the same folder name (an exact match).
+to the repository whose root Claude Code would file under the same folder name (an exact match;
+a Pi or omp log is then left out).
 Left out: a log written in the last ten minutes, one the plugin already saw, one with no prompt,
-one over 256 MB, one older than `history_days`, and a one-prompt `claude -p` or SDK run. A
+one over 256 MB, one older than `history_days`, and a one-prompt `claude -p` or SDK run (Pi's
+logs do not tell a `pi -p` run apart, so those are read). A
 repository that already has folded sessions is not imported into (`history import` says why), so
 that earlier sessions are never learned after later ones; a session that ends during the import is
 folded after it. A deny list that rests on those earlier sessions is only proposed, even with
@@ -931,7 +1007,7 @@ first session there ends.
 | `history_import` | `false` | `true`: a repository's first session start reads its earlier sessions |
 | `history_max_sessions` | `200` | the most recent earlier sessions read |
 | `history_days` | `365` | how far back, in days |
-| `history_dirs` | none | further Claude Code `projects` folders to read, separated by commas |
+| `history_dirs` | none | further folders of logs to read, separated by commas: Claude Code `projects` folders, Pi and omp `sessions` folders |
 
 **Other settings:**
 
@@ -945,7 +1021,7 @@ first session there ends.
 | `local_roles` | `judge` | which side calls `local_model` takes: `judge`, `nudge` (the redirect writer), `proposer`, separated by commas |
 | `local_judge_confidence` | `0.9` | how sure a stuck verdict from the on-device judge must be to count; below it the turn is spared |
 | `pi_extensions` | `""` | Pi only: extension files (comma-separated paths) the plugin's own calls load, for a model whose provider an extension registers |
-| `pi_cli` | `""` | Pi only: the `pi` the plugin's own calls run; empty: the first on PATH |
+| `pi_cli` | `""` | Pi only: the `pi` the plugin's own calls run; empty: the first `pi` on PATH, else oh-my-pi's `omp` (inside an omp session, `omp` first) |
 | `tool_roles` | none | tools the mechanisms do not know by name, each given the role of a built-in one: `tool=role` entries separated by commas, a tool by name or pattern, a role `shell`, `edit` or `read` (`mcp__serena__replace_content=edit,mcp__serena__execute_shell_command=shell`). Micro-skills read a shell tool's commands, and an edit tool's file counts as edited; tool pruning still knows each tool by its own name |
 | `feedback` | `ask` | `off`: the plugin never asks for feedback, and `status` leaves the command out; the command still works ([Feedback](../README.md#feedback)) |
 | `shadow` | `false` | decide and log everything, act on nothing |
@@ -1028,8 +1104,8 @@ a token). No call is sent file contents or your prompts:
 
 | Call | When | What it reads | Prompt |
 |---|---|---|---|
-| Judge | in a turn that shows signs of looping, one call at a time, at most every 5 tool calls; after each "not stuck" answer the gap grows by 5 calls, up to 20 | the turn's last 24 actions (tool names, commands cut to 90 characters, edited file names, error signatures), its counts of edits, failing outputs and test runs, and how long this repository's turns usually are | at most about 1,500 tokens; the reply is a one-line verdict |
-| Redirect writer | right after the judge finds the turn stuck, at least `loopguard.judge_confidence` (0.7) sure | the judge's digest | at most about 1,500 tokens; the reply is 2 to 4 sentences |
+| Judge | in a turn that shows signs of looping, one call at a time, at most every 5 tool calls; after each "not stuck" answer the gap grows by 5 calls, up to 20 | the turn's last 24 actions (tool names, commands cut to 90 characters, edited file names, error signatures), its counts of edits, failing outputs and test runs, and how long this repository's turns usually are | at most about 1,500 tokens; the reply is a one-line verdict (plus the redirect when `loopguard_single_pass` is `on` on the same non-local route) |
+| Redirect writer | right after the judge finds the turn stuck, at least `loopguard.judge_confidence` (0.7) sure (skipped when `loopguard_single_pass` is `on` on the same non-local route and the judge already wrote it) | the judge's digest | at most about 1,500 tokens; the reply is 2 to 4 sentences |
 | Fact proposer | with `microskills=on` (or `distiller`), once every `microskills_propose_every` (3) sessions | digests of the last 8 sessions (for each: up to 12 command shapes, 6 checks and 6 failing commands with their error lines, all cut to 80 or 120 characters, and the edited files' names), and the facts already learned | a few thousand tokens, more when those sessions edited many files; the reply is a few facts and the patterns that test them |
 
 Each call is one request through the agent's CLI, which adds its own fixed instructions to the

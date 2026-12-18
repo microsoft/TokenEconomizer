@@ -268,6 +268,21 @@ def test_codex_capability_evidence_includes_the_models_own_exec_calls(tmp_path):
     assert cu.inspect_usage(plain)["completed"]["image_media"] == 0
 
 
+def test_codex_capability_evidence_includes_namespaced_exec_calls(tmp_path):
+    """Codex 0.177 names the goal and sub-agent tools with their namespace in code mode."""
+    from tokeneconomizer.toolprune import codex as cu
+    src = _rollout(str(tmp_path / "rollout-x.jsonl"))
+    with open(src, "a") as fh:
+        for i, call in enumerate(("goals__get_goal({})", "multi_agent_v1__spawn_agent({})")):
+            fh.write(json.dumps({"type": "response_item", "payload": {
+                "type": "custom_tool_call", "name": "exec", "call_id": f"call_{i}",
+                "status": "completed", "input": f"await tools.{call};"}}) + "\n")
+    out = str(tmp_path / "cap.jsonl")
+    trace.codex_capability_trace(src, out)
+    usage = cu.inspect_usage(out)
+    assert usage["completed"]["goals"] == 1 and usage["completed"]["collaboration"] == 1
+
+
 def test_a_compressed_rollout_is_reported_unreadable(tmp_path):
     p = str(tmp_path / "rollout-x.jsonl.zst")
     open(p, "wb").write(b"\x28\xb5\x2f\xfd")
@@ -315,7 +330,7 @@ def test_from_a_plain_terminal_te_is_about_the_agent_that_last_worked_here(tmp_p
     Code state of a repository only Codex (or Pi) had worked in."""
     from tokeneconomizer.plugin import cli
     from tokeneconomizer.plugin.paths import repo_identity, repo_state_dir
-    for k in ("TE_HOST", "CLAUDECODE", "COPILOT_CLI", "FACTORY_SESSION_ID",
+    for k in ("TE_HOST", "CLAUDECODE", "OMPCODE", "COPILOT_CLI", "FACTORY_SESSION_ID",
               "DROID_PLUGIN_ROOT", "CURSOR_AGENT", "CURSOR_PROJECT_DIR"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "te"))
@@ -746,6 +761,10 @@ from tokeneconomizer.loopguard import shell_edits, turn  # noqa: E402
     ("sed -i 's/a/b/' pkg/mod.py", ["mod.py"]),
     ("cd /t && sed -i.bak -e 's/a/b/' -e 's/c/d/' x.py y.py && pytest -q", ["x.py", "y.py"]),
     ("sed -i '' 's/a/b/' x.py", ["x.py"]),                         # BSD sed's empty suffix
+    # GNU sed under Homebrew's name on macOS
+    ("gsed -i 's/a/b/' pkg/mod.py", ["mod.py"]),
+    ("/opt/homebrew/bin/gsed -i -e 's/a/b/' x.py y.py", ["x.py", "y.py"]),
+    ("gsed -n '1,20p' pkg/mod.py", []),
     ("perl -pi -e 's/foo/bar/' src/a.rs", ["a.rs"]),
     # the script inside the option word, not in the next word
     ("sed -i --expression='s/a/b/' pkg/mod.py", ["mod.py"]),
@@ -893,6 +912,19 @@ def test_an_edit_after_a_here_string_is_counted():
     g = guard.TurnGuard(turn_key="t")
     g.fold("Bash", {"command": "grep -q ok <<< ok\nsed -i 's/a/b/' pkg/mod.py"}, "", 0)
     assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
+
+
+def test_gnu_sed_run_as_gsed_edits_and_reads_like_sed():
+    """macOS ships BSD `sed`, so GNU sed from Homebrew is `gsed`. `gsed -i` was no edit, and a
+    `gsed -n` read before a test run hid the run's exit status, while the same commands spelled
+    `sed` were an edit and a quiet read."""
+    assert turn.exit_status_covers("gsed -n '1,5p' pkg/mod.py; pytest -q")
+    assert not turn.exit_status_covers("gsed -i 's/a/b/' pkg/mod.py; python repro.py")
+    g = guard.TurnGuard(turn_key="t")
+    g.fold("Bash", {"command": "gsed -i 's/a/b/' pkg/mod.py && pytest -q"},
+           "FAILED tests/test_m.py::t - AssertionError")
+    assert g.edits == 1 and g.whole.edit_counts == {"mod.py": 1}
+    assert not g.resolved_proxy()
 
 
 def test_shell_edits_reach_the_state_the_judge_reads_and_the_ended_green_proxy():
@@ -1481,6 +1513,102 @@ def test_a_pi_side_call_is_a_bare_run_on_the_persons_own_pi(monkeypatch):
 
 
 @pytest.mark.real_sidecalls
+def test_a_pi_side_call_drops_only_the_flags_whose_absence_gives_the_call_nothing_new(
+        monkeypatch):
+    """oh-my-pi (`omp`) rejects two of Pi's flags in one error line; both are left out and the
+    call retried once, rather than failing the side call."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if "--no-prompt-templates" in cmd or "--no-mcp" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="",
+                stderr="Error: unknown flags: --no-prompt-templates, --no-mcp\n")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="\n".join(json.dumps(e) for e in PI_JSON_RUN), stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    text, eff = sidecall.pi_call("propose facts", cli="omp")
+    assert text == "- use python -m pytest" and eff and eff > 0
+    assert len(calls) == 2
+    assert "--no-prompt-templates" not in calls[-1] and "--no-mcp" not in calls[-1]
+    assert "--offline" in calls[-1] and calls[-1][-2:] == ["--", "propose facts"]
+
+
+@pytest.mark.real_sidecalls
+def test_a_pi_side_call_never_drops_a_flag_that_keeps_it_safe(monkeypatch):
+    """A side call's prompt holds text a repository controls, so a rejected flag that keeps the
+    call tool-less or print-mode is never left out: the run fails as it is, rather than retry
+    with the CLI's bash, edit and write tools back, or with `--mode`'s `json` left behind as a
+    positional message."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.setattr(sidecall, "_no_reply", lambda *a: None)
+    cases = [("Error: Unknown option: --no-tools\n", ["--no-tools"]),
+             ("error: unknown option '--no-mcp' (did you mean --no-tools?)\n",
+              ["--no-mcp", "--no-tools"]),
+             ("unknown flags: --mode\n", ["--mode"])]
+    for stderr, rejected in cases:
+        calls = []
+
+        def fake_run(cmd, calls=calls, stderr=stderr, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=stderr)
+
+        monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+        text, eff = sidecall.pi_call("propose facts")
+        assert text == "" and eff is None           # the call failed, and nothing was read
+        assert len(calls) == 1                      # it was not retried without the flag
+        for flag in rejected:
+            assert flag in calls[0]
+
+
+def test_a_pi_side_call_prefers_pi_and_falls_back_to_oh_my_pi_s_omp(monkeypatch):
+    from tokeneconomizer.plugin import sidecall
+    which = {"pi": "/usr/local/bin/pi", "omp": "/usr/local/bin/omp"}
+    monkeypatch.delenv("OMPCODE", raising=False)
+    monkeypatch.setattr(sidecall.shutil, "which", which.get)
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 4, 0))
+    assert sidecall.pi_cli() == "/usr/local/bin/pi"    # pi on PATH wins outside oh-my-pi
+    which.pop("pi")
+    assert sidecall.pi_cli() == "/usr/local/bin/omp"   # else omp, whose --no-tools turns MCP off
+    which["pi"] = "/usr/local/bin/pi"
+    monkeypatch.setenv("OMPCODE", "1")
+    assert sidecall.pi_cli() == "/usr/local/bin/omp"   # inside oh-my-pi, omp wins over pi
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 1, 1))
+    assert sidecall.pi_cli() == "/usr/local/bin/pi"    # an omp that cannot turn MCP off is skipped
+    which.pop("pi")
+    monkeypatch.delenv("OMPCODE")
+    assert sidecall.pi_cli() == "pi"                   # nothing left: the not-found error stays pi's
+
+
+def test_the_omp_version_probe_is_read_once_per_executable(monkeypatch):
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.delitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", raising=False)
+    runs = []
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="omp/19.4.0\n", stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is True
+    sidecall._omp_mcp_off("/usr/local/bin/omp")            # read once per executable
+    assert runs == [["/usr/local/bin/omp", "--version"]]
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", (19, 1, 1))
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is False
+    monkeypatch.setitem(sidecall._OMP_VERSIONS, "/usr/local/bin/omp", ())
+    assert sidecall._omp_mcp_off("/usr/local/bin/omp") is False   # unreadable means no
+
+
+@pytest.mark.real_sidecalls
 def test_a_pi_side_call_loads_the_provider_extensions_and_the_pi_the_person_names(
         monkeypatch, tmp_path):
     """A model whose provider an extension registers is not there under `--no-extensions`; Pi
@@ -1488,6 +1616,7 @@ def test_a_pi_side_call_loads_the_provider_extensions_and_the_pi_the_person_name
     import subprocess
     from tokeneconomizer.plugin import sidecall
     monkeypatch.setattr(sidecall, "program", lambda cli: [cli])
+    monkeypatch.setattr(sidecall, "pi_cli", lambda: "pi")
     calls = []
 
     def fake_run(cmd, **kw):
@@ -1982,6 +2111,44 @@ def test_sidecalls_ignore_cleanup_errors(monkeypatch):
         created.clear()
         caller("prompt")
         assert created and all(getattr(td, "_ignore_cleanup_errors", False) for td in created), caller
+
+
+@pytest.mark.real_sidecalls
+def test_a_claude_side_call_starts_claude_where_claude_cli_finds_it(monkeypatch):
+    """With no `cli` given, the side call and its `--help` flag check run the `claude` that
+    `claude_cli` finds (the native installer's `~/.local/bin/claude` is often not on PATH)."""
+    from tokeneconomizer.plugin import sidecall
+    native = "/home/me/.local/bin/claude"
+    started = []
+
+    def fake_run(cmd, **kw):
+        started.append(cmd[0])
+        if cmd[1:] == ["--help"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="  --no-session-persistence",
+                                               stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({
+            "result": "OK", "usage": {"input_tokens": 10, "output_tokens": 1}}), stderr="")
+
+    monkeypatch.setattr(sidecall.subprocess, "run", fake_run)
+    monkeypatch.setattr(sidecall, "_HELP", {})
+    monkeypatch.setattr(sidecall, "claude_cli", lambda: native)
+    assert sidecall.claude_flags() == ["--no-session-persistence"]
+    assert started == [native]
+    assert sidecall.claude_call("Reply with exactly: OK")[0] == "OK"
+    assert set(started) == {native}
+
+
+def test_doctor_lists_claude_when_only_the_native_install_has_it(monkeypatch, tmp_path, capsys):
+    """`te doctor` looks for Claude Code where the side calls start it, not only on PATH."""
+    import shutil
+    from tokeneconomizer.plugin import cli, sidecall
+    native = str(tmp_path / ".local" / "bin" / "claude")
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(sidecall, "claude_cli", lambda: native)
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: name if name == native else None)
+    cli.main(["--host", "claude", "--cwd", str(tmp_path), "doctor"])
+    out = capsys.readouterr().out
+    assert "agents      claude" in out, out
 
 
 @pytest.mark.real_sidecalls

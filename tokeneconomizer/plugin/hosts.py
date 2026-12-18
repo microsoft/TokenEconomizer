@@ -270,6 +270,11 @@ class Host:
         """`{cwd, started, entrypoint?}` for a session log: the header the import filters on."""
         return trace.claude_log_head(path)
 
+    def log_session_id(self, path):
+        """The id of the session a log file holds: its name, `<session id>.jsonl`."""
+        name = os.path.basename(path)
+        return name[:-len(".jsonl")] if name.endswith(".jsonl") else None
+
     def safe_session_id(self, sid):
         return trace.claude_safe_session_id(sid)
 
@@ -289,6 +294,31 @@ class Host:
         """Does a log's folder name this repository's root, when the log's cwd is gone?"""
         return folder in {trace.claude_project_folder(root),
                           trace.claude_project_folder(os.path.realpath(root))}
+
+
+def _history_rows(dirs, session_id):
+    """`Host.history`'s rows for the logs filed as `<dir>/<folder>/<name>.jsonl`; a session filed
+    in two of `dirs` is listed once, from the first. `session_id(path)` names a log's session."""
+    out, seen, seen_dirs = [], set(), set()
+    for d in dirs:
+        real = os.path.realpath(d)
+        if real in seen_dirs:
+            continue
+        seen_dirs.add(real)
+        for folder, path, mtime, size in trace.claude_history_logs(d):
+            sid = session_id(path)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            out.append({"session_id": sid, "folder": folder, "path": path, "mtime": mtime,
+                        "size": size})
+    return out
+
+
+def _extra_dirs(extra_dirs, name):
+    """`history_dirs` as folders of logs: each is one, or holds one called `name`."""
+    dirs = [os.path.expanduser(str(d)) for d in extra_dirs or ()]
+    return [os.path.join(d, name) if os.path.isdir(os.path.join(d, name)) else d for d in dirs]
 
 
 def _failure_response(p):
@@ -417,25 +447,8 @@ class ClaudeCode(Host):
         """Every top-level log under `$CLAUDE_CONFIG_DIR/projects` (else `~/.claude/projects`)
         and the `extra_dirs` (each a `projects` folder, or a config folder holding one); a
         session filed in two of them is listed once, from the first."""
-        dirs = [trace.claude_projects_dir(env)]
-        for d in extra_dirs or ():
-            d = os.path.expanduser(str(d))
-            dirs.append(os.path.join(d, "projects") if os.path.isdir(os.path.join(d, "projects"))
-                        else d)
-        out, seen, seen_dirs = [], set(), set()
-        for d in dirs:
-            real = os.path.realpath(d)
-            if real in seen_dirs:
-                continue
-            seen_dirs.add(real)
-            for folder, path, mtime, size in trace.claude_history_logs(d):
-                sid = os.path.basename(path)[:-len(".jsonl")]
-                if sid in seen:
-                    continue
-                seen.add(sid)
-                out.append({"session_id": sid, "folder": folder, "path": path, "mtime": mtime,
-                            "size": size})
-        return out
+        return _history_rows([trace.claude_projects_dir(env),
+                              *_extra_dirs(extra_dirs, "projects")], self.log_session_id)
 
 
 _CODEX_SHELL = {"bash", "shell", "exec_command", "local_shell", "unified_exec",
@@ -520,8 +533,11 @@ class Pi(Host):
       * `tool_response = {content, isError, exit_code}` -- Pi's bash result carries a real
         exit code in its structured content, which the ended-green proxy uses;
       * Pi's mode in `TE_PI_MODE` on the hook's environment: print / json / rpc are headless.
+
+    omp (can1357/oh-my-pi), a fork, loads the same extension, so its sessions are this host's.
     """
     name = "pi"
+    keeps_history = True
     prompt_context = True              # the extension appends it to the session's section
     start_notice_seen = True           # the extension shows it as a notification
     # 1.3.0: Esc aborts the turn and its command; Ctrl+C ends `pi -p`, but a command it started
@@ -552,6 +568,34 @@ class Pi(Host):
 
     def session_usage(self, transcript_path):
         return trace.pi_session_usage(transcript_path)
+
+    # -- the history import --------------------------------------------------------------
+    def history(self, env, extra_dirs=()):
+        """Every top-level log under `$PI_CODING_AGENT_DIR/sessions` (else
+        `~/.pi/agent/sessions`), omp's `~/.omp/agent/sessions` and the `extra_dirs` (each a
+        `sessions` folder, or an agent folder holding one). omp keeps a sub-agent's log in a
+        folder named after its parent's, one level down, so none is listed."""
+        home = env.get("HOME" if os.name != "nt" else "USERPROFILE") or os.path.expanduser("~")
+        pi = env.get("PI_CODING_AGENT_DIR")
+        return _history_rows([
+            os.path.join(os.path.expanduser(pi) if pi else os.path.join(home, ".pi", "agent"),
+                         "sessions"),
+            os.path.join(home, ".omp", "agent", "sessions"),
+            *_extra_dirs(extra_dirs, "sessions")], self.log_session_id)
+
+    def log_head(self, path):
+        return trace.pi_log_head(path)
+
+    def log_session_id(self, path):
+        return trace.pi_log_session_id(path)
+
+    def prompt_turns(self, path):
+        return trace.pi_prompt_turns(path)
+
+    def folder_matches(self, root, folder):
+        # Pi leaves a log where it was written when the directory moves, so a folder never says
+        # more than the directory its log records.
+        return False
 
 
 class OpenCode(Host):
@@ -1553,9 +1597,79 @@ class Droid(Host):
         return folder == os.path.abspath(root).replace("\\", "-").replace("/", "-")
 
 
+class Dsh(Host):
+    """DeepSeek Harness (deepseek-ai/dsh), through the plugin in `plugin/dsh/`.
+
+    dsh's plugins are Cordis modules on its event bus. Its Claude Code hook bridge
+    (`@deepseek-ai/dsh-hooks-claude-code`) sends no `SessionEnd` and no `prompt_id`, passes at
+    most dsh's compressed log as `transcript_path`, and does not show a hook's `systemMessage`,
+    so the plugin speaks THIS protocol on dsh's behalf, as the Pi extension does: it calls the same
+    dispatcher with a Claude-shaped payload per event and applies the answer with dsh's own
+    levers (a per-agent system-prompt section, the model-facing content of a tool result).
+    What it sends:
+
+      * `prompt_id`, which it numbers itself, for the turn identity dsh does not stamp;
+      * `transcript_path`, the session's JSONL export (`trace.dsh_session_to_claude`), which
+        the plugin appends to as dsh commits each event, since dsh's own log is
+        Zstandard-compressed;
+      * dsh's tool names (`bash`, or `pwsh` on Windows, `read`, `edit`, ...) with their own
+        arguments, and `tool_response = {content, isError, exit_code}`, `exit_code` from the
+        shell result;
+      * dsh's mode in `TE_DSH_MODE`: `headless` (`dsh --profile headless`) or `interactive`;
+      * with `Stop`, `reason`: the `reason.kind` of the turn's `turn/end` event (`completed`,
+        `aborted`, `error`, `max-tokens`, ...).
+
+    The person works in dsh's web or terminal UI, which does not show a plugin's messages, so
+    notices go through the model (`relays_notices`). A resumed session is a new agent whose
+    section is registered again; the same text rebuilds it as it was (`keeps_start_context`).
+    """
+    name = "dsh"
+    # 0.2.2-rc.5, verified live: the web UI's stop button ("Stop generating", in place of Send)
+    # ends the turn and aborts its running command; Ctrl+C ends a headless run (exit 130).
+    interrupt = "Click the stop button in the message box to stop it."
+    end_run = "Press Ctrl+C to end the run."
+    prompt_context = True              # the plugin adds it to that step as a user message
+    relays_notices = True
+    keeps_start_context = False
+
+    def turn_key(self, p):
+        return str(p.get("prompt_id") or "")
+
+    def stopped_normally(self, p):
+        # A turn stopped with the stop button ends `aborted`; only `completed` is a normal end.
+        return (p or {}).get("reason") == "completed"
+
+    def tool_call(self, p):
+        name, args, text, code = super().tool_call(p)
+        if name == "pwsh":                 # the shell tool on Windows, `command` as bash's
+            return "bash", args, text, code
+        if name in ("write", "edit", "read"):
+            path = args.get("file_path") or args.get("path") or ""
+            return ("create" if name == "write" else name), dict(args, path=path), text, code
+        if name == "apply_patch":
+            patch = args.get("input") if isinstance(args.get("input"), str) else ""
+            paths = _PATCH_FILE_RE.findall(patch)
+            return "edit", {"path": paths[0] if paths else "", "paths": paths}, text, code
+        return name, args, text, code
+
+    def headless(self, env, transcript=None):
+        return str(env.get("TE_DSH_MODE", "")).strip() == "headless"
+
+    def mechanism_trace(self, transcript_path, workdir):
+        out = os.path.join(workdir, "dsh_trace.jsonl")
+        n = trace.dsh_session_to_claude(transcript_path, out)
+        return out if n is not None else None
+
+    def prompt_count(self, transcript_path):
+        return trace.dsh_prompt_count(transcript_path)
+
+    def session_usage(self, transcript_path):
+        return trace.dsh_session_usage(transcript_path)
+
+
 HOSTS = {"claude": ClaudeCode, "codex": Codex, "copilot": Copilot, "droid": Droid,
-         "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes, "grok": Grok,
-         "antigravity": Antigravity}
+         "dsh": Dsh, "opencode": OpenCode, "pi": Pi, "cursor": Cursor, "hermes": Hermes,
+         "grok": Grok, "antigravity": Antigravity}
 
 
 def command_name(host, name):
@@ -1572,12 +1686,14 @@ def command_name(host, name):
 
 def default_host(env=None, recent=None):
     """The host a `te` command run without `--host` is about: `TE_HOST`, else the agent whose
-    shell it runs in (Claude Code marks its shell `CLAUDECODE=1`, Copilot `COPILOT_CLI=1`),
-    else -- a plain terminal -- `recent`, the agent that last worked in this repository (see
-    `cli`), else Claude Code."""
+    shell it runs in (Claude Code marks its shell `CLAUDECODE=1`, Copilot `COPILOT_CLI=1`, omp
+    both `CLAUDECODE=1` and its own `OMPCODE=1`), else -- a plain terminal -- `recent`, the agent
+    that last worked in this repository (see `cli`), else Claude Code."""
     env = os.environ if env is None else env
     if env.get("TE_HOST") in HOSTS:
         return env["TE_HOST"]
+    if env.get("OMPCODE") == "1":
+        return "pi"                     # omp loads the Pi extension
     if env.get("CLAUDECODE") == "1":
         return "claude"
     if env.get("COPILOT_CLI") == "1":

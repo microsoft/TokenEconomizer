@@ -27,7 +27,10 @@ so no extra API key is needed and the call is billed where the session is:
     it runs on the person's own default provider and model, under whatever login Pi holds for
     it (a subscription signed in with `/login`, or an API key). A model whose provider an
     extension registers needs that extension loaded (`pi_extensions`); `pi_cli` names the `pi`
-    to run, where the first on PATH is a wrapper the calls should not go through.
+    to run, where the first on PATH is a wrapper the calls should not go through. oh-my-pi's
+    `omp` runs the same flags (`pi_cli` again): it is preferred inside an omp session, else
+    used with no `pi` on PATH, and only from 19.2.0, where `--no-tools` loads no MCP either
+    (see `_omp_mcp_off`).
 
   * opencode: `opencode run --format json` in a throwaway directory, on the person's default
     model, with `bash`, `edit`, `webfetch` and `websearch` denied, no other plugin (`--pure` on
@@ -50,6 +53,10 @@ so no extra API key is needed and the call is billed where the session is:
     `TE_DROID_SIDECALL=1`): Droid writes a session log of its own for the call, and cannot be
     left with no tool at all. Its usage is read from the call's result or from the settings file
     beside that log.
+  * DeepSeek Harness: `dsh --profile headless --permission-mode read-only --json -` in a
+    throwaway directory, with a `--patch` overlay that disables every tool row of the base
+    profile (`dsh_overlay`), on the profile's default model unless `dsh_paid_model` names one. OFF unless `TE_DSH_SIDECALL=1`:
+    the run writes a session log of its own under `~/.dsh/sessions`.
 
 Every side call but Hermes's runs with `TE_SIDECALL=1`, which the plugin's hook entry point treats as "do
 nothing": without it the nested agent would run this plugin's hooks and recurse. A call that
@@ -169,6 +176,44 @@ def resume(host, root=None):
         return True
     except OSError:
         return False
+
+
+# oh-my-pi from 19.2.0 turns MCP off itself: `--no-tools` (in PI_FLAGS below) is "allow only
+# the built-in tools named in --tools; load no MCP, LSP, extensions, custom tools or memory".
+# Before that a call still started the person's MCP servers and offered the model their tools
+# (96 of them, verified live on 19.1.1), and omp's only MCP-off switch is an SDK option its own
+# internal calls use (`enableMCP: false`), which the CLI cannot pass -- so those builds cannot
+# host a side call.
+_OMP_MCP_OFF_VERSION = (19, 2)
+_OMP_VERSIONS = {}
+
+
+def _omp_mcp_off(cli):
+    """Whether this `omp`'s `--no-tools` turns MCP off too, read once per executable from
+    `omp --version` (it says `omp/19.4.0`). Unreadable counts as no, so an old or broken `omp`
+    is never chosen for a side call."""
+    if cli not in _OMP_VERSIONS:
+        try:
+            out = subprocess.run([*program(cli), "--version"], capture_output=True,
+                                 encoding="utf-8", errors="replace", timeout=30, env=_env(),
+                                 stdin=subprocess.DEVNULL)
+            m = re.search(r"(\d+)\.(\d+)", out.stdout or "")
+            _OMP_VERSIONS[cli] = tuple(int(g) for g in m.groups()) if m else ()
+        except (OSError, subprocess.SubprocessError):
+            _OMP_VERSIONS[cli] = ()
+    return _OMP_VERSIONS[cli][:2] >= _OMP_MCP_OFF_VERSION
+
+
+def pi_cli():
+    """The Pi executable side calls run: `pi` on PATH, else oh-my-pi's `omp`, the fork this
+    plugin also serves -- and inside oh-my-pi (`OMPCODE=1`) `omp` first, so the calls go through
+    the CLI the session runs in. An `omp` whose `--no-tools` does not turn MCP off (before
+    19.2.0) is skipped: the call would offer the model the person's MCP tools. Falls back to
+    `pi`, so the error stays the CLI-not-found one."""
+    omp = shutil.which("omp")
+    if omp and (os.environ.get("OMPCODE") or not shutil.which("pi")) and _omp_mcp_off(omp):
+        return omp
+    return shutil.which("pi") or "pi"
 
 
 def claude_cli():
@@ -367,6 +412,28 @@ def codex_call(prompt, model="", cli="codex", timeout=TIMEOUT_S, effort=""):
 PI_FLAGS = ("--print", "--mode", "json", "--no-session", "--no-tools", "--no-extensions",
             "--no-skills", "--no-prompt-templates", "--no-context-files", "--offline")
 
+# The only flags a side call may leave out when the CLI rejects one: neither drop gives the
+# call anything new (`--no-mcp` repeats what `--no-tools` already ensures -- Pi before 1.0 has
+# no built-in MCP, and oh-my-pi from 19.2.0 loads none under `--no-tools`; a prompt template
+# only picks the system prompt). Every other flag keeps a call whose prompt a repository
+# controls tool-less, extension-less and print-mode, so it is never dropped: the run fails as
+# it is rather than retry with the CLI's bash, edit and write tools back, or with `--mode`'s
+# `json` left behind as a positional message.
+_DROPPABLE_FLAGS = frozenset({"--no-mcp", "--no-prompt-templates"})
+
+# A flag this CLI does not have: Pi says `Unknown option: --no-mcp`; oh-my-pi says
+# `unknown flags: --no-prompt-templates, --no-mcp` (one line, any number of names).
+_UNKNOWN_FLAG_RE = re.compile(r"unknown (?:option|flag)s?:?\s*(.*)", re.IGNORECASE)
+
+
+def _unknown_flags(stderr):
+    """The `--flags` a CLI's error names as unknown: the two Pi implementations do not have
+    the same set (oh-my-pi drops `--no-prompt-templates` and `--no-mcp`), and probing `--help`
+    would cost a second start. Which of them a side call may leave out is `_DROPPABLE_FLAGS`
+    above, not this set."""
+    m = _UNKNOWN_FLAG_RE.search(stderr or "")
+    return set(re.findall(r"--[\w-]+", m.group(1))) if m else set()
+
 
 def pi_extension_args(extensions):
     """`--extension <path>` for each extension a side call loads despite `--no-extensions` (Pi
@@ -383,14 +450,17 @@ def pi_call(prompt, model="", cli="pi", timeout=TIMEOUT_S, extensions=()):
     model_args = ["--model", model] if model else []
     ext_args = pi_extension_args(extensions)
     exe = program(cli)
+    flags = [*PI_FLAGS, "--no-mcp"]     # Pi before 1.0 and oh-my-pi reject the last one
     with tempfile.TemporaryDirectory(prefix="te-side-", ignore_cleanup_errors=True) as cwd:
-        for extra in (["--no-mcp"], []):
-            cmd = [*exe, *PI_FLAGS, *extra, *ext_args, *model_args, "--", prompt]
+        for _ in range(len(_DROPPABLE_FLAGS) + 1):
+            cmd = [*exe, *flags, *ext_args, *model_args, "--", prompt]
             out = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
                                  timeout=timeout, env=_env(), cwd=cwd,
                                  stdin=subprocess.DEVNULL)
-            if "Unknown option: --no-mcp" not in (out.stderr or ""):
-                break
+            unknown = _unknown_flags(out.stderr)
+            if not unknown or not unknown <= _DROPPABLE_FLAGS:
+                break   # nothing rejected, or a flag the call cannot lose: this run is it
+            flags = [f for f in flags if f not in unknown]
     text, usage = trace.pi_json_reply(out.stdout)
     if not text:
         _no_reply("pi", out)
@@ -1012,9 +1082,73 @@ def droid_call(prompt, model="", cli="droid", timeout=TIMEOUT_S):
     return text, eff
 
 
+def dsh_enabled(env=None):
+    """Whether `TE_DSH_SIDECALL` allows dsh side calls. OFF by default: a headless dsh run
+    writes a session log of its own under `~/.dsh/sessions`."""
+    env = os.environ if env is None else env
+    return str(env.get("TE_DSH_SIDECALL") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# The base profile's rows that register model-facing tools (dsh 0.2.2-rc.5,
+# `@deepseek-ai/dsh-base/cordis.patch.yml`), each disabled for a side call, which only answers.
+# `tool-executor-native` stays: it runs tools rather than registering any. `session-title-llm`
+# goes too: it titles a new session from its first prompt with a model request of its own,
+# which the call's usage would not count.
+DSH_TOOL_ROWS = ("tool-plugin-manager", "tool-working-directory", "tool-bash", "tool-pwsh",
+                 "tool-jobs", "tool-fs", "tool-fs-search", "tool-skill", "plan-mode",
+                 "tool-agent-team", "tool-subagent-control", "tool-subagent",
+                 "tool-subagent-fork", "tool-workflow", "tool-todo", "tool-goal", "tool-web",
+                 "mcp-resources", "session-title-llm")
+
+
+def dsh_overlay(model=""):
+    """The `--patch` overlay of a dsh side call: every tool row disabled and, when `model`
+    names one (`provider/model`, or a DeepSeek model id), the default model row replaced."""
+    rows = [f"- id: {row}\n  disabled: true\n" for row in DSH_TOOL_ROWS]
+    if model:
+        provider, mid = dsh_model(model)
+        rows.append("- id: agent-default-model\n  config:\n"
+                    f"    provider: {json.dumps(provider)}\n"
+                    f"    model: {json.dumps(mid)}\n")
+    return "".join(rows)
+
+
+def dsh_model(model):
+    """(provider, model id) of a `provider/model` setting, split at the first slash: a model id
+    can hold slashes of its own (`magpie/opencode-go/deepseek-v4.1-flash`). A bare id is
+    DeepSeek's own."""
+    provider, sep, mid = str(model).partition("/")
+    return (provider, mid) if sep else ("deepseek-official", provider)
+
+
+def dsh_call(prompt, model="", cli="dsh", timeout=TIMEOUT_S):
+    """A text-only completion through `dsh --profile headless --json`, in a throwaway directory,
+    with every tool row disabled (`dsh_overlay`) and the base profile's `read-only` permission
+    preset, so a tool that slips through cannot write. The prompt goes on stdin (`-`).
+    `TE_SIDECALL=1` makes this plugin a no-op inside the nested run, so a side call cannot
+    recurse."""
+    with tempfile.TemporaryDirectory(prefix="te-side-", ignore_cleanup_errors=True) as cwd:
+        overlay = os.path.join(cwd, ".te-overlay.yml")
+        with open(overlay, "w", encoding="utf-8") as fh:
+            fh.write(dsh_overlay(model))
+        out = subprocess.run([*program(cli), "--profile", "headless", "--patch", overlay,
+                              "--permission-mode", "read-only", "--json", "-"],
+                             input=prompt, capture_output=True, encoding="utf-8",
+                             errors="replace", timeout=timeout, env=_env(), cwd=cwd)
+    text, usage, _sid, _reason = trace.dsh_headless_reply(out.stdout)
+    if not text:
+        _no_reply("dsh", out)
+    eff = None
+    if usage:
+        usage["model"] = dsh_model(model)[1] if model else "deepseek-flash"
+        eff, _ = accounting.effective(usage)
+    return text, eff
+
+
 # The command each agent's side calls run, as the notices name it; the rest run `<agent> -p`.
 _CALLS = {"codex": "codex exec", "droid": "droid exec", "opencode": "opencode run",
-          "cursor": "cursor-agent -p", "hermes": "hermes chat"}
+          "cursor": "cursor-agent -p", "hermes": "hermes chat",
+          "dsh": "dsh --profile headless"}
 
 
 def call_name(host_name):
@@ -1047,7 +1181,7 @@ def _host_call(host_name, config):
     effort = getattr(config, f"{host_name}_paid_effort", "")
     kw = {"effort": effort} if effort else {}
     if host_name == "pi":
-        cli = os.path.expanduser(config.pi_cli) if config.pi_cli else "pi"
+        cli = os.path.expanduser(config.pi_cli) if config.pi_cli else pi_cli()
         extensions = list(config.pi_extensions)
         return lambda prompt, _m="agent": pi_call(prompt, model=model, cli=cli,
                                                   extensions=extensions)
@@ -1071,4 +1205,10 @@ def _host_call(host_name, config):
         if not (droid_enabled() or getattr(config, "droid_sidecall", False)):
             return None
         return lambda prompt, _m="agent": droid_call(prompt, model=model)
+    if host_name == "dsh":
+        # Off unless TE_DSH_SIDECALL=1: see `dsh_enabled`. `microskills=envfacts` learns
+        # without a runner.
+        if not dsh_enabled():
+            return None
+        return lambda prompt, _m="agent": dsh_call(prompt, model=model)
     return lambda prompt, _m="agent": claude_call(prompt, model=model or "haiku", **kw)

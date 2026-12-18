@@ -121,6 +121,17 @@ MODEL_WEIGHTS = {
     "gemini-4-argon":          dict(input=1.0, cache_read=0.05,   cache_write=0.0,   output=5.0),
     "gemini-4-carbon":         dict(input=1.0, cache_read=0.05,   cache_write=0.0,   output=5.0),
     "gemini-4-hydrogen":       dict(input=1.0, cache_read=0.05,   cache_write=0.0,   output=5.0),
+    # DeepSeek, https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-17: the ids the
+    # API takes (dsh's `deepseek-official` provider sends them as they are). deepseek-flash
+    # (V4.1-Flash-1214) $0.30 in on a cache miss / $0.006 on a hit / $1.20 out, deepseek-v4-pro
+    # $1.32 / $0.044 / $3.96; `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` are still
+    # accepted and billed as deepseek-flash. Off-peak hours halve every price, so the ratios
+    # hold. No cache-write price: a prompt token is billed as a hit or a miss, so a token
+    # reported as a cache write is billed as fresh input.
+    "deepseek-flash":          dict(input=1.0, cache_read=0.02,   cache_write=1.0,   output=4.0),
+    "deepseek-v4-flash":       dict(input=1.0, cache_read=0.02,   cache_write=1.0,   output=4.0),
+    "deepseek-v4-flash-vision-exp": dict(input=1.0, cache_read=0.02, cache_write=1.0, output=4.0),
+    "deepseek-v4-pro":         dict(input=1.0, cache_read=0.0333, cache_write=1.0,   output=3.0),
 }
 
 # Billed model id for an agent when a row does NOT pin one (rec['model'] is None).

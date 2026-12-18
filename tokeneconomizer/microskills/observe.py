@@ -514,6 +514,34 @@ def _coverage_target(args, vocab):
 _PY_TAG_RE = re.compile(r"^-(?:V:\S+|3\S*)$")
 
 
+# Maven and Gradle (and their wrappers) take options and other goals or tasks before `test`:
+# `mvn -q test`, `mvn clean test`, `./gradlew --offline test`, a subproject's `./gradlew
+# :core:test`. The loop guard reads them the same way (`loopguard.turn.VERIFY_RE`).
+_JVM_BUILDS = frozenset({"mvn", "mvnw", "gradle", "gradlew"})
+_MVN_SKIP_RE = re.compile(r"(?:-D|--define=)?(?:skipTests|maven\.test\.skip(?:\.exec)?)"
+                          r"(?:=(?i:true))?")
+
+
+def _jvm_runs_tests(base, args):
+    """Does this Maven or Gradle command line run the tests? Maven: a `test` goal, unless told
+    to skip them (`-DskipTests`, `-D maven.test.skip=true`); Gradle: a `test` task, or a
+    subproject's (`:core:test`), that `-x`/`--exclude-task` does not leave out."""
+    if base.startswith("mvn"):
+        if any(_MVN_SKIP_RE.fullmatch(a) for a in args):
+            return False
+        return "test" in args
+    after_exclude = False
+    for a in args:
+        if after_exclude:
+            after_exclude = False
+            continue
+        if a in ("-x", "--exclude-task"):
+            after_exclude = True
+        elif not a.startswith("-") and (a == "test" or a.endswith(":test")):
+            return True
+    return False
+
+
 def _classify(head, base, rest, body, prefix, seg, call, vocab):
     def form(expr):
         return (prefix + " " + expr).strip() if prefix else expr
@@ -545,6 +573,8 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
         if script and (script != "manage.py" or "test" in rest):
             return Observation(call, "run_tests", form(f"{head} {script}"), head, prefix, seg)
         return Observation(call, "run_interpreter", form(head), head, prefix, seg)
+    if base == "hatch" and rest[:1] == ["test"] and not _hatch_shows(rest[1:]):
+        return Observation(call, "run_tests", form(f"{head} test"), head, prefix, seg)
     if base in vocab.runner_heads:
         return Observation(call, "run_tests", form(head), head, prefix, seg)
     for s in vocab.runner_scripts:
@@ -556,9 +586,18 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
             return Observation(call, "run_tests",
                                form(f"{vocab.canonical_interpreter} " + head.lstrip("./")),
                                head, prefix, seg)
+    if vocab.generic and base in _JVM_BUILDS:
+        if _jvm_runs_tests(base, rest):
+            return Observation(call, "run_tests", form(f"{base} test"), head, prefix, seg)
+        if rest[:1] == ["test"]:         # `mvn test -DskipTests` compiles and runs no test
+            return (Observation(call, "package_tool", form(base), head, prefix, seg)
+                    if base in vocab.package_tools else None)
     if base in vocab.task_heads and rest and rest[0] == "test":
         return Observation(call, "run_tests", form(f"{base} test"), head, prefix, seg)
     if vocab.generic:
+        # Rails' test runner: `bin/rails test`, and its folders, `bin/rails test:system`
+        if base == "rails" and rest and (rest[0] == "test" or rest[0].startswith("test:")):
+            return Observation(call, "run_tests", form(f"{head} {rest[0]}"), head, prefix, seg)
         if base in _RUN_SCRIPT_HEADS and len(rest) > 1 and rest[0] == "run":
             script = rest[1]
             kind = script.split(":", 1)[0]
@@ -588,6 +627,10 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
                 return Observation(call, "probe_vcs_refs", form(f"git {sub}"), head, prefix,
                                    seg, probe=kind)
         return None
+    # cargo-nextest, Rust's other test runner: `cargo nextest run`, or its alias `cargo nextest r`
+    if vocab.generic and base == "cargo" and rest[:1] == ["nextest"] and rest[1:2] in (["run"],
+                                                                                     ["r"]):
+        return Observation(call, "run_tests", form(f"{base} nextest run"), head, prefix, seg)
     if base in vocab.package_tools:
         if base.startswith(("pip", "npm", "yarn", "pnpm")) and rest and rest[0] in (
                 "install", "download", "add", "ci"):
@@ -596,6 +639,17 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
                                seg, hosts=hosts)
         return Observation(call, "package_tool", form(base), head, prefix, seg)
     return None
+
+
+def _hatch_shows(args):
+    """Does `hatch test` only show its environments (`-s`/`--show`, also among combined short
+    flags such as `-ps`), not run the tests? What follows `--` is pytest's (`-- -s`)."""
+    for a in args:
+        if a == "--":
+            return False
+        if a == "--show" or re.fullmatch(r"-[rpca]*s[rpca]*", a):
+            return True
+    return False
 
 
 def _probe_kind(sub, args):
@@ -652,9 +706,13 @@ _LOADED_RE = re.compile(r"\bRan [1-9]\d* tests?\b|\b[1-9]\d* (?:passed|failed|pa
 # `test result:`, RSpec's `3 examples, 0 failures`, .NET's `Passed!`, Maven's `Tests run: 3`. Go
 # prints `(cached)` in place of the time for a package whose result it replays from its test
 # cache; minitest sums up as `3 runs, 3 assertions, ...` and test-unit as `3 tests, 3 assertions,
-# ...` (the loop guard reads the same summaries, `loopguard.turn._RUN_PASSED_RE`).
+# ...`. PHPUnit counts `Tests: 3, Assertions: 5, ...` below `FAILURES!` or `OK, but ...!`, or sums
+# up a clean pass as `OK (3 tests, 5 assertions)`; CTest as `67% tests passed, 1 tests failed out
+# of 3` (the loop guard reads the same summaries, `loopguard.turn._RUN_PASSED_RE`).
 _LOADED_GENERIC_RE = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s\b|\(cached\))|^--- (?:PASS|FAIL)\b|"
                                 r"\btest result: (?:ok|FAILED)\b|"
+                                r"^OK \([1-9]\d* tests?, |^Tests: [1-9]\d*, Assertions: |"
+                                r"^\d+% tests passed(?:, \d+ tests failed)? out of [1-9]\d*|"
                                 r"\b[1-9]\d* examples?, \d+ failures?\b|"
                                 r"^[1-9]\d* (?:runs|tests), \d+ assertions\b|"
                                 r"\b(?:Passed|Failed)!\s+-|\bTests run: [1-9]\d*", re.M)
