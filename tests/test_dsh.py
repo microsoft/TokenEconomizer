@@ -14,6 +14,7 @@ import sys
 import pytest
 
 from tokeneconomizer import trace
+from tokeneconomizer.microskills.lifecycle import edited_files
 from tokeneconomizer.plugin import accounting, hosts, sidecall
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -89,9 +90,50 @@ def test_the_export_becomes_a_claude_transcript_with_claude_tool_names(tmp_path)
 
 def test_every_builtin_tool_has_a_claude_name():
     assert trace.DSH_TOOL_NAMES == {
-        "bash": "Bash", "pwsh": "PowerShell", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
+        "bash": "Bash", "pwsh": "PowerShell", "read": "Read", "write": "Write", "edit": "Edit",
         "glob": "Glob", "grep": "Grep", "web_fetch": "WebFetch", "web_search": "WebSearch",
         "subagent": "Task", "todo_write": "TodoWrite"}
+
+
+def test_an_apply_patch_call_keeps_every_file_its_patch_touches(tmp_path):
+    # dsh 0.3.0's base profile registers `apply_patch` (Codex's patch format); one patch can
+    # change several files, and the readers of edited files key on `paths`, as from Codex.
+    patch = ("*** Begin Patch\n*** Update File: src/a.py\n@@\n-x\n+y\n"
+             "*** Add File: src/b.py\n+z\n*** End Patch")
+    calls = [("apply_patch", {"input": patch}, "Done.", False, None)]
+    path = tmp_path / "s.jsonl"
+    path.write_text("".join(json.dumps(ln) + "\n"
+                            for ln in [{"header": {"id": "s"}}, *_events("edit", calls)]))
+    out = tmp_path / "trace.jsonl"
+    trace.dsh_session_to_claude(str(path), str(out))
+    calls = trace.load_trajectory(str(out))
+    assert [(c[0], c[1]["path"], c[1]["paths"]) for c in calls] == [
+        ("apply_patch", "src/a.py", ["src/a.py", "src/b.py"])]
+    triples = [(trace.tool_kind(c[0]), c[1], c[2]) for c in calls]
+    assert edited_files(triples) == {"a.py", "b.py"}
+
+
+# The notice dsh's spill policy appends to a result too long to keep whole (dsh-spill-policy
+# `formatSpillNotice`, after a blank line), here with a long Windows temp path.
+SPILL = ("\n\n(Omitted 48211 bytes. Full formatted result stored at: C:\\Users\\"
+         + "a" * 200 + "\\AppData\\Local\\Temp\\dsh\\spill\\bash.txt. Use read with "
+         "offset/limit, or grep this path to search within it.)")
+
+
+def test_only_an_exit_marker_on_the_last_line_is_a_failed_command(tmp_path):
+    calls = [("bash", {"command": "pytest"}, "1 failed\n[exit code: 1]" + SPILL, False, 1),
+             ("bash", {"command": "cat log"}, "it said [exit code: 2]\nall good", False, 0),
+             ("bash", {"command": "echo"}, "[exit code: 2]", False, 0),
+             ("pwsh", {"command": "pytest"}, "(no output)\n[exit code: 1]", False, 1),
+             ("bash", {"command": "true"}, "ok\n[exit code: 0]", False, 0)]
+    path = tmp_path / "s.jsonl"
+    path.write_text("".join(json.dumps(ln) + "\n"
+                            for ln in [{"header": {"id": "s"}}, *_events("test", calls)]))
+    out = tmp_path / "trace.jsonl"
+    trace.dsh_session_to_claude(str(path), str(out))
+    # A marker the spill notice follows still counts; one the command printed does not, since
+    # dsh renders its own last, after a newline (dsh-shell `parseExitStatus`).
+    assert [c[3] for c in trace.load_trajectory(str(out))] == [False, True, True, False, True]
 
 
 def test_a_pwsh_call_reads_as_a_shell_command(tmp_path):
@@ -178,7 +220,8 @@ def test_host_reads_the_finished_session(tmp_path):
     out = host.mechanism_trace(path, str(tmp_path))
     assert out and os.path.basename(out) == "dsh_trace.jsonl"
     eff, priced = accounting.effective(host.session_usage(path))
-    assert eff and priced == "fallback"       # no DeepSeek price in the table yet
+    # deepseek-flash at DeepSeek's ratios: 300 fresh, 2700 cache hits at 0.02x, 60 out at 4x.
+    assert priced == "model" and eff == pytest.approx(300 + 2700 * 0.02 + 60 * 4.0)
 
 
 # ---- a recorded session -------------------------------------------------------------------------
@@ -551,6 +594,41 @@ def test_the_root_export_takes_retried_attempts_and_subagent_usage(tmp_path):
     out = trace.dsh_session_usage(str(path))
     assert out["requests"] == 3 + 1 + 3
     assert out["by_model"]["deepseek-pro"]["input_tokens"] == 14
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+def test_compactions_and_a_subagents_attempts_are_counted_by_their_own_model(tmp_path):
+    state, repo = tmp_path / "state", tmp_path / "repo"
+    repo.mkdir()
+    # dsh-compaction-basic's record of a compaction: its summarizing request's usage is here
+    # and nowhere else.
+    u = {"inputTokens": 50000, "outputTokens": 800}
+    summary = {"type": "compaction/summary", "data": {
+        "compactionId": "k1", "summary": "(summary)", "shadowedRange": {"start": 1, "end": 9},
+        "shadowedSeqs": [1, 2], "shadowedTokenCount": 50000, "provider": "deepseek-official",
+        "model": "deepseek-flash", "usage": u}}
+    small = {"inputTokens": 7, "outputTokens": 1}
+    attempt = {"type": "assistant/attempt", "data": {"turn": 1, "step": 1, "stream": [
+        {"type": "chunk", "time": 1, "chunk": {"type": "usage", "usage": small}}]}}
+    child = {"id": "child", "origin": "subagent", "parentSession": "session-k",
+             "delegationDepth": 1}
+    _drive(tmp_path, state, repo, "session-k",
+           events=[*_events("run the tests", TEST_CALLS), summary],
+           foreign=[(child, {"type": "request/context", "data": {"model": "deepseek-v4-pro"}}),
+                    (child, attempt), (child, summary)])
+    path = state / "dsh-sessions" / "session-k.jsonl"
+    recs = [json.loads(ln) for ln in path.read_text().splitlines()[1:]]
+    assert [r["data"] for r in recs if r["type"] == "usage"] == [
+        {"usage": u, "compaction": True, "model": "deepseek-flash"},
+        # The subagent's retried request names no model; it ran on the subagent's own.
+        {"usage": small, "subagent": True, "model": "deepseek-v4-pro"},
+        {"usage": u, "subagent": True, "compaction": True, "model": "deepseek-flash"}]
+    out = trace.dsh_session_usage(str(path))
+    assert out["requests"] == 3 + 1 + 2
+    assert {m: p["input_tokens"] for m, p in out["by_model"].items()} == {
+        "deepseek-flash": 300 + 2 * 50000, "deepseek-v4-pro": 7}
+    # Both are DeepSeek's own ids, so the session is priced by its models, not the fallback.
+    assert accounting.effective(out)[1] == "model"
 
 
 @pytest.mark.skipif(not NODE, reason="needs node")

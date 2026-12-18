@@ -357,7 +357,7 @@ have not been tested yet.
   pruning is not available; its session logs are read for micro-skills and the loop guard, and
   priced from the usage Droid writes beside each log. See [its notes](docs/DROID.md).
 - **DeepSeek Harness (dsh)** support is experimental: it was tested on 0.2.2-rc.5 (macOS and
-  Windows) and 0.3.0-rc.2 (Windows), in headless runs and in the web UI with a live model. A
+  Windows, in headless runs and in the web UI) and 0.3.0-rc.2 (Windows, headless), with a live model. A
   learned fact reaching the model (which then ran the command it names), folding, session cost
   with subagents, resumed sessions, the loop guard redirecting a live turn and the side call were
   observed there. Tool pruning is not available. See [its notes](plugin/README.md#deepseek-harness-dsh).

@@ -15,7 +15,9 @@ the fields below kept:
     reasoning blocks are left out;
   * `assistant/attempt`: `data.usage`, the usage of a request that committed no message (a
     retried or failed attempt), which is billed all the same;
-  * `usage`: `data.usage` and `data.model` of one step of a subagent this session started;
+  * `usage`: `data.usage` and `data.model` of a request the conversation's messages do not
+    carry: one step of a subagent this session started (`subagent: true`), or the summarizing
+    request of a compaction (`compaction: true`, from dsh's `compaction/summary`);
   * `tool/result`: `data.message` is `{toolCallId, content, isError}`; a shell command that
     exits non-zero is not an `isError` result but one whose first text block (the command's
     own output; the guard's redirect is appended after it) ends `[exit code: N]`;
@@ -28,7 +30,9 @@ completion count, which includes reasoning on DeepSeek; `reasoningTokens`, where
 sets it, is part of it and is not added again.
 
 `dsh_session_to_claude` writes the conversation as the Claude Code envelope the other readers
-already handle, with dsh's tool names mapped to Claude's (`TOOL_NAMES`).
+already handle, with dsh's tool names mapped to Claude's (`TOOL_NAMES`). An `apply_patch` call
+keeps its name, with the files its patch touches as `path` and `paths`, as the Codex reader
+writes it, since one patch can change several files.
 """
 import json
 import os
@@ -38,16 +42,29 @@ from .usage import FIELDS, split_by_model
 
 # dsh's built-in tools by the Claude Code names the readers key on. Their arguments already
 # use Claude's names (bash and pwsh `command`; read/write/edit `file_path`, edit `old_string`
-# and `new_string`); `apply_patch` takes `input`, the patch text. On Windows the base profile
-# registers `pwsh` instead of `bash` (rows `tool-pwsh` and `tool-bash`).
+# and `new_string`). On Windows the base profile registers `pwsh` instead of `bash` (rows
+# `tool-pwsh` and `tool-bash`). `apply_patch`, which takes `input`, the patch text, keeps its
+# name (see `_patch_paths`); dsh 0.3.0's base profile registers it, 0.2.2's turns it off.
 TOOL_NAMES = {"bash": "Bash", "pwsh": "PowerShell", "read": "Read", "write": "Write",
-              "edit": "Edit", "apply_patch": "Edit", "glob": "Glob", "grep": "Grep",
+              "edit": "Edit", "glob": "Glob", "grep": "Grep",
               "web_fetch": "WebFetch", "web_search": "WebSearch", "subagent": "Task",
               "todo_write": "TodoWrite"}
+
+# The files a patch in Codex's format touches (`*** Update File: src/a.py`), which dsh's
+# `apply_patch` takes.
+_PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File:\s*(.+?)\s*$", re.M)
 
 
 def claude_tool_name(name):
     return TOOL_NAMES.get(str(name or ""), str(name or ""))
+
+
+def _patch_paths(args):
+    """An `apply_patch` call's arguments with the files its patch touches, as `path` (the
+    first) and `paths`, which the readers of edited files key on."""
+    patch = args.get("input") if isinstance(args.get("input"), str) else ""
+    paths = _PATCH_FILE_RE.findall(patch)
+    return dict(args, path=paths[0] if paths else "", paths=paths)
 
 
 def _load(path):
@@ -129,8 +146,14 @@ def _model_of(ev, current):
 
 
 # dsh's bash and pwsh tools return a command that exits non-zero as a result that is not an
-# error, ending in this marker (`[exit code: 1]`, 0.2.2-rc.5); other markers can follow it.
-_EXIT_MARKER = re.compile(r"\[exit code: (-?\d+)\]")
+# error, whose text ends in this marker on a line of its own (`[exit code: 1]`): dsh renders it
+# last, and its own parser (dsh-shell `parseExitStatus`) anchors it there, so output that only
+# prints marker-like text is not a failure. A result too long to keep whole ends instead with
+# the spill notice dsh appends after a blank line, `(<n> bytes omitted. Full formatted result
+# stored at: <path>. <hint>)`; the marker is the last line before it. Trailing whitespace is
+# allowed (a pwsh result can end `\r\n`).
+_EXIT_MARKER = re.compile(r"\n\[exit code: (-?\d+)\]\s*\Z")
+_SPILL_NOTICE = re.compile(r"\n\n\([^\n]* Full formatted result stored at: [^\n]*\)\s*\Z")
 
 
 _SHELLS = ("bash", "pwsh")
@@ -142,8 +165,9 @@ def _exit_failed(name, content):
     if name not in _SHELLS or not isinstance(content, list):
         return False
     first = next((b for b in content if isinstance(b, dict) and b.get("type") == "text"), None)
-    text = str((first or {}).get("text") or "")
-    return any(m != "0" for m in _EXIT_MARKER.findall(text[-300:]))
+    text = _SPILL_NOTICE.sub("", str((first or {}).get("text") or ""))
+    m = _EXIT_MARKER.search(text)
+    return bool(m) and m.group(1) != "0"
 
 
 def _arguments(raw):
@@ -187,10 +211,13 @@ def dsh_session_to_claude(path, out_path):
                     if b.get("type") == "text" and b.get("text"):
                         blocks.append({"type": "text", "text": str(b["text"])})
                     elif b.get("type") == "tool-call":
-                        names[b.get("id")] = str(b.get("name") or "")
+                        name = str(b.get("name") or "")
+                        names[b.get("id")] = name
+                        args = _arguments(b.get("arguments"))
+                        if name == "apply_patch":
+                            args = _patch_paths(args)
                         blocks.append({"type": "tool_use", "id": b.get("id"),
-                                       "name": claude_tool_name(b.get("name")),
-                                       "input": _arguments(b.get("arguments"))})
+                                       "name": claude_tool_name(name), "input": args})
                         n += 1
                 rec = {"id": msg.get("id"), "role": "assistant", "content": blocks,
                        "model": d.get("model") or model}
@@ -215,10 +242,12 @@ def dsh_session_to_claude(path, out_path):
 
 
 def dsh_session_usage(path):
-    """Token breakdown of a dsh session: the sum of the usage of every request it and its
-    subagents made (committed steps, retried or failed attempts), the request count, the model
-    most of them ran on, and `by_model`, the same split by model. dsh records no cost of its
-    own."""
+    """Token breakdown of a dsh session: the sum of the usage dsh recorded for its requests and
+    its subagents' (committed steps, retried or failed attempts, compaction summaries), the
+    request count, the model most of them ran on, and `by_model`, the same split by model. dsh
+    records no cost of its own, and logs a few model calls without usage (a new session's title,
+    DeepSeek's model-backed `web_search`, an attempt cut off before its usage arrived), which no
+    reader can count."""
     totals = dict.fromkeys(FIELDS, 0)
     rows, models, model = [], {}, None
     for ev in _load(path)[1]:
