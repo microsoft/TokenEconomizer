@@ -265,6 +265,7 @@ class EnvFactsDistiller(Forgetting):
         self.repo = repo
         self.vocab = vocab or DEFAULT_VOCAB
         self.now = 0
+        self.routed_sessions = set()
         self.facts = {}                 # id -> EnvFact
         self.forgotten = {}             # id -> {claim, record}: never learned again
         self.opt_tokens = 0.0           # invariant: LLM-free
@@ -340,9 +341,9 @@ class EnvFactsDistiller(Forgetting):
         return lines
 
     # ---- update --------------------------------------------------------------------
-    def update(self, transcript_path, iid="", resolved=None, edited=None):
+    def update(self, transcript_path, iid="", resolved=None, edited=None, root=None):
         try:
-            digest = observe_task(transcript_path, self.vocab)
+            digest = observe_task(transcript_path, self.vocab, root=root)
         except Exception:
             self.now += 1
             self.last_injected = set()
@@ -586,6 +587,13 @@ class EnvFactsDistiller(Forgetting):
         self.last_injected = set()
         self.now += 1
 
+    def update_routed(self, transcript_path, origin, iid, root):
+        """A fold retried in the launch repository must not count twice here."""
+        key = f"{origin}/{iid}"
+        if key not in self.routed_sessions:
+            self.update(transcript_path, iid=iid, root=root)
+            self.routed_sessions.add(key)
+
     # ---- persistence -------------------------------------------------------------
     @staticmethod
     def _path(root, repo):
@@ -594,10 +602,13 @@ class EnvFactsDistiller(Forgetting):
         return os.path.join(d, repo_filename(repo) + ".json")
 
     def save(self, root):
-        write_json_atomic(self._path(root, self.repo), {
+        doc = {
             "repo": self.repo, "now": self.now, "opt_tokens": 0.0, "vocab": self.vocab.name,
             "facts": {k: f.to_dict() for k, f in self.facts.items()},
-            "forgotten": self.forgotten})
+            "forgotten": self.forgotten}
+        if self.routed_sessions:
+            doc["routed_sessions"] = sorted(self.routed_sessions)
+        write_json_atomic(self._path(root, self.repo), doc)
 
     @classmethod
     def load(cls, repo, root, runner=None, model="agent", vocab=None, max_facts=None,
@@ -609,6 +620,7 @@ class EnvFactsDistiller(Forgetting):
         with open(p, encoding="utf-8") as fh:
             d = json.load(fh)
         self.now = d.get("now", 0)
+        self.routed_sessions = set(d.get("routed_sessions") or ())
         self.facts = {k: EnvFact.from_dict(v) for k, v in d.get("facts", {}).items()}
         self.forgotten = dict(d.get("forgotten") or {})
         self.drop_forgotten()

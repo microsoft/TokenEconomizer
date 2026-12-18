@@ -32,6 +32,8 @@ person can tune by hand:
 
   * microskills_max_facts, microskills_max_tokens -- caps on the injected block;
   * microskills_propose_every   -- sessions between proposer runs;
+  * microskills_repo_scope      -- on Claude Code, learn a command's facts in the repository
+                                   the call ran in, not the one the session started in;
   * toolprune_evidence          -- prompts a never-used tool must have stayed unused through,
                                    over at least toolprune_min_sessions sessions, before it is
                                    proposed -- or over toolprune_sessions sessions, however short;
@@ -199,6 +201,7 @@ class LiveConfig:
     enabled: bool = True
     mode: str = "auto"
     microskills: str = "off"
+    microskills_repo_scope: bool = False
     microskills_max_facts: int = 4
     microskills_max_tokens: int = 150
     microskills_propose_every: int = 3
@@ -379,6 +382,7 @@ _ENV = {"TE_MODE": "mode", "TE_SHADOW": "shadow",
         "TE_SPIRAL": "loopguard", "TE_SPIRAL_AGGR": "loopguard_aggr",
         "TE_SPIRAL_NUDGES": "loopguard_nudges",
         "TE_MICROSKILLS": "microskills", "TE_MICROSKILLS_MAX_FACTS": "microskills_max_facts",
+        "TE_MICROSKILLS_REPO_SCOPE": "microskills_repo_scope",
         "TE_MICROSKILLS_MAX_TOKENS": "microskills_max_tokens",
         "TE_MICROSKILLS_PROPOSE_EVERY": "microskills_propose_every",
         "TE_TOOLPRUNE": "toolprune", "TE_TOOLPRUNE_EVIDENCE": "toolprune_evidence",
