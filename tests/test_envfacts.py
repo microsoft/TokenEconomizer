@@ -185,6 +185,19 @@ def test_lint_refuses_completion_advice():
     assert ef.lint_ok("`python …` fails here with command not found; `/x/bin/python …` works.")
 
 
+def test_block_budget_includes_the_last_newline_and_tries_the_next_fact():
+    d = EnvFactsDistiller("acme/widget", max_tokens=37)
+    for tool in ("node", "git"):
+        f = ef.EnvFact(f"absent_tool:{tool}", "absent_tool", True, {"tool": tool})
+        f.life.state = "ACTIVE"
+        f.life.fire_num = f.life.fire_den = 10
+        d.facts[f.id] = f
+    # Including the final newline, node needs 149 characters and git fits exactly.
+    text = d.render()
+    assert len(text) == 148 and text.endswith("\n")
+    assert "`git …`" in text and d.injected_ids() == ["absent_tool:git"]
+
+
 def test_block_is_capped_in_facts_and_tokens(tmp_path):
     d = EnvFactsDistiller("acme/widget")
     for i in range(7):
