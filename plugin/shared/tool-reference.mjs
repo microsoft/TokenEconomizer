@@ -19,7 +19,7 @@ export function repairDescriptionId(id, lookup, parts) {
     const right = id.slice(comma + 1).trimStart();
     if (!right.startsWith(second)) return;
     const extra = right.slice(second.length);
-    if (extra && (!/^\.\s+\S/.test(extra) || hasOtherReference(extra))) return;
+    if (extra && extra !== "." && (!/^\.\s+\S/.test(extra) || hasOtherReference(extra))) return;
     if (first === second) return candidate;
     const variant = first === candidate ? second : first;
     if (!variant.startsWith(candidate)) return;
