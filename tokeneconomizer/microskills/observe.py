@@ -609,6 +609,11 @@ def _classify(head, base, rest, body, prefix, seg, call, vocab):
                                    seg)
         if base in vocab.task_heads and rest and rest[0] in BUILD_SUBS:
             return Observation(call, "run_build", form(f"{base} {rest[0]}"), head, prefix, seg)
+        if base == "make":
+            target, where = _make_target(rest)
+            if target == "test":            # `make -j8 test`, `make -C build test`, `make V=1 test`
+                return Observation(call, "run_tests", form(" ".join(["make", *where, "test"])),
+                                   head, prefix, seg)
         if base in vocab.build_heads:
             return Observation(call, "run_build", form(base), head, prefix, seg)
     if base in vocab.env_probe_heads:
@@ -667,6 +672,37 @@ def _probe_kind(sub, args):
     if sub in ("show-ref", "for-each-ref"):
         return "refs"
     return None
+
+
+# make's options that take a value, and of those the ones that choose where it runs and which
+# makefile it reads, which stay in the form as a `cd` does. `-j` and `-l` take a number if one
+# follows (`-j 4`), else none (`make -j test`).
+_MAKE_VALUE_OPTS = frozenset({"-C", "-f", "-I", "-o", "-W", "--directory", "--file",
+                              "--makefile", "--include-dir", "--old-file", "--assume-old",
+                              "--what-if", "--new-file", "--assume-new"})
+_MAKE_WHERE_OPTS = frozenset({"-C", "-f", "--directory", "--file", "--makefile"})
+
+
+def _make_target(args):
+    """make's first target past its options and `VAR=value` assignments, and the options among
+    them that choose where it runs (`-C build`, `--file=ci.mk`), as typed; ("", []) if none."""
+    where, i = [], 0
+    while i < len(args):
+        a = args[i]
+        name = a.split("=", 1)[0] if a.startswith("--") else a[:2]
+        if a in _MAKE_VALUE_OPTS and i + 1 < len(args):            # `-C build`
+            if a in _MAKE_WHERE_OPTS:
+                where += [a, args[i + 1]]
+            i += 2
+            continue
+        if a.startswith("-") and name in _MAKE_WHERE_OPTS:         # `-Cbuild`, `--directory=b`
+            where.append(a)
+        elif a in ("-j", "-l") and i + 1 < len(args) and args[i + 1].isdigit():
+            i += 1                                                 # `-j 4`
+        elif not a.startswith("-") and not _ASSIGN_TOKEN_RE.match(a):
+            return a, where
+        i += 1
+    return "", where
 
 
 def error_class(output):
