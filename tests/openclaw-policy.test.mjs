@@ -228,11 +228,17 @@ test("description repairs replace one id per attempt and keep discarded text out
   const ctx = context("descriptions", 51);
   const target = "mcp:demo-archive:demo-archive__find";
   const runaway = ("-archive__findabcde" + "-find".repeat(12000)).slice(0, 59028 - target.length);
-  const tails = [" private-detail", "-archive__find-x private-detail", runaway];
-  for (const [index, tail] of tails.entries()) {
-    const id = target + tail;
+  const references = [target + "-archive", target];
+  const descriptions = [
+    { id: target + " private-detail" },
+    { id: target + "-archive__find-x private-detail" },
+    { id: target + runaway },
+    { id: references.join(", ") + ". private-detail", references },
+  ];
+  for (const [index, description] of descriptions.entries()) {
     const event = { toolName: "tool_describe", toolCallId: "private-repair-" + index,
-      params: { id }, toolDescriptionLookup: { id, status: "unknown", candidateId: target } };
+      params: { id: description.id },
+      toolDescriptionLookup: { ...description, status: "unknown", candidateId: target } };
     assert.equal(await hooks.before_tool_call(event, context("observer", 51)), undefined);
     assert.equal((await hooks.before_tool_call(event, context("disabled", 51)))?.block, true);
     const decision = await hooks.before_tool_call(event, ctx);
@@ -240,7 +246,7 @@ test("description repairs replace one id per attempt and keep discarded text out
     await hooks.after_tool_call({ ...event, ...decision, result: { details: { id: target } } }, ctx);
   }
   await hooks.agent_end({ success: true, durationMs: 21 }, ctx);
-  assert.equal(stats(ctx.agentId).metrics.correct, tails.length);
-  assert.equal(stats(ctx.agentId).calls, tails.length);
+  assert.equal(stats(ctx.agentId).metrics.correct, descriptions.length);
+  assert.equal(stats(ctx.agentId).calls, descriptions.length);
   assert.doesNotMatch(read(), /demo-archive|private-repair|private-detail/);
 });

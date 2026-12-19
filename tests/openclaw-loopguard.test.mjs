@@ -258,3 +258,40 @@ test("repair trailing prose and repeated server fragments only with one current 
     assert.equal(guard.before(event(tail), ctx, true), undefined);
   }
 });
+
+test("only coalesce two description references confirmed for the same current target", () => {
+  const guard = createLoopGuard();
+  const target = "mcp:demo-archive:demo-archive__find";
+  const variant = target + "-archive";
+  const other = "mcp:demo-archive:demo-archive__list";
+  function request(first, second, references = [first, second], text = "Some details") {
+    const id = first + ", " + second + ". " + text;
+    return {
+      toolName: "tool_describe", params: { id, includeRarelyNeededOutputSchema: true },
+      toolDescriptionLookup: { id, status: "unknown", candidateId: target, references },
+    };
+  }
+  for (const event of [request(variant, target), request(target, variant), request(target, target)]) {
+    const expected = { params: { ...event.params, id: target } };
+    assert.deepEqual(guard.before(event, ctx, true), expected);
+    assert.equal(guard.before({ ...event, toolName: "dispatch_action" }, ctx, true), undefined);
+    assert.equal(guard.before(event, ctx, false)?.block, true);
+    const lookup = event.toolDescriptionLookup;
+    for (const status of ["found", "ambiguous"]) {
+      const handled = { ...event, toolDescriptionLookup: { ...lookup, status } };
+      assert.equal(guard.before(handled, ctx, true), undefined);
+    }
+    for (const receipt of [undefined, { ...lookup, references: undefined }, { ...lookup, id: target },
+      { ...lookup, candidateId: other }]) {
+      assert.equal(guard.before({ ...event, toolDescriptionLookup: receipt }, ctx, true)?.block, true);
+    }
+  }
+  for (const event of [
+    request(variant, variant), request(target, other), request("mcp:other:other__find", target),
+    request(target, variant, [target]), request(target, variant, [variant, target]),
+    request(target, other, [target, target]), request(target, target, [target, target, target]),
+    request(target, variant, [target, variant], "Also check " + other),
+  ]) {
+    assert.equal(guard.before(event, ctx, true)?.block, true);
+  }
+});

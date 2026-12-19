@@ -899,8 +899,11 @@ Active mode also applies the corrections above **only** if you supply `tools`.
   repetition of the same tool name. For example, both
   `mcp:demo-archive:demo-archive__find more details` and
   `mcp:demo-archive:demo-archive__find-archive` can resolve to
-  `mcp:demo-archive:demo-archive__find`. The adapter skips repair if it sees
-  a second MCP target or the input exceeds 65,536 UTF-16 code units.
+  `mcp:demo-archive:demo-archive__find`. If a request contains two comma-separated
+  IDs, the host must confirm both references in order for the same permitted
+  target. At least one ID must match exactly. The other may repeat the server
+  suffix. The adapter skips repair for different targets, a third reference
+  or input longer than 65,536 UTF-16 code units.
   A repair changes only the ID in `tool_describe` and counts one correction.
   It never redirects `dispatch_action` or authorizes a future correction.
   If a malformed ID cannot be repaired, the guard directs the agent back

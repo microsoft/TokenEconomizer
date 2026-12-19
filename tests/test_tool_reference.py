@@ -56,5 +56,41 @@ check("notes-archive.find", "-archive", "notes-archive.find",
       { namespaceSuffix: "archive", localName: "find", separator: "." });
 check("x".repeat(257), " extra", undefined);
 check("", " extra", undefined);
+check("weather", " , other", undefined);
 assert.equal(repair(null, null), undefined);
+
+const alias = target + "-archive";
+for (const refs of [[target, target], [target, alias], [alias, target]]) {
+  for (const sep of [", ", ",", " ,  "]) {
+    const id = refs.join(sep) + ". Describe this tool.";
+    const evidence = Object.freeze({ id, status: "unknown", candidateId: target,
+                                     references: Object.freeze(refs) });
+    assert.equal(repair(id, evidence, parts), target);
+    for (const references of [undefined, [], [target], [...refs, target], [target, "other"],
+                              [alias, alias], [null, target]]) {
+      assert.equal(repair(id, { ...evidence, references }, parts), undefined);
+    }
+    for (const status of ["found", "ambiguous"]) {
+      assert.equal(repair(id, { ...evidence, status }, parts), undefined);
+    }
+    for (const changed of [id + " other__tool", id + ", " + target, id + " mcp:other:tool",
+                           id + " other.find", id + "x".repeat(65536), refs.join(" or ")]) {
+      assert.equal(repair(changed, { ...evidence, id: changed }, parts), undefined);
+    }
+    assert.equal(repair(id + "!", evidence, parts), undefined);
+  }
+}
+function pair(first, second, candidateId, options) {
+  const id = first + ", " + second;
+  return repair(id, {id, status: "unknown", candidateId, references: [first, second]}, options);
+}
+assert.equal(pair("weather.daily", "weather.daily", "weather.daily"), "weather.daily");
+assert.equal(pair(target, alias, target, parts), target);
+assert.equal(pair(target, alias, target), undefined);
+assert.equal(pair(target, "other__find", target, parts), undefined);
+assert.equal(pair(alias, alias, target, parts), undefined);
+assert.equal(pair(target, target + "-other", target, parts), undefined);
+assert.equal(pair(target, target + "-archive-archive", target, parts), undefined);
+assert.equal(pair(target, alias, target, { ...parts, localName: "other" }), undefined);
+assert.equal(pair(target, target, ""), undefined);
 """)
