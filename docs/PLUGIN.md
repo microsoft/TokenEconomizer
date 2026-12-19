@@ -212,8 +212,9 @@ feature flags):
 * The project-local toggles for `collaboration` (`[agents] enabled`,
   `include_collaboration_mode_instructions`), `goals` and `image_media` take effect. Codex
   0.174.0 deprecates `[features] multi_agent` and warns at every session start, so the plugin no
-  longer writes it, and the next `apply` drops a line it wrote there earlier. `goals` and
-  `view_image` remove declarations inside the code-mode tool description, which the render does
+  longer writes it, and the next fold of a Codex session (or `apply`) drops a line it wrote
+  there earlier.
+  `goals` and `view_image` remove declarations inside the code-mode tool description, which the render does
   not show, so `toolprune measure` understates them, and its output says so.
 * `[[skills.config]] enabled = false` hides the bundled skills listing from the user-level
   config only. A per-repository decision does not belong there, so `skills` is not offered.
