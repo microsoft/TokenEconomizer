@@ -655,7 +655,10 @@ def _hatch_shows(args):
 def _probe_kind(sub, args):
     a = set(args)
     if sub == "remote":
-        return "remote"
+        # Only the listing forms probe for remotes. A successful add can be silent.
+        if not args:
+            return "remote_names"
+        return "remote" if args in (["-v"], ["--verbose"]) else None
     if sub == "branch" and a & {"-a", "-r", "--all", "--remotes", "-ar", "-ra"}:
         return "branch"
     if sub == "tag" and "--contains" in a:      # plain `git tag` lists PAST tags too
@@ -849,7 +852,8 @@ def observe_task(transcript_path, vocab=None, root=None):
         # Pass-through segments (a leading `cd`, a trailing `| head`, an `echo ---`
         # separator) neither add evidence nor pollute the output, so they do not break a
         # call's homogeneity; filters that rewrite content (grep, sed, awk, wc) do.
-        n_seg = sum(1 for sg in segments(unwrap(cmd))
+        parts = segments(unwrap(cmd))
+        n_seg = sum(1 for sg in parts
                     if (sg.split() or [""])[0].rsplit("/", 1)[-1] not in _PASSTHROUGH)
         homogeneous = n_seg == len(obs) and len({o.intent for o in obs}) == 1
         hint = _exit_code_hint(out)
@@ -893,6 +897,15 @@ def observe_task(transcript_path, vocab=None, root=None):
                 # output (a `git describe`, a `sed`) would otherwise be read as the probe's.
                 if not homogeneous:
                     o.outcome = None
+                elif o.probe == "remote_names":
+                    # Plain names have no distinctive marker. An echo in a compound
+                    # command or an error message could look like a remote.
+                    o.outcome = None
+                    if success and len(parts) == 1:
+                        if not out.strip():
+                            o.outcome = "empty"
+                        elif all(re.fullmatch(r"[\w./+-]+", line) for line in out.strip().splitlines()):
+                            o.outcome = "hit"
                 else:
                     o.outcome = "hit" if _PROBE_HIT[o.probe].search(out) else (
                         "empty" if success else None)

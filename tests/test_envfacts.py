@@ -145,6 +145,27 @@ def test_bare_one_liner_success_is_not_a_contradiction(tmp_path):
 
 
 # ---- EmptyProbe -------------------------------------------------------------------------
+def test_a_remote_name_retires_an_empty_checkout_fact(tmp_path):
+    def empty(tmp_path, i):
+        return _task(tmp_path, i, [_cmd("git remote", "", 0)])
+
+    d = _stream(tmp_path, 4, empty)
+    assert "no git remote" in d.render()
+    d.update(_task(tmp_path, 4, [_cmd("git remote; echo separator", "separator", 0)]))
+    assert "no git remote" in d.render()
+    d.update(_task(tmp_path, 5, [_cmd("git remote", "origin\n", 0)]))
+    assert d.render() == ""
+    assert d.facts["empty_probe:vcs_refs"].state == "RETIRED"
+
+
+def test_changing_remotes_is_not_an_empty_listing(tmp_path):
+    def add(tmp_path, i):
+        return _task(tmp_path, i, [_cmd("git remote add origin https://example.org/repo", "", 0)])
+
+    d = _stream(tmp_path, 4, add)
+    assert "empty_probe:vcs_refs" not in d.facts
+
+
 def test_history_fact_forms_only_when_probes_return_nothing(tmp_path):
     def empty(tmp_path, i):
         return _task(tmp_path, i, [_edit(f"pkg/e{i}.py"),
