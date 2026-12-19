@@ -280,9 +280,12 @@ class EnvFactsDistiller(Forgetting):
     def render(self, task=None):
         chosen = self._select()
         self.last_injected = {f.id for f in chosen}
-        if not chosen:
+        return self._block(chosen)
+
+    def _block(self, facts):
+        if not facts:
             return ""
-        lines = [self.header] + [f"- {t}" for t in self._merged_lines(chosen)]
+        lines = [self.header] + [f"- {t}" for t in self._merged_lines(facts)]
         return "\n".join(lines) + "\n"
 
     def injected_ids(self):
@@ -313,8 +316,7 @@ class EnvFactsDistiller(Forgetting):
             trial = chosen + [f]
             if len(trial) > self.max_facts:
                 break
-            text = self.header + "\n" + "\n".join(f"- {t}" for t in self._merged_lines(trial))
-            if len(text) > self.max_tokens * 4:
+            if len(self._block(trial)) > self.max_tokens * 4:
                 continue
             chosen = trial
         return chosen
