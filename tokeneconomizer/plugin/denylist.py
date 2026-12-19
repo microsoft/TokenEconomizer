@@ -60,10 +60,15 @@ _UNITS = {"claude": "tool", "codex": "capability", "copilot": "MCP server"}
 # on 0.153.1 (see the module docstring); `te_harness.codex` holds the launch-time superset.
 CODEX_TOGGLES = {
     "collaboration": ((None, "include_collaboration_mode_instructions", "false"),
-                      ("agents", "enabled", "false"),
-                      ("features", "multi_agent", "false")),
+                      ("agents", "enabled", "false")),
     "goals": (("features", "goals", "false"),),
     "image_media": (("features", "view_image", "false"),),
+}
+# (table, key) an earlier version wrote for a capability and no longer does; the next fold
+# (`drop_retired_codex`) or apply drops the plugin's own marked line. `[features] multi_agent` is deprecated by 0.174.0, which
+# warns at every session start; `[agents] enabled = false` keeps sub-agents off by itself.
+CODEX_RETIRED = {
+    "collaboration": (("features", "multi_agent"),),
 }
 # What the live Codex lever can reach. `web` and `request_user_input` are a person's tools and
 # never proposed (as the web is not on Claude Code); `interactive_guidance` rewrites the base
@@ -394,6 +399,32 @@ def _toml_remove(text, tags):
     return ("\n".join(keep) + "\n") if keep else ""
 
 
+def _toml_drop(text, table, key, tag):
+    """Drop the line for `key` in `table` that carries `tag`, and the [table] header carrying
+    it once nothing is left under that header. Lines without the tag are the user's."""
+    lines = text.splitlines()
+    secs = _sections(lines)
+    drop = set()
+    for t, a, b in secs:
+        for i in range(a, b):
+            s = lines[i].strip()
+            if not lines[i].rstrip().endswith(tag):
+                continue
+            if (t == table and re.match(rf"{re.escape(key)}\s*=", s)) or (
+                    t is None and re.match(rf"{re.escape(table)}\.{re.escape(key)}\s*=", s)):
+                drop.add(i)
+    if not drop:
+        return text
+    for t, a, b in secs:
+        if (t == table and a > 0 and lines[a - 1].rstrip().endswith(tag)
+                and all(i in drop or not lines[i].strip() for i in range(a, b))):
+            drop.add(a - 1)
+    keep = [ln for i, ln in enumerate(lines) if i not in drop]
+    while keep and not keep[-1].strip():
+        keep.pop()
+    return ("\n".join(keep) + "\n") if keep else ""
+
+
 def _toml_valid(text):
     try:
         import tomllib
@@ -446,7 +477,7 @@ def _apply_codex(repo_root, capabilities, store):
                            "shared file. Add the toggles by hand, or keep them in your own "
                            "copy of it.")
     original = _read_text(path) if not created else ""
-    text = original
+    text = _drop_retired(original, applied(store, path))
     added = []
     for cap in capabilities:
         if cap not in CODEX_TOGGLES or cap in applied(store, path):
@@ -457,7 +488,7 @@ def _apply_codex(repo_root, capabilities, store):
             changed = changed or did
         if changed:
             added.append(cap)
-    if not added:
+    if not added and text == original:
         return []
     if not _toml_valid(text):
         raise RuntimeError(f"refusing to write {path}: the result would not parse as TOML")
@@ -473,6 +504,33 @@ def _apply_codex(repo_root, capabilities, store):
         _exclude_from_git(repo_root, CODEX_CONFIG_REL)
     _record(store, set(applied(store, path)) | set(added), path)
     return added
+
+
+def _drop_retired(text, caps):
+    for cap in caps:
+        for table, key in CODEX_RETIRED.get(cap, ()):
+            text = _toml_drop(text, table, key, f"{MARK}:{cap}")
+    return text
+
+
+def drop_retired_codex(repo_root, store):
+    """Drop the lines an earlier version wrote for an applied capability and no longer writes
+    (`CODEX_RETIRED`), put back if Codex rejects the result. True when the file changed."""
+    path = settings_path(repo_root, "codex")
+    caps = [c for c in applied(store, path) if c in CODEX_RETIRED]
+    if not caps or not os.path.exists(path):
+        return False
+    _guard_target(repo_root, path)
+    original = _read_text(path)
+    text = _drop_retired(original, caps)
+    if text == original or not _toml_valid(text):
+        return False
+    _write_text(path, text)
+    err = codex_config_error(repo_root)
+    if err:
+        _write_text(path, original)
+        raise RuntimeError(f"Codex rejected the edited {path}, so it was put back: {err}")
+    return True
 
 
 def _restore_codex(repo_root, store, capabilities):

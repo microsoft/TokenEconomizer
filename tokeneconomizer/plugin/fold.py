@@ -260,6 +260,13 @@ def _fold_toolprune(ctx, adapter, run_dir, session_id, transcript=None, workdir=
             restored = []
     if restored:
         applied = denylist.applied_for(ctx.store, ctx.repo.root, ctx.host.name)
+    # A line an earlier version wrote and no longer does (Codex warns about it every session).
+    if (applied and not ctx.config.shadow
+            and not denylist._git_tracked(ctx.repo.root, denylist.CODEX_CONFIG_REL)):
+        try:
+            denylist.drop_retired_codex(ctx.repo.root, ctx.store)
+        except (RuntimeError, OSError, ValueError):     # unreadable, redirected or rejected
+            pass
     # The stage warns once per STREAM when no catalog parses -- a harness defect signal there.
     # Here a stage lives for one fold, and a session that called no tool legitimately has no
     # observed catalog; the source (or its absence) is recorded in untool.json instead.
@@ -400,6 +407,13 @@ def _fold_toolprune_codex(ctx, adapter, session_id, transcript, workdir, prompts
             restored = []
     if restored:
         applied = denylist.applied_for(ctx.store, ctx.repo.root, ctx.host.name)
+    # A line an earlier version wrote and no longer does (Codex warns about it every session).
+    if (applied and not ctx.config.shadow
+            and not denylist._git_tracked(ctx.repo.root, denylist.CODEX_CONFIG_REL)):
+        try:
+            denylist.drop_retired_codex(ctx.repo.root, ctx.store)
+        except (RuntimeError, OSError, ValueError):     # unreadable, redirected or rejected
+            pass
     loaded_before = dict(stage.codex_profile.state.get("loaded_exposures") or {})
     srow = {}
     stage.after_task({"instance_id": session_id}, {}, run_dir, srow)
