@@ -145,3 +145,38 @@ test("protect only matching candidates and respect disabled or shadow placement"
   const disabled = register({ [agentId]: { protectedTools: ["rare"], placement: false } });
   assert.equal(await disabled.before_tool_search(names, ctx), undefined);
 });
+
+test("malformed description guard follows active policy and counts a veto once", async () => {
+  const hooks = register({
+    veto: { corrections: false },
+    viewer: { mode: "observe" },
+    noguard: { loopGuard: false },
+    aliases: { mode: "correct" },
+  });
+  const event = { toolName: "tool_describe", toolCallId: "private-call",
+    params: { id: id + " private-suffix" } };
+  const ctx = context("veto", 31);
+  const config = join(root, "config.json");
+  const original = readFileSync(config);
+  try {
+    for (const opt of [{ loopguard: "off" }, { shadow: true }]) {
+      writeFileSync(config, JSON.stringify(opt));
+      assert.equal(await hooks.before_tool_call(event, ctx), undefined);
+    }
+    writeFileSync(config, JSON.stringify({ loopguard: "nudge" }));
+    for (const id of ["viewer", "noguard", "aliases", "excluded"]) {
+      assert.equal(await hooks.before_tool_call(event, context(id, 31)), undefined);
+    }
+    const blocked = await hooks.before_tool_call(event, ctx);
+    assert.equal(blocked?.block, true);
+    assert.deepEqual(await hooks.before_tool_call(event, ctx), blocked);
+    await hooks.after_tool_call({ ...event, error: blocked.blockReason,
+      result: { details: { status: "blocked" } } }, ctx);
+    await hooks.agent_end({ success: true, durationMs: 65 }, ctx);
+    assert.equal(stats("veto").metrics.block, 1);
+    assert.equal(stats("veto").calls, 0);
+    assert.doesNotMatch(read(), /private-suffix|private-call|calendar__list_events/);
+  } finally {
+    writeFileSync(config, original);
+  }
+});

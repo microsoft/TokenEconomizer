@@ -4,6 +4,26 @@ const digest = value => createHash("sha256").update(JSON.stringify(value)).diges
 const blockReason = "This exact tool call failed three times in this run. " +
   "Check the tool name and schema, change the input, or try a different approach.";
 
+// Dynamic catalogs can exceed the bundle's 64-character name limit. Look for
+// a short cycle with at least 64 consecutive matches in a bounded prefix.
+function malformedDescription(event) {
+  if (event.toolName !== "tool_describe" || typeof event.params?.id !== "string") return false;
+  const id = event.params.id.slice(0, 256).trim();
+  const prefix = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):/.exec(id);
+  if (!prefix) return false;
+  const name = id.slice(prefix[0].length);
+  if (!name.startsWith(prefix[1] + "__")) return false;
+  if (/[\s:]/.test(name)) return true;
+  for (let period = 1; period <= 32 && period + 64 <= name.length; period++) {
+    let matches = 0;
+    for (let i = period; i < name.length; i++) {
+      matches = name[i] === name[i - period] ? matches + 1 : 0;
+      if (matches >= 64) return true;
+    }
+  }
+  return false;
+}
+
 function runKey(event, ctx) {
   const run = event.runId ?? ctx.runId;
   const call = event.toolCallId ?? ctx.toolCallId;
@@ -65,7 +85,15 @@ export function createLoopGuard() {
   }
 
   function before(event, ctx) {
-    const state = runs.get(runKey(event, ctx));
+    const key = runKey(event, ctx);
+    if (!key) return;
+    if (malformedDescription(event)) {
+      return {
+        block: true,
+        blockReason: "Malformed tool id. Use tool_search and copy one exact id into tool_describe.",
+      };
+    }
+    const state = runs.get(key);
     if (state?.failures.size && state.failures.get(fingerprint(event)) === 3) {
       return { block: true, blockReason };
     }

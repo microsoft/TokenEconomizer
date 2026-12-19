@@ -805,7 +805,7 @@ printf '%s\n' '["weather","calendar__list_events"]' |
 ```
 
 The report separates recoveries from hook decisions. In active mode it counts
-hints, corrections, blocked retries and deferral proposals returned by the
+hints, corrections, blocked calls and deferral proposals returned by the
 adapter. A proposal does not prove that the host changed its listing. For usage
 it counts the input, output, cache read and cache write tokens that OpenClaw
 reports via `llm_output`, even when the agent has no tools. Each field shows
@@ -886,7 +886,13 @@ Active mode also applies the corrections above **only** if you supply `tools`.
   a fourth matching attempt in that run to return guidance without executing.
   Different arguments are eligible immediately. A success clears the run's
   failures. Blocked attempts do not count as new failures. The guard keeps
-  argument fingerprints in memory only. Set `TE_LOOPGUARD=off` to disable it.
+  argument fingerprints in memory only. It also checks `tool_describe` on
+  the first attempt for IDs shaped like `mcp:server:server__name`. It checks
+  the first 256 characters for internal whitespace, another colon or a long
+  run of repeated text in the MCP name. Long names alone pass through.
+  When the check catches a malformed ID, the guard directs the agent back to
+  `tool_search` and counts one block. It never substitutes a tool. This check
+  runs after the model has generated the call. Set `TE_LOOPGUARD=off` to disable it.
 - **Tool pruning.** Successful turns with a reported catalog contribute one
   exposure per offered tool. A tool used even once, including a failed call,
   stays visible while its history is retained. The default threshold is ten

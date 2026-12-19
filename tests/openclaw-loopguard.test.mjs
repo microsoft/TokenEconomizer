@@ -162,3 +162,33 @@ test("active registration blocks a fourth call, honors global settings and omits
   process.env.TE_PYTHON = join(home, "missing-python");
   assert.equal(await before(), undefined);
 });
+
+test("guard malformed MCP descriptions on the first attempt without guessing a target", () => {
+  const guard = createLoopGuard();
+  const id = "mcp:example:example__lookup";
+  const describe = id => ({ toolName: "tool_describe", toolCallId: "describe", params: { id } });
+  const runaway = (id + "-lookup".repeat(9000)).slice(0, 59028);
+  assert.equal(runaway.length, 59028);
+  const dynamicName = Array.from({ length: 60 }, (_, i) => "field_" + i).join("_");
+  const prefix = "mcp:example:" + ("example__" + dynamicName).slice(0, 81);
+  const cycle = prefix + "abcdefghijklmnopqrstuvwxy".repeat(4);
+  for (const bad of [id + " private-suffix", id + "\nmore", id.repeat(2), runaway, cycle]) {
+    const event = describe(bad);
+    const result = guard.before(event, ctx);
+    assert.equal(result?.block, true);
+    assert.match(result.blockReason, /tool_search/);
+    assert.doesNotMatch(result.blockReason, /example|private-/);
+    assert.equal(result.params, undefined);
+    assert.equal(event.params.id, bad);
+    assert.equal(guard.before({ ...event, toolName: "dispatch_action" }, ctx), undefined);
+    assert.equal(guard.before(event, {}), undefined);
+  }
+  const server = "s".repeat(30);
+  const maxName = server + "__" + "a".repeat(32);
+  const maxId = "mcp:" + server + ":" + maxName;
+  for (const valid of [id, " " + id + " ", id + "-archive", "example__lookup",
+    "mcp:team name:team-name__list", "client:other:search", maxId, maxId + "a", prefix,
+    id + dynamicName, "openclaw:example:" + runaway, "client:client:" + runaway]) {
+    assert.equal(guard.before(describe(valid), ctx), undefined);
+  }
+});
