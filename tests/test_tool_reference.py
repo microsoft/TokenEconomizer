@@ -66,6 +66,10 @@ for (const refs of [[target, target], [target, alias], [alias, target]]) {
     const evidence = Object.freeze({ id, status: "unknown", candidateId: target,
                                      references: Object.freeze(refs) });
     assert.equal(repair(id, evidence, parts), target);
+    for (const end of [".", "..", ".other", ". /other.find"]) {
+      const input = refs.join(sep) + end;
+      assert.equal(repair(input, { ...evidence, id: input }, parts), end === "." ? target : undefined);
+    }
     for (const references of [undefined, [], [target], [...refs, target], [target, "other"],
                               [alias, alias], [null, target]]) {
       assert.equal(repair(id, { ...evidence, references }, parts), undefined);

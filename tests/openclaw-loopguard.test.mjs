@@ -264,14 +264,17 @@ test("only coalesce two description references confirmed for the same current ta
   const target = "mcp:demo-archive:demo-archive__find";
   const variant = target + "-archive";
   const other = "mcp:demo-archive:demo-archive__list";
-  function request(first, second, references = [first, second], text = "Some details") {
-    const id = first + ", " + second + ". " + text;
+  function request(first, second, references = [first, second], ending = ". Some details") {
+    const id = first + ", " + second + ending;
     return {
       toolName: "tool_describe", params: { id, includeRarelyNeededOutputSchema: true },
       toolDescriptionLookup: { id, status: "unknown", candidateId: target, references },
     };
   }
-  for (const event of [request(variant, target), request(target, variant), request(target, target)]) {
+  for (const event of [
+    request(variant, target), request(target, variant), request(target, target),
+    request(variant, target, [variant, target], "."),
+  ]) {
     const expected = { params: { ...event.params, id: target } };
     assert.deepEqual(guard.before(event, ctx, true), expected);
     assert.equal(guard.before({ ...event, toolName: "dispatch_action" }, ctx, true), undefined);
@@ -290,7 +293,8 @@ test("only coalesce two description references confirmed for the same current ta
     request(variant, variant), request(target, other), request("mcp:other:other__find", target),
     request(target, variant, [target]), request(target, variant, [variant, target]),
     request(target, other, [target, target]), request(target, target, [target, target, target]),
-    request(target, variant, [target, variant], "Also check " + other),
+    request(target, variant, [target, variant], ". Also check " + other),
+    request(variant, target, [variant, target], ".extra"),
   ]) {
     assert.equal(guard.before(event, ctx, true)?.block, true);
   }
