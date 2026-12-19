@@ -501,12 +501,16 @@ class EnvFactsDistiller(Forgetting):
 
         # ---- EnvValue: a variable the code asks for, and the value that satisfied it ----
         env = digest.get("env") or []
+        credited = set()
         for i, c in enumerate(env):
             for var in c["need"]:
                 later = [d for d in env[i + 1:] if var in d["sets"]]
                 good = [d["sets"][var] for d in later if d["ok"] and var not in d["need"]]
-                if not good:
+                # Several failed imports can all point to the same successful retry.
+                # Count each working value once per variable in this session.
+                if not good or (var, good[0]) in credited:
                     continue
+                credited.add((var, good[0]))
                 fid = f"env_value:{var}"
                 f = self.facts.get(fid)
                 if f is None:

@@ -106,6 +106,18 @@ def test_an_environment_variable_the_code_asks_for_and_its_working_value_become_
     assert ef.lint_ok(d.facts["env_value:APP_SETTINGS"].claim())
 
 
+def test_repeated_requests_in_one_session_do_not_outvote_other_sessions(tmp_path):
+    def task(i, value, retries):
+        return ([_edit(i)] + [_py("import app") + (NEED,)] * retries
+                + [_py("import app", f"APP_SETTINGS={value} ") + ("ran",)])
+
+    tasks = [task(i, "conf.dev", 1) for i in range(4)]
+    tasks.append(task(4, "conf.local", 6))
+    d, _ = _stream(tmp_path, tasks)
+    assert "APP_SETTINGS=conf.dev" in d.render()
+    assert d.facts["env_value:APP_SETTINGS"].params["good"] == {"conf.dev": 4, "conf.local": 1}
+
+
 def test_a_value_set_in_the_code_counts_too(tmp_path):
     code = 'import os; os.environ.setdefault("APP_SETTINGS", "conf.dev"); import app'
     tasks = [[_edit(i), _py("import app") + (NEED,), ("Bash", {"command": f"python -c '{code}'"},
