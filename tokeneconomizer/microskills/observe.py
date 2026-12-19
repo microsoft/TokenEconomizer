@@ -82,8 +82,9 @@ GENERIC = Vocabulary(
     package_tools=PYTHON_GIT.package_tools | NODE_WEB.package_tools
     | frozenset({"gem", "bundle", "composer", "cargo", "go", "mvn", "gradle", "dotnet", "brew",
                  "rustup", "pyenv", "nvm", "asdf"}),
+    # `bazel` is a build tool whose `bazel test` runs the tests, as `make` is.
     task_heads=frozenset({"make", "npm", "yarn", "pnpm", "cargo", "go", "mvn", "gradle",
-                          "gradlew", "dotnet", "mix", "swift", "rake"}),
+                          "gradlew", "dotnet", "mix", "swift", "rake", "bazel"}),
     build_heads=frozenset({"make", "cmake", "ninja", "bazel", "tsc", "eslint", "prettier",
                            "ruff", "flake8", "pylint", "mypy", "pyright", "black", "isort",
                            "golangci-lint", "gcc", "g++", "clang", "javac", "webpack", "vite",
@@ -715,6 +716,11 @@ _LOADED_GENERIC_RE = re.compile(r"^ok\s+\S+\s+(?:[\d.]+s\b|\(cached\))|^--- (?:P
                                 r"^\d+% tests passed(?:, \d+ tests failed)? out of [1-9]\d*|"
                                 r"\b[1-9]\d* examples?, \d+ failures?\b|"
                                 r"^[1-9]\d* (?:runs|tests), \d+ assertions\b|"
+                                # Bazel's `Executed 1 out of 2 tests: 1 test passes and 1 fails
+                                # locally.`, cached results among those that pass, but not targets
+                                # that only failed to build or were skipped
+                                r"^Executed \d+ out of [1-9]\d* tests?: (?:.*\b)?[1-9]\d* "
+                                r"(?:tests? pass(?:es)?|fails? (?:locally|remotely))\b|"
                                 r"\b(?:Passed|Failed)!\s+-|\bTests run: [1-9]\d*", re.M)
 # Code asking for an environment variable by name, and the ways a command sets one.
 _ENV_NEED_RE = re.compile(r"environment variable\s+['\"`]?([A-Z][A-Z0-9_]{2,})")
