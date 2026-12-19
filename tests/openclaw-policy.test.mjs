@@ -222,3 +222,25 @@ test("only a current host lookup can repair a repeated server suffix on a descri
     writeFileSync(config, original);
   }
 });
+
+test("description repairs replace one id per attempt and keep discarded text out of observations", async () => {
+  const hooks = register({ descriptions: {}, observer: { mode: "observe" }, disabled: { corrections: false } });
+  const ctx = context("descriptions", 51);
+  const target = "mcp:demo-archive:demo-archive__find";
+  const runaway = ("-archive__findabcde" + "-find".repeat(12000)).slice(0, 59028 - target.length);
+  const tails = [" private-detail", "-archive__find-x private-detail", runaway];
+  for (const [index, tail] of tails.entries()) {
+    const id = target + tail;
+    const event = { toolName: "tool_describe", toolCallId: "private-repair-" + index,
+      params: { id }, toolDescriptionLookup: { id, status: "unknown", candidateId: target } };
+    assert.equal(await hooks.before_tool_call(event, context("observer", 51)), undefined);
+    assert.equal((await hooks.before_tool_call(event, context("disabled", 51)))?.block, true);
+    const decision = await hooks.before_tool_call(event, ctx);
+    assert.deepEqual(decision, { params: { id: target } });
+    await hooks.after_tool_call({ ...event, ...decision, result: { details: { id: target } } }, ctx);
+  }
+  await hooks.agent_end({ success: true, durationMs: 21 }, ctx);
+  assert.equal(stats(ctx.agentId).metrics.correct, tails.length);
+  assert.equal(stats(ctx.agentId).calls, tails.length);
+  assert.doesNotMatch(read(), /demo-archive|private-repair|private-detail/);
+});

@@ -218,3 +218,43 @@ test("catalog evidence takes precedence over format and corrections stay within 
     assert.equal(guard.before(describe(...pair), ctx, true), undefined);
   }
 });
+
+test("repair trailing prose and repeated server fragments only with one current description target", () => {
+  const guard = createLoopGuard();
+  const target = "mcp:demo-archive:demo-archive__find_by_key";
+  const repeated = "-archive__find_by_key";
+  const runaway = (repeated + "abcde" + "-find_by_key".repeat(6000)).slice(0, 59028 - target.length);
+  const event = tail => {
+    const id = target + tail;
+    return {
+      toolName: "tool_describe", params: { id, includeRarelyNeededOutputSchema: true },
+      toolDescriptionLookup: { id, status: "unknown", candidateId: target },
+    };
+  };
+  for (const tail of [" more details", "\nextra text", repeated + "-x some details", runaway]) {
+    const request = event(tail);
+    assert.deepEqual(guard.before(request, ctx, true), { params: { ...request.params, id: target } });
+    assert.equal(request.params.id, target + tail);
+    assert.equal(guard.before(request, ctx, false)?.block, true);
+    assert.equal(guard.before({ ...request, toolName: "dispatch_action" }, ctx, true), undefined);
+    const lookup = request.toolDescriptionLookup;
+    for (const status of ["found", "ambiguous"]) {
+      const handled = { ...request, toolDescriptionLookup: { ...lookup, status } };
+      assert.equal(guard.before(handled, ctx, true), undefined);
+    }
+    for (const receipt of [undefined, { ...lookup, id: target }, { ...lookup, candidateId: undefined },
+      { ...lookup, candidateId: "mcp:other:other__find_by_key" }]) {
+      assert.equal(guard.before({ ...request, toolDescriptionLookup: receipt }, ctx, true)?.block, true);
+    }
+  }
+  for (const tail of [" detail mcp:other:other__list", " other__list", " " + target,
+    repeated + "-x other__list", repeated + "-x mcp:other:other__list",
+    "-other__find_by_key-x details", "-archive__list-x details", "-archive details",
+    repeated + "abcde" + "-other".repeat(100), runaway + " mcp:other:other__list",
+    " details " + "x".repeat(65536), runaway + "-find_by_key".repeat(1000)]) {
+    assert.equal(guard.before(event(tail), ctx, true)?.block, true);
+  }
+  for (const tail of [" ", repeated, repeated + "-x", repeated + "abcde-find_by_key"]) {
+    assert.equal(guard.before(event(tail), ctx, true), undefined);
+  }
+});

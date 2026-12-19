@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { repairDescriptionId } from "../shared/tool-reference.mjs";
 
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const blockReason = "This exact tool call failed three times in this run. " +
@@ -29,19 +30,22 @@ function checkDescription(event, corrections) {
   const lookup = event.toolDescriptionLookup;
   const current = lookup?.id === id;
   if (current && (lookup.status === "found" || lookup.status === "ambiguous")) return;
+  if (corrections && current && lookup.status === "unknown") {
+    const candidate = lookup.candidateId;
+    const match = typeof candidate === "string" && candidate.length <= 256 &&
+      /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__([A-Za-z0-9_-]+)$/.exec(candidate);
+    if (match) {
+      const namespaceSuffix = /-([A-Za-z0-9_]+)$/.exec(match[1])?.[1];
+      const repaired = repairDescriptionId(id, lookup, { namespaceSuffix, localName: match[2] });
+      if (repaired) return { params: { ...event.params, id: repaired } };
+    }
+  }
   if (malformedDescription(id)) {
     return {
       block: true,
       blockReason: "Malformed tool id. Use tool_search and copy one exact id into tool_describe.",
     };
   }
-  if (!corrections || !current || lookup.status !== "unknown" || id.length > 256) return;
-  const candidate = lookup.candidateId;
-  if (typeof candidate !== "string" || !id.startsWith(candidate)) return;
-  const match = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__[A-Za-z0-9_-]+$/.exec(candidate);
-  const suffix = id.slice(candidate.length);
-  if (!match || !/^-[A-Za-z0-9_]+$/.test(suffix) || !match[1].endsWith(suffix)) return;
-  return { params: { ...event.params, id: candidate } };
 }
 
 function runKey(event, ctx) {

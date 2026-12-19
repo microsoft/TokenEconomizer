@@ -890,18 +890,23 @@ Active mode also applies the corrections above **only** if you supply `tools`.
   the first attempt for IDs shaped like `mcp:server:server__name`. It checks
   the first 256 characters for internal whitespace, another colon or a long
   run of repeated text in the MCP name. Long names alone pass through.
-  When the check catches a malformed ID, the guard directs the agent back to
-  `tool_search` and counts one block. This check runs after the model has
-  generated the call. Set `TE_LOOPGUARD=off` to disable it.
   Hosts that provide `toolDescriptionLookup` can confirm that a name is
   valid or ambiguous, overriding the format check. With both `loopGuard`
-  and `corrections` enabled, a lookup for an unknown ID can repair one
-  repeated server suffix. For example, `mcp:demo-archive:demo-archive__find-archive`
-  becomes `mcp:demo-archive:demo-archive__find` only when the current catalog
-  supplies that single visible candidate for this request. The adapter changes
-  only the ID in `tool_describe` and counts a correction. The lookup never
-  redirects `dispatch_action` or authorizes a future correction. Older hosts
-  retain the format check without this repair.
+  and `corrections` enabled, the adapter can repair an unknown ID when the
+  host supplies one visible, permitted candidate for that exact request.
+  It accepts extra text after whitespace, one repeated server suffix or
+  a repeated server and tool fragment followed by text or a runaway
+  repetition of the same tool name. For example, both
+  `mcp:demo-archive:demo-archive__find more details` and
+  `mcp:demo-archive:demo-archive__find-archive` can resolve to
+  `mcp:demo-archive:demo-archive__find`. The adapter skips repair if it sees
+  a second MCP target or the input exceeds 65,536 UTF-16 code units.
+  A repair changes only the ID in `tool_describe` and counts one correction.
+  It never redirects `dispatch_action` or authorizes a future correction.
+  If a malformed ID cannot be repaired, the guard directs the agent back
+  to `tool_search` and counts one block. This also applies on older hosts
+  without lookup support. The check runs after the model has generated the
+  call. Set `TE_LOOPGUARD=off` to disable it.
 - **Tool pruning.** Successful turns with a reported catalog contribute one
   exposure per offered tool. A tool used even once, including a failed call,
   stays visible while its history is retained. The default threshold is ten
