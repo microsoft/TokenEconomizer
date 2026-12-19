@@ -6,9 +6,8 @@ const blockReason = "This exact tool call failed three times in this run. " +
 
 // Dynamic catalogs can exceed the bundle's 64-character name limit. Look for
 // a short cycle with at least 64 consecutive matches in a bounded prefix.
-function malformedDescription(event) {
-  if (event.toolName !== "tool_describe" || typeof event.params?.id !== "string") return false;
-  const id = event.params.id.slice(0, 256).trim();
+function malformedDescription(raw) {
+  const id = raw.slice(0, 256).trim();
   const prefix = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):/.exec(id);
   if (!prefix) return false;
   const name = id.slice(prefix[0].length);
@@ -22,6 +21,27 @@ function malformedDescription(event) {
     }
   }
   return false;
+}
+
+function checkDescription(event, corrections) {
+  if (event.toolName !== "tool_describe" || typeof event.params?.id !== "string") return;
+  const id = event.params.id;
+  const lookup = event.toolDescriptionLookup;
+  const current = lookup?.id === id;
+  if (current && (lookup.status === "found" || lookup.status === "ambiguous")) return;
+  if (malformedDescription(id)) {
+    return {
+      block: true,
+      blockReason: "Malformed tool id. Use tool_search and copy one exact id into tool_describe.",
+    };
+  }
+  if (!corrections || !current || lookup.status !== "unknown" || id.length > 256) return;
+  const candidate = lookup.candidateId;
+  if (typeof candidate !== "string" || !id.startsWith(candidate)) return;
+  const match = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__[A-Za-z0-9_-]+$/.exec(candidate);
+  const suffix = id.slice(candidate.length);
+  if (!match || !/^-[A-Za-z0-9_]+$/.test(suffix) || !match[1].endsWith(suffix)) return;
+  return { params: { ...event.params, id: candidate } };
 }
 
 function runKey(event, ctx) {
@@ -84,19 +104,17 @@ export function createLoopGuard() {
     failures.set(input, Math.min(3, count + 1));
   }
 
-  function before(event, ctx) {
+  function before(event, ctx, corrections = false) {
     const key = runKey(event, ctx);
     if (!key) return;
-    if (malformedDescription(event)) {
-      return {
-        block: true,
-        blockReason: "Malformed tool id. Use tool_search and copy one exact id into tool_describe.",
-      };
-    }
+    const decision = checkDescription(event, corrections);
+    if (decision?.block) return decision;
     const state = runs.get(key);
-    if (state?.failures.size && state.failures.get(fingerprint(event)) === 3) {
+    const proposed = decision ? { ...event, ...decision } : event;
+    if (state?.failures.size && state.failures.get(fingerprint(proposed)) === 3) {
       return { block: true, blockReason };
     }
+    return decision;
   }
 
   return { after, before };

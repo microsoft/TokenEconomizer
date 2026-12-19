@@ -180,3 +180,45 @@ test("malformed description guard follows active policy and counts a veto once",
     writeFileSync(config, original);
   }
 });
+
+test("only a current host lookup can repair a repeated server suffix on a description", async () => {
+  const agentId = "describe";
+  const ctx = context(agentId, 42);
+  const target = "mcp:example-archive:example-archive__lookup";
+  const params = { id: target + "-archive", includeRarelyNeededOutputSchema: true };
+  const lookup = { id: params.id, status: "unknown", candidateId: target };
+  const event = { toolName: "tool_describe", params, toolCallId: "private-description",
+    toolDescriptionLookup: lookup };
+  const hooks = register({
+    [agentId]: {}, passive: { mode: "observe" }, limited: { mode: "correct" },
+    noedit: { corrections: false }, unguarded: { loopGuard: false },
+  });
+  const config = join(root, "config.json");
+  const original = readFileSync(config);
+  try {
+    for (const opt of [{ loopguard: "off" }, { shadow: true }]) {
+      writeFileSync(config, JSON.stringify(opt));
+      assert.equal(await hooks.before_tool_call(event, ctx), undefined);
+    }
+    writeFileSync(config, JSON.stringify({ loopguard: "nudge" }));
+    for (const agent of ["passive", "limited", "noedit", "unguarded", "excluded"]) {
+      assert.equal(await hooks.before_tool_call(event, context(agent, 42)), undefined);
+    }
+    for (const receipt of [undefined, { ...lookup, id: "old" }, { ...lookup, status: "found" },
+      { ...lookup, status: "ambiguous" }, { ...lookup, candidateId: undefined }]) {
+      assert.equal(await hooks.before_tool_call({ ...event, toolDescriptionLookup: receipt }, ctx), undefined);
+    }
+    assert.equal(await hooks.before_tool_call({ ...event, toolName: "dispatch_action" }, ctx), undefined);
+    const expected = { params: { ...params, id: target } };
+    assert.deepEqual(await hooks.before_tool_call(event, ctx), expected);
+    assert.deepEqual(await hooks.before_tool_call(event, ctx), expected);
+    assert.equal(event.params.id, target + "-archive");
+    await hooks.after_tool_call({ ...event, ...expected, result: { details: { id: target } } }, ctx);
+    await hooks.agent_end({ success: true, durationMs: 21 }, ctx);
+    assert.equal(stats(agentId).metrics.correct, 1);
+    assert.equal(stats(agentId).calls, 1);
+    assert.doesNotMatch(read(), /example-archive|private-description/);
+  } finally {
+    writeFileSync(config, original);
+  }
+});

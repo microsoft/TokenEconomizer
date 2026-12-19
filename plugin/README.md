@@ -891,8 +891,17 @@ Active mode also applies the corrections above **only** if you supply `tools`.
   the first 256 characters for internal whitespace, another colon or a long
   run of repeated text in the MCP name. Long names alone pass through.
   When the check catches a malformed ID, the guard directs the agent back to
-  `tool_search` and counts one block. It never substitutes a tool. This check
-  runs after the model has generated the call. Set `TE_LOOPGUARD=off` to disable it.
+  `tool_search` and counts one block. This check runs after the model has
+  generated the call. Set `TE_LOOPGUARD=off` to disable it.
+  Hosts that provide `toolDescriptionLookup` can confirm that a name is
+  valid or ambiguous, overriding the format check. With both `loopGuard`
+  and `corrections` enabled, a lookup for an unknown ID can repair one
+  repeated server suffix. For example, `mcp:demo-archive:demo-archive__find-archive`
+  becomes `mcp:demo-archive:demo-archive__find` only when the current catalog
+  supplies that single visible candidate for this request. The adapter changes
+  only the ID in `tool_describe` and counts a correction. The lookup never
+  redirects `dispatch_action` or authorizes a future correction. Older hosts
+  retain the format check without this repair.
 - **Tool pruning.** Successful turns with a reported catalog contribute one
   exposure per offered tool. A tool used even once, including a failed call,
   stays visible while its history is retained. The default threshold is ten

@@ -243,14 +243,14 @@ export default {
         if (!policy || (!policy.corrections && !policy.loopGuard)) return;
         const edit = policy.corrections && config.tools?.length ? await correct(event, ctx) : undefined;
         const proposed = edit ? { ...event, ...edit } : event;
-        if (policy.loopGuard && guard.before(proposed, ctx)) {
+        if (policy.loopGuard && guard.before(proposed, ctx, policy.corrections)) {
           const { intervene } = await request({ op: "guard" });
           if (typeof intervene !== "boolean") return;
           // Another call can make progress while we check the global settings.
-          const block = intervene && guard.before(proposed, ctx);
-          if (block) {
-            void metric("block", event, ctx, event.toolCallId ?? ctx.toolCallId);
-            return block;
+          const decision = intervene && guard.before(proposed, ctx, policy.corrections);
+          if (decision) {
+            void metric(decision.block ? "block" : "correct", event, ctx, event.toolCallId ?? ctx.toolCallId);
+            return decision;
           }
         }
         if (edit) void metric("correct", event, ctx, event.toolCallId ?? ctx.toolCallId);

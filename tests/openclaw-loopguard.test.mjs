@@ -192,3 +192,29 @@ test("guard malformed MCP descriptions on the first attempt without guessing a t
     assert.equal(guard.before(describe(valid), ctx), undefined);
   }
 });
+
+test("catalog evidence takes precedence over format and corrections stay within one MCP server", () => {
+  const guard = createLoopGuard();
+  const target = "mcp:example-archive:example-archive__lookup";
+  const describe = (id, candidateId = target, status = "unknown") => ({
+    toolName: "tool_describe", toolCallId: "describe", params: { id },
+    toolDescriptionLookup: { id, status, candidateId },
+  });
+  for (const status of ["found", "ambiguous"]) {
+    const event = describe(target + "a".repeat(90), target, status);
+    assert.equal(guard.before(event, ctx, true), undefined);
+    event.toolDescriptionLookup.id = "stale";
+    assert.equal(guard.before(event, ctx, true)?.block, true);
+  }
+  const other = "mcp:example-archive:other__lookup";
+  const large = target + Array.from({ length: 60 }, (_, i) => "_field" + i).join("");
+  for (const pair of [
+    [target + "-different"], [target + "-archive-archive"], [target + "archive"],
+    [target + "-archive", "mcp:other:other__lookup"], [other + "-archive", other],
+    [large + "-archive", large], [target + "-archive", target + "-archive"],
+    ["mcp:one-archive:one-archive__-archive", "mcp:one-archive:one-archive__"],
+    ["other:one-archive:one-archive__lookup-archive", "other:one-archive:one-archive__lookup"],
+  ]) {
+    assert.equal(guard.before(describe(...pair), ctx, true), undefined);
+  }
+});
