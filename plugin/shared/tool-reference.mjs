@@ -7,7 +7,27 @@ export function repairDescriptionId(id, lookup, parts) {
   if (typeof candidate !== "string" || !candidate || candidate.length > 256 ||
       /\s/.test(candidate) || !id.startsWith(candidate)) return;
 
+  // A pair needs host evidence for both names from the same catalog. Recheck
+  // their order against the original request before accepting either one.
+  const refs = lookup.references;
+  if (refs !== undefined) {
+    if (!Array.isArray(refs) || refs.length !== 2 || !refs.includes(candidate)) return;
+    const [first, second] = refs;
+    if ([first, second].some(ref => typeof ref !== "string" || !ref || ref.length > 256 || /[\s,]/.test(ref))) return;
+    const comma = id.indexOf(",");
+    if (comma < 0 || comma !== id.lastIndexOf(",") || id.slice(0, comma).trimEnd() !== first) return;
+    const right = id.slice(comma + 1).trimStart();
+    if (!right.startsWith(second)) return;
+    const extra = right.slice(second.length);
+    if (extra && (!/^\.\s+\S/.test(extra) || hasOtherReference(extra))) return;
+    if (first === second) return candidate;
+    const variant = first === candidate ? second : first;
+    if (!variant.startsWith(candidate)) return;
+    id = variant;
+  }
+
   const tail = id.slice(candidate.length);
+  if (/^\s*,/.test(tail)) return;
   if (/^\s+\S/.test(tail)) return hasOtherReference(tail) ? undefined : candidate;
 
   const { namespaceSuffix, localName, separator = "__" } = parts ?? {};
@@ -17,7 +37,7 @@ export function repairDescriptionId(id, lookup, parts) {
   const fragment = suffix + separator + localName;
   if (!candidate.endsWith(fragment)) return;
   if (tail === suffix && id.length <= 256) return candidate;
-  if (!tail.startsWith(fragment)) return;
+  if (refs !== undefined || !tail.startsWith(fragment)) return;
 
   const rest = tail.slice(fragment.length);
   if (hasOtherReference(rest)) return;

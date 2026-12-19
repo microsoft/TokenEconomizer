@@ -27,6 +27,16 @@ namespace component and local name. For example, `notes-archive__find` uses
 `__`. Supplying this information enables recognition of a duplicated suffix or
 a repeated qualified fragment. Without it only trailing prose is considered.
 
+For two comma-separated references, a host can additionally provide
+`references: [first, second]` in the lookup. Only do this after checking both
+IDs against the **same current catalog**. They must resolve to one eligible
+candidate, and at least one must match that candidate exactly. In particular,
+if both spellings now exist as different tools, omit the suggestion entirely.
+The helper checks the ordered pair against the original input. It accepts a
+duplicate or one repeated namespace suffix, optionally followed by a period
+and plain explanatory text. A third reference, an unsupported variant or
+two inferred names receive no repair.
+
 A result of `undefined` leaves handling to the host. This includes a missing or
 mismatched lookup, a status other than `unknown`, an unsupported suffix, a
 candidate over 256 UTF-16 code units or an input over 65,536. Do not apply a
