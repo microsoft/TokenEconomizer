@@ -519,7 +519,7 @@ the side call denies only `bash`, `edit`, `webfetch` and `websearch`.
 
 ## Hermes Agent
 
-Experimental, and narrower than the other agents: **micro-skills and the loop guard**, on Hermes's
+Experimental: **micro-skills, loop guard, repository map and opt-in tool pruning** on Hermes's
 **classic CLI** (`hermes`, `hermes chat`), **one-shot runs** (`hermes -z`, `hermes chat --oneshot`),
 the **terminal UI** (`hermes --tui`), the **Desktop app**, and gateway sessions (the API server and
 messaging platforms such as Discord and Telegram) and `cron` runs, with `terminal.backend: local`.
@@ -546,6 +546,15 @@ tested. The plugin runs under the Python that runs Hermes; `TE_PYTHON` names ano
 **2. Check it.** Run a session, then `~/.tokeneconomizer/bin/te --host hermes status` in the
 repository (`doctor` says whether the link is in place). Commands run from a terminal. Micro-skills
 is off by default: `te --host hermes config set microskills=on` (or `envfacts`, without model calls).
+
+**Optional features.** In a checkout, use `te --host hermes config set toolprune=propose`
+(off by default). Start a new session, then use `te --host hermes toolprune show` to review
+unused tools. `te --host hermes toolprune apply NAME` and `te --host hermes toolprune restore NAME`
+change the next session. The list is private to the plugin, keyed by checkout, not a file in the
+working tree. The `llm_request` middleware filters function definitions, not permissions. It
+leaves forced calls and the last tool alone. Runtimes bypassing that hook (such as
+`codex_app_server`) cannot prune. For a first-prompt map, see [Repository map](#repository-map)
+and use `te --host hermes config set repomap=on`.
 
 **Environment variables.** Hooks run in the gateway, not in the terminal you start `hermes` from,
 so a `TE_` variable you set there (`TE_DISABLE=1`, `TE_PYTHON`, ...) reaches the plugin only once
@@ -625,8 +634,9 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
 * A session resumed after it was folded: its later turns are neither learned from nor priced, since
   a session folds once. That rule is shared by every agent. It matters more here, because a one-shot
   run folds as soon as its turn ends, so `hermes -c` after `hermes -z` always lands on it.
-* Sessions created over ACP are ignored, on purpose: nothing has been verified there. So are
-  subagents, whose tokens are counted with their session and whose tool calls are not.
+* Sessions created over ACP are ignored, on purpose: nothing has been verified there.
+* Delegates linked by `subagent_start` share the parent’s guard and tool filter. Their usage is
+  counted in the parent fold, not a separate session. Child transcripts are not imported.
 * Desktop has been run against the gateway, not in the app's own window; its tests use the `gui`
   and `local` rows seen on Hermes 1.0.3, both with `created_source` `desktop`. Rebuilding the
   agent does not end the conversation.
@@ -635,13 +645,11 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
   new turns are not learned from; and a notice at a session's end is not shown, since the gateway
   has no viewer left to show it.
 * Remote terminal backends, named profiles and `plugins.isolation: host`.
-* Tool pruning. Hermes has no per-repository tool setting. `llm_request` middleware removed a tool
-  from a request in a probe, but keeping a session's list stable across its cache has not been built.
 * Notices. Nothing a hook can call was seen to reach the person (`post_message` returned ok and
   printed nothing under `hermes -z`). The still-stuck line goes through the model, as on Claude Code;
   other notices are logged, and returned when Hermes finalizes the session.
-* Edits made inside `execute_code` do not count as edits, and a call made by a subagent does not
-  reach the guard. Hermes has a repeated-failure warning of its own, which runs beside this one.
+* Edits made inside `execute_code` do not count as edits. Hermes has a repeated-failure warning
+  of its own, which runs beside this one.
 
 A turn whose model runs its tests from a script it wrote does not count them as verification (a
 limit on every agent, [`docs/PLUGIN.md`](../docs/PLUGIN.md) §5), so a failed one can end "green". A

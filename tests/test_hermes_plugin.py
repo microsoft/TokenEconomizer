@@ -238,6 +238,53 @@ def test_an_export_holds_no_words_of_the_conversation_and_reads_the_same(home, t
     assert trace.load_trajectory(out) == [("bash", {"command": "ls"}, "kept", False)]
 
 
+def test_nested_delegates_share_guard_but_never_close_parent(home, bridge, tmp_path):
+    home.session("p", cwd=str(tmp_path))
+    bridge.fake.answers["SessionStart"] = {"hermes_deny": ["unused"],
+        "hookSpecificOutput": {"additionalContext": "parent fact"}}
+    assert bridge.section({"session_id": "p"}) == "parent fact"
+    bridge.subagent_start("p", "kid", "turn")
+    bridge.subagent_start("kid", "nested", "other")
+    assert bridge.section({"session_id": "nested"}) == "parent fact"
+    bridge.transform_tool_result("lookup", result="ok", session_id="nested", turn_id="other")
+    call = bridge.fake.calls[-1]
+    assert (call["session_id"], call["prompt_id"]) == ("p", "turn")
+    bridge.on_session_finalize("kid")
+    bridge.subagent_stop("kid")
+    assert bridge.fake.events() == ["SessionStart", "PostToolUse"]
+    bridge.on_session_finalize("p")
+    assert bridge.fake.calls[-1]["hermes_used"] == ["lookup"] and not bridge.children
+
+
+@pytest.mark.parametrize("item", [{"function": {"name": "unused"}, "type": "function"},
+                                  {"name": "unused", "type": "function"},
+                                  {"name": "unused", "input_schema": {}}])
+def test_hermes_filter_keeps_original_forced_and_last_tool(bridge, home, tmp_path, item):
+    home.session("p", cwd=str(tmp_path))
+    bridge.fake.answers["SessionStart"] = {"hermes_deny": ["unused"]}
+    bridge.section({"session_id": "p"})
+    keep = {"name": "terminal"}
+    req = {"tools": [item, keep]}
+    bridge.subagent_start("p", "child")
+    assert bridge.llm_request(req, "child")["request"]["tools"] == [keep]
+    assert req["tools"] == [item, keep]
+    assert not bridge.llm_request(dict(req, tool_choice={"name": "unused"}), "p")
+    assert not bridge.llm_request({"tools": [item]}, "p")
+    assert not bridge.llm_request(req, "unknown")
+
+
+def test_nested_usage_excludes_ordinary_forks(home, tmp_path):
+    home.session("p")
+    for sid, parent in (("c", "p"), ("g", "c")):
+        home.session(sid, source="subagent", created="subagent", parent=parent)
+        home.usage(sid, fresh=7)
+    home.session("fork", parent="c")
+    home.usage("fork", fresh=100)
+    path = str(tmp_path / "p.json")
+    assert trace.hermes_export(home.db, "p", path)
+    assert trace.hermes_session_usage(path)["input_tokens"] == 14
+
+
 def test_a_session_is_priced_with_its_title_and_its_subagents(home, tmp_path):
     _conversation(home)
     home.session("kid", source="subagent", created="subagent", parent="s1")
@@ -730,6 +777,37 @@ def _real(monkeypatch, tmp_path):
     for var in ("TE_DISABLE", "TE_SIDECALL", "TERMINAL_CWD"):
         monkeypatch.delenv(var, raising=False)
     return root
+
+def test_desktop_filter_survives_rebuild_and_stays_in_its_checkout(home, tmp_path, monkeypatch):
+    _real(monkeypatch, tmp_path)
+    monkeypatch.setenv("TE_TOOLPRUNE", "propose")
+    monkeypatch.setenv("TE_LOOPGUARD", "off")
+    repo = _repo(tmp_path / "repo")
+    for sid in ("desk", "fresh", "off"):
+        home.session(sid, source="local", created="desktop", cwd=repo)
+    home.session("other", source="gui", created="desktop", cwd=_repo(tmp_path / "other"))
+    req = {"tools": [{"name": "optional"}, {"name": "terminal"}]}
+
+    def start(sid):
+        bridge = plugin.Bridge(home=lambda: home.path)
+        bridge.pre_llm_call(session_id=sid, user_message="test", turn_id="t")
+        return bridge.llm_request(req, sid)
+
+    def cli(*args):
+        return subprocess.run([sys.executable, plugin.BOOTSTRAP, "cli", "--host", "hermes",
+                               "toolprune", *args], cwd=repo, capture_output=True).returncode
+
+    assert cli("apply", "terminal") != 0
+    assert cli("apply", "optional") == 0
+    assert not start("other")
+    assert start("desk")["request"]["tools"] == [{"name": "terminal"}]
+    monkeypatch.delenv("TE_TOOLPRUNE")
+    assert not start("off")
+    monkeypatch.setenv("TE_TOOLPRUNE", "propose")
+    assert cli("restore", "optional") == 0
+    assert start("desk")["request"]["tools"] == [{"name": "terminal"}]
+    assert not start("fresh")
+
 
 def _folded(root):
     """Session records in each repository's ledger: {state directory: [session ids]}."""
@@ -1313,13 +1391,22 @@ class _Chat(BaseHTTPRequestHandler):
         prompt = str(msgs[last].get("content") if msgs else "")
         done = sum(1 for m in msgs[last:] if m.get("role") == "tool")
         want = re.search(r"FAIL (\d+)", prompt)
-        call = bool(req.get("tools") and want and done < int(want.group(1)))
+        delegate = prompt.strip() == "TE_DELEGATE" and not done
+        child = "TE_CHILD_READ" in prompt and not done
+        call = bool(req.get("tools") and (delegate or child or (want and done < int(want.group(1)))))
         if call:
             time.sleep(_Chat.pace)
         delta = {"role": "assistant"}
         # By its own words: a side call has no tools either, and its system prompt says "summar".
         if not req.get("tools") and "summarization agent" in json.dumps(msgs[:2]).lower():
             delta["content"] = "## Goal\nThe work so far: the same command failed twelve times."
+        elif delegate and call:
+            delta["tool_calls"] = [{"index": 0, "id": "delegate_1", "type": "function",
+                "function": {"name": "delegate_task", "arguments": json.dumps(
+                    {"tasks": [{"goal": "TE_CHILD_READ"}]})}}]
+        elif child and call:
+            delta["tool_calls"] = [{"index": 0, "id": "read_1", "type": "function",
+                "function": {"name": "read_file", "arguments": json.dumps({"path": "marker.txt"})}}]
         elif call:
             delta["tool_calls"] = [{
                 "index": 0, "id": f"call_{time.time_ns()}", "type": "function",
@@ -1340,8 +1427,8 @@ class _Chat(BaseHTTPRequestHandler):
         if not req.get("stream"):
             self._send("application/json", json.dumps({
                 "id": "c", "object": "chat.completion", "created": 0, "model": "te-model",
-                "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": delta.get("content")}}],
+                "choices": [{"index": 0, "finish_reason": "tool_calls" if call else "stop",
+                             "message": delta}],
                 "usage": usage}).encode())
             return
         self._send("text/event-stream", (
@@ -1442,6 +1529,53 @@ def test_nothing_a_real_session_was_told_is_left_in_the_plugins_state(world):
     assert not held
     (export,) = world.te.rglob("hermes-sessions/*.json")
     assert '"exit_code": 1' in export.read_text("utf-8").replace('\\"', '"')    # what is learned from
+
+
+@e2e
+def test_real_hermes_delegation(world):
+    repo = _repo(world.tmp / "repo")
+    (world.tmp / "repo" / "marker.txt").write_text("child_read_ok")
+    world.env.update(TE_TOOLPRUNE="propose", TE_LOOPGUARD="off")
+    proc = world.run("-z", "TE_DELEGATE", cwd=repo, timeout=45)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    assert any("child_read_ok" in json.dumps(r["messages"]) for r in _Chat.requests), _rows(world)
+    (state,) = _wait(lambda: list(world.te.rglob("untool.json")), 10)
+    assert "read_file" in json.loads(state.read_text())["used_tools"]
+    (session,) = _wait(lambda: _sessions(world), 10)
+    assert session["requests"] == 4  # two parent and two child calls
+
+
+@e2e
+def test_real_hermes_pruning_and_map(world):
+    repo = _repo(world.tmp / "repo")
+    world.env.update(TE_TOOLPRUNE="propose", TE_LOOPGUARD="off", TE_REPOMAP="on")
+
+    def run():
+        _Chat.requests = []
+        proc = world.run("-z", "check the project", cwd=repo, timeout=30)
+        assert proc.returncode == 0, proc.stderr[-500:]
+        req = next(r for r in _Chat.requests if r.get("tools"))
+        return {t["function"]["name"] for t in req["tools"]}, req
+
+    def te(action, name):
+        subprocess.run([sys.executable, plugin.BOOTSTRAP, "cli", "--host", "hermes",
+                        "toolprune", action, name], cwd=repo, env=world.env, check=True)
+
+    before, _ = run()
+    (state,) = _wait(lambda: [p.parent for p in world.te.rglob("untool.json")], 12)
+    catalog = json.loads((state / "untool.json").read_text())["catalog_tools"]
+    assert "terminal" in before and "terminal" in catalog
+    name = next(t for t in ("memory", "vision_analyze", "browser_navigate", "image_generate",
+                            "skill_manage") if t in before)
+    (state.parent / "repomap.json").write_text(json.dumps({
+        "map": "map_marker.py: ExampleSymbol", "tokens_budget": 2048}))
+    te("apply", name)
+    after, req = run()
+    assert after == before - {name}
+    print(f"Hermes request tools: {len(before)} -> {len(after)} ({name} removed)")
+    assert "map_marker.py" in json.dumps(req["messages"])
+    te("restore", name)
+    assert run()[0] == before
 
 
 @e2e

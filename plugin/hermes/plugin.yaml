@@ -4,6 +4,8 @@ description: "TokenEconomizer for Hermes Agent: micro-skills (short repository f
 author: TokenEconomizer authors
 provides_hooks:
   - pre_llm_call
+  - subagent_start
+  - subagent_stop
   - transform_tool_result
   - on_session_end
   - on_session_finalize

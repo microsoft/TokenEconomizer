@@ -755,8 +755,8 @@ was not.)
   (`agent.runtime_cwd.scoped_session_cwd`, `ctx.session_cwd()`), and with none it is looked at again
   at its next hook. `/te` handlers are passed the `session_id` and `session_key` they declare, and
   run in that session's directory. `on_session_reset` is handled as a finalize of the session it
-  leaves. Subagents stay out: the fold
-  prices a session with its subagents.
+  leaves. Delegates join the parent turn via `subagent_start` and detach on `subagent_stop`.
+  Only the parent folds, including usage from nested delegates.
 * **Side calls.** `--source tokeneconomizer` is refused (`invalid_params`), though the docs say any
   value is stored; `tool` is accepted. `TE_SIDECALL` does not reach the gateway, and worse: with no
   gateway running a side call starts one, which kept `TE_SIDECALL=1` in its environment, and would
@@ -791,9 +791,10 @@ was not.)
   loader at its root scanned clean, installed, and ran a session through a real gateway; Hermes lists
   it once, so the manifest under `plugin/hermes/` is not a second plugin. `hermes plugins doctor`
   runs no such scan: it passes on the repository.
-* **Tool pruning** is not offered. Config is per profile, project plugins are not loaded, and a
-  portable Agent Plugin carries no hooks. `llm_request` middleware did remove a tool from the wire
-  (20 to 19), and `sessions.tool_names` records each session's list, so it is a possible route.
+* **Tool pruning** is opt-in. The bridge takes a snapshot of the checkout’s applied list at
+  session start, reuses it on resume and filters provider kwargs with `llm_request` without
+  modifying Hermes’s own catalog. Only function names, not schemas, are sent back at session end.
+  The ledger records the tools actually removed rather than a later checkout setting.
 
 **Hermes Agent 1.0.2 -- verified 2026-12-11**, the terminal UI only, from the source at its tag and
 from a `hermes --tui` run with an isolated `HERMES_HOME` against the scripted endpoint the tests

@@ -271,7 +271,8 @@ Start `opencode` and send a prompt, then check in the repository with
 `/tokeneconomizer/config` and `/tokeneconomizer/repos`). On 1.x the plugin's commands run from a
 terminal.
 
-**Hermes Agent** (experimental; micro-skills and the loop guard, on the classic CLI, the terminal
+**Hermes Agent** (experimental; micro-skills, loop guard, repository map and opt-in tool pruning
+on the classic CLI, the terminal
 UI, the Desktop app, one-shot runs, gateway sessions and `cron`)
 
 ```sh
@@ -342,12 +343,13 @@ have not been tested yet.
   macOS, and Linux. It was written against agy's hook contract and transcript format, which are not a
   public interface, and only micro-skills' LLM-free facts are supported: the plugin makes no model call
   through `agy`. See [its limits](plugin/README.md#antigravity-cli).
-- **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
+- **Hermes Agent** support is experimental: it was tested on 0.22.5, with a scripted local
   model and one free real model, on the classic CLI and one-shot runs only; the terminal UI on
   1.0.2, with a scripted model. Micro-skills and a redirect reaching a real model are verified
   there; the still-stuck notice reaching a person is not. Desktop on 1.0.3 was run against the real
   gateway with a scripted model, not in the app itself; gateway and `cron` sessions have offline
-  coverage only. ACP and subagents are ignored, and tool pruning is not available. See
+  coverage only. On 1.0.8, one-shot tests with a scripted endpoint cover tool pruning, cached
+  map injection and subagent usage. ACP is ignored. See
   [its limits](plugin/README.md#hermes-agent).
 - **Factory Droid** support is experimental: it was tested on 0.233.0 only, on macOS. Droid
   documents the hook contract this adapter uses, and the plugin's own hook output is covered by
@@ -385,7 +387,7 @@ commands. They have the same names on every agent; only the way you type them di
 |---|---|
 | `status` | what it learned and did here, and what your sessions cost |
 | `microskills` | the facts it injects, and those still forming |
-| `toolprune` | the tools it left out, and the evidence (not on Pi, opencode, Hermes Agent, the Antigravity CLI, Factory Droid or DeepSeek Harness) |
+| `toolprune` | the tools it left out, and the evidence (not on Pi, opencode, the Antigravity CLI, Factory Droid or DeepSeek Harness) |
 | `toolprune restore` | give them back; they will not be removed again |
 | `config` | every setting in effect |
 | `config set microskills=on` | turn a mechanism on (or `=off`) in this repository; add `--global` for every repository |
@@ -522,7 +524,7 @@ what it can leave out differs:
 | Cursor Agent | nothing yet | — |
 | Grok Build | nothing yet | — |
 | opencode | nothing yet | — |
-| Hermes Agent | nothing yet | — |
+| Hermes Agent | function tools via `llm_request` (opt-in) | private plugin state per checkout |
 | Antigravity CLI | nothing yet | — |
 | Factory Droid | nothing (no persistent per-tool setting in the TUI) | — |
 | DeepSeek Harness | nothing yet | — |

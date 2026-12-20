@@ -111,6 +111,11 @@ class LiveController:
         source = self.p.get("source") or "startup"
         s = self._session()
         s["source"] = source
+        if self.host.name == "hermes" and "hermes_deny" not in s:
+            # Pin the list even when empty: a resume must not invalidate the prompt prefix.
+            applied = denylist.applied_for(self.store, self.ctx.repo.root, "hermes")
+            s["hermes_deny"] = (fold.unprotected(self.ctx, applied)
+                                if self.cfg.toolprune != "off" and not self.cfg.shadow else [])
         s.setdefault("cwd", self.host.cwd(self.p, self.ctx.env))
         outputs = []
         seen = self.store.read("notices.json") or {}
@@ -208,7 +213,10 @@ class LiveController:
             self._record_error()
         # Not while an import of earlier sessions runs: it folds these once it is done.
         fold.spawn_fold(self.ctx, fold.pending_sessions(self.ctx, exclude=(self.sid,)))
-        return merge_outputs(*outputs)
+        result = merge_outputs(*outputs)
+        if self.host.name == "hermes" and self.cfg.toolprune != "off" and not self.cfg.shadow:
+            result["hermes_deny"] = s["hermes_deny"]
+        return result
 
     def _feedback_due(self, seen, ready=None, moment=None):
         """The number of the repository's sessions when a feedback ask is due here and now
@@ -577,6 +585,10 @@ class LiveController:
             return {}
         s = self._session()
         self._close_turn(s, stopped_normally=self.host.completed_at_end(self.p))
+        if self.host.name == "hermes":
+            for key in ("hermes_catalog", "hermes_used", "hermes_removed"):
+                if key in self.p:
+                    s[key] = self.p[key]
         s["ended"] = time.time()
         s["end_reason"] = self.p.get("reason")
         self._save(s)

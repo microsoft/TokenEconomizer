@@ -276,11 +276,12 @@ def hermes_export(db_path, session_id, path):
             marks = ",".join("?" * len(ids))
             messages = con.execute(f"SELECT * FROM messages WHERE session_id IN ({marks}) "
                                    "ORDER BY id", ids).fetchall()
-            # What a subagent spent is the session's; its work is its own session.
+            # UNION counts each descendant once, without following ordinary forks.
             usage = con.execute(
-                f"SELECT * FROM session_model_usage WHERE session_id IN ({marks}) OR session_id "
-                f"IN (SELECT id FROM sessions WHERE parent_session_id IN ({marks}) "
-                "AND source = 'subagent')", ids + ids).fetchall()
+                f"WITH RECURSIVE tree(id) AS (SELECT id FROM sessions WHERE id IN ({marks}) "
+                "UNION SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id=t.id "
+                "WHERE s.source='subagent') SELECT * FROM session_model_usage "
+                "WHERE session_id IN (SELECT id FROM tree)", ids).fetchall()
         finally:
             con.close()
         doc = {"info": _kept(chain[-1], INFO_FIELDS),

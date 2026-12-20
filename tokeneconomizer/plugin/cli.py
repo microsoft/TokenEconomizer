@@ -451,7 +451,9 @@ def _toolprune_show(ctx, unt):
             used = "used" if t in set(unt.get("used_tools", [])) else ""
             print(f"  {n:4d} sessions {prompts.get(t, n):5d} prompts  {t} {used}")
     if not unt.get("catalog_source") or unt.get("catalog_source") == "observed":
-        if os.path.exists(os.path.join(ctx.root, "hosts", host, "catalog.json")):
+        if host == "hermes":
+            print("note: Hermes records function names from requests when pruning is enabled.")
+        elif os.path.exists(os.path.join(ctx.root, "hosts", host, "catalog.json")):
             # Recorded, but a repository reads the catalog when its next session is folded.
             print("note: the catalog `toolprune refresh-catalog` recorded joins this repository's "
                   "evidence from its next session.")
@@ -514,6 +516,10 @@ def cmd_toolprune(args):
         return 1
     if action == "apply":
         tools = args.tools or _proposal(ctx, unt)
+        if host == "hermes" and tools:
+            if ctx.config.toolprune == "off" or set(tools) != set(fold.unprotected(ctx, tools)):
+                print("not applied: enable toolprune and choose only unprotected tools")
+                return 1
         if not tools:
             print("nothing to apply")
             return 0
@@ -570,6 +576,9 @@ def cmd_toolprune(args):
         return 0
     if action == "apply-pending":
         return _wait_and_apply(args)
+    if host == "hermes" and action in ("refresh-catalog", "measure"):
+        print("Hermes captures names on tool requests; no external probe is available.")
+        return 0 if action == "refresh-catalog" else 1
     if action == "refresh-catalog":
         if host == "codex":
             print("Codex needs no catalog: its removable capabilities are a fixed set "
