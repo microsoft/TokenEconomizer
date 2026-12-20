@@ -5,6 +5,7 @@ zero charge, and the call itself (argv, schema, stdin, ANSI stripping), never th
 """
 import json
 import subprocess
+from contextlib import nullcontext
 
 import pytest
 
@@ -295,6 +296,9 @@ class _Store:
 
     def append(self, k, v):
         self.appended.append((k, v))
+
+    def locked(self, name="state", timeout=10.0):
+        return nullcontext(True)
 
 
 def _job(tmp_path, monkeypatch, confidence, **cfg_kw):

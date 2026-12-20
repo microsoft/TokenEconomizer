@@ -32,10 +32,14 @@ class AsyncJudge:
 
     def start(self, guard, digest):
         job = f"{guard.turn_key}:{guard.segment}:{guard.judge_calls}:{time.time():.3f}"
-        self.ctx.store.write(REQUEST.format(sid=self.sid), {
-            "id": job, "session_id": self.sid, "turn_key": guard.turn_key,
-            "segment": guard.segment, "digest": digest, "threshold": self.threshold,
-            "at": time.time()})
+        # Serialize request replacement with conditional result publication.
+        with self.ctx.store.locked("judge-publish", timeout=0.5) as got:
+            if not got:
+                return None
+            self.ctx.store.write(REQUEST.format(sid=self.sid), {
+                "id": job, "session_id": self.sid, "turn_key": guard.turn_key,
+                "segment": guard.segment, "digest": digest, "threshold": self.threshold,
+                "at": time.time()})
         spawn_job(self.ctx, self.sid, job)
         return job
 
@@ -118,8 +122,12 @@ def run_job(ctx, session_id, job_id):
         ctx.store.append("ledger.jsonl", {
             "kind": "overhead", "session_id": session_id, "host": ctx.host.name,
             "job": job_id, "at": time.time(), "overhead": spend})
-    ctx.store.write(RESULT.format(sid=session_id),
-                    {"id": job_id, "verdict": verdict, "at": time.time()})
+    with ctx.store.locked("judge-publish") as got:
+        if got:
+            current = ctx.store.read(REQUEST.format(sid=session_id)) or {}
+            if current.get("id") == job_id:
+                ctx.store.write(RESULT.format(sid=session_id),
+                                {"id": job_id, "verdict": verdict, "at": time.time()})
     return verdict
 
 
