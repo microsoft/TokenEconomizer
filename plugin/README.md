@@ -637,9 +637,13 @@ off in mid-turn by a gateway that died, and two timed-out side calls, were recov
 * Sessions created over ACP are ignored, on purpose: nothing has been verified there.
 * Delegates linked by `subagent_start` share the parent’s guard and tool filter. Their usage is
   counted in the parent fold, not a separate session. Child transcripts are not imported.
-* Desktop has been run against the gateway, not in the app's own window; its tests use the `gui`
-  and `local` rows seen on Hermes 1.0.3, both with `created_source` `desktop`. Rebuilding the
-  agent does not end the conversation.
+* Desktop: the offline tests use `gui` and `local` rows with `created_source` `desktop`.
+  On macOS with Hermes 1.0.8, a separate Desktop window and a scripted local endpoint, applying
+  one exclusion between two chats removed that definition from the second request. Rebuilding
+  an agent in the same conversation keeps its filter.
+* The optional gateway tests cover automatic pruning and a delegate receiving both a seeded
+  fact and a redirect. To exercise map generation from source as well, set `TE_REPOMAP_PYTHON`
+  to a Python with `aider-chat` installed.
 * In the terminal UI, a chat moved to another folder (`desktop_project`) keeps the repository it
   started in; resuming another session ends the one it leaves, so if that one is resumed later, its
   new turns are not learned from; and a notice at a session's end is not shown, since the gateway

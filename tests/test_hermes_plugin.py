@@ -1391,7 +1391,9 @@ class _Chat(BaseHTTPRequestHandler):
         prompt = str(msgs[last].get("content") if msgs else "")
         done = sum(1 for m in msgs[last:] if m.get("role") == "tool")
         want = re.search(r"FAIL (\d+)", prompt)
-        delegate = prompt.strip() == "TE_DELEGATE" and not done
+        delegate = prompt.strip() in ("TE_DELEGATE", "TE_LOOP_CHILD") and not done
+        if "TE_CHILD_LOOP" in prompt and plugin.REDIRECT_FIELD in json.dumps(msgs):
+            want = None
         child = "TE_CHILD_READ" in prompt and not done
         call = bool(req.get("tools") and (delegate or child or (want and done < int(want.group(1)))))
         if call:
@@ -1403,7 +1405,8 @@ class _Chat(BaseHTTPRequestHandler):
         elif delegate and call:
             delta["tool_calls"] = [{"index": 0, "id": "delegate_1", "type": "function",
                 "function": {"name": "delegate_task", "arguments": json.dumps(
-                    {"tasks": [{"goal": "TE_CHILD_READ"}]})}}]
+                    {"tasks": [{"goal": "TE_CHILD_LOOP FAIL 20" if prompt.strip() == "TE_LOOP_CHILD"
+                                else "TE_CHILD_READ"}]})}}]
         elif child and call:
             delta["tool_calls"] = [{"index": 0, "id": "read_1", "type": "function",
                 "function": {"name": "read_file", "arguments": json.dumps({"path": "marker.txt"})}}]
@@ -1545,23 +1548,88 @@ def test_real_hermes_delegation(world):
     assert session["requests"] == 4  # two parent and two child calls
 
 
+def _project_request(world, repo):
+    _Chat.requests = []
+    proc = world.run("-z", "check the project", cwd=repo, timeout=40)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    req = next(r for r in _Chat.requests if r.get("tools"))
+    return {t["function"]["name"] for t in req["tools"]}, req
+
+
+@e2e
+def test_real_hermes_auto_pruning(world):
+    repo = _repo(world.tmp / "repo")
+    world.env.update(TE_TOOLPRUNE="auto", TE_TOOLPRUNE_SESSIONS="2",
+                     TE_TOOLPRUNE_QUIET_MINUTES="0", TE_LOOPGUARD="off")
+
+    before, _ = _project_request(world, repo)
+    assert _wait(lambda: len(_sessions(world)) == 1, 10)
+    assert _project_request(world, repo)[0] == before
+    assert _wait(lambda: len(_sessions(world)) == 2, 10)
+    (state,) = world.te.rglob("untool.json")
+    applied = set(json.loads(state.read_text()).get("auto_applied", []))
+    after, _ = _project_request(world, repo)
+    assert applied and after == before - applied and "terminal" in after
+    print(f"auto: {len(before)} -> {len(after)}")
+
+
+@e2e
+def test_real_hermes_child_facts_and_redirect(world):
+    repo = _repo(world.tmp / "repo")
+    world.env.update(TE_LOOPGUARD="nudge")
+    world.run("-z", "warm up", cwd=repo)
+    (state,) = _wait(lambda: [p.parent for p in world.te.rglob("ledger.jsonl")], 15)
+    (state / "injection.json").write_text(json.dumps({
+        "rendered": "<tokeneconomizer>\n- CHILD-FACT-MARKER\n</tokeneconomizer>"}))
+    (state / "envelope.json").write_text(json.dumps({"resolved_turns": [4] * 8}))
+    _Chat.requests = []
+    _Chat.pace = 1.0
+    try:
+        proc = world.run("-z", "TE_LOOP_CHILD", cwd=repo, timeout=90)
+    finally:
+        _Chat.pace = 0
+    assert proc.returncode == 0, proc.stderr[-500:]
+    children = [r["messages"] for r in _Chat.requests if r.get("tools") and any(
+        m["role"] == "user" and "TE_CHILD_LOOP" in str(m.get("content")) for m in r["messages"])]
+    assert children, _rows(world)
+    assert any(m["role"] == "system" and "CHILD-FACT-MARKER" in str(m.get("content"))
+               for m in children[0])
+    assert any(m["role"] == "tool" and plugin.REDIRECT_FIELD in str(m.get("content"))
+               for msgs in children for m in msgs)
+    assert _wait(lambda: len(_sessions(world)) == 2, 10)
+    assert sum(s["nudges"] for s in _sessions(world)) == 1
+
+
+@e2e
+@pytest.mark.skipif(not os.environ.get("TE_REPOMAP_PYTHON"), reason="requires aider-chat")
+def test_real_hermes_generated_map(world):
+    root = world.tmp / "repo"
+    repo = _repo(root)
+    (root / "example.py").write_text("def sample_metric(value):\n    return value * 2\n")
+    (root / "main.py").write_text("from example import sample_metric\nprint(sample_metric(1))\n")
+    subprocess.run(["git", "add", "example.py", "main.py"], cwd=repo, check=True)
+    world.env.update(TE_REPOMAP="on", TE_LOOPGUARD="off", TE_REPOMAP_TIMEOUT="30")
+    assert not list(world.te.rglob("repomap.json"))
+    subprocess.run([sys.executable, plugin.BOOTSTRAP, "cli", "--host", "hermes", "repomap",
+                    "refresh"], cwd=repo, env=world.env, check=True, timeout=90)
+    (path,) = world.te.rglob("repomap.json")
+    assert "sample_metric" in json.loads(path.read_text())["map"]
+    out = world.run("-z", "Review the repository", cwd=repo, timeout=45)
+    assert out.returncode == 0, out.stderr[-500:]
+    first = next(r for r in _Chat.requests if r.get("tools"))
+    assert "sample_metric" in json.dumps(first["messages"])
+
+
 @e2e
 def test_real_hermes_pruning_and_map(world):
     repo = _repo(world.tmp / "repo")
     world.env.update(TE_TOOLPRUNE="propose", TE_LOOPGUARD="off", TE_REPOMAP="on")
 
-    def run():
-        _Chat.requests = []
-        proc = world.run("-z", "check the project", cwd=repo, timeout=30)
-        assert proc.returncode == 0, proc.stderr[-500:]
-        req = next(r for r in _Chat.requests if r.get("tools"))
-        return {t["function"]["name"] for t in req["tools"]}, req
-
     def te(action, name):
         subprocess.run([sys.executable, plugin.BOOTSTRAP, "cli", "--host", "hermes",
                         "toolprune", action, name], cwd=repo, env=world.env, check=True)
 
-    before, _ = run()
+    before, _ = _project_request(world, repo)
     (state,) = _wait(lambda: [p.parent for p in world.te.rglob("untool.json")], 12)
     catalog = json.loads((state / "untool.json").read_text())["catalog_tools"]
     assert "terminal" in before and "terminal" in catalog
@@ -1570,12 +1638,12 @@ def test_real_hermes_pruning_and_map(world):
     (state.parent / "repomap.json").write_text(json.dumps({
         "map": "map_marker.py: ExampleSymbol", "tokens_budget": 2048}))
     te("apply", name)
-    after, req = run()
+    after, req = _project_request(world, repo)
     assert after == before - {name}
     print(f"Hermes request tools: {len(before)} -> {len(after)} ({name} removed)")
     assert "map_marker.py" in json.dumps(req["messages"])
     te("restore", name)
-    assert run()[0] == before
+    assert _project_request(world, repo)[0] == before
 
 
 @e2e
