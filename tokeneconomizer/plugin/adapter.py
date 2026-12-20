@@ -112,6 +112,7 @@ class LiveAdapter:
         self.repo_root = repo_root
         self.vocabulary = vocabulary
         self.catalog = dict(catalog or {})
+        self.extra_used = ()
         self.protect = tuple(protect)
 
     # ---- trajectory reading ----
@@ -119,7 +120,10 @@ class LiveAdapter:
         return trace.load_trajectory(path)
 
     def tool_usage(self, path):
-        return self.host.tool_usage(path)
+        usage = self.host.tool_usage(path)
+        for name in self.extra_used:  # Delegates need not expose their transcripts to the parent.
+            usage.setdefault(name, 1)
+        return usage
 
     def parse_catalog(self, run_dir_path, agent):
         return self.parse_catalog_with_source(run_dir_path, agent)[0]
@@ -144,6 +148,11 @@ class LiveAdapter:
     # ---- tool pruning ----
     def protected_tools(self):
         extra = COPILOT_PROTECTED if self.host.name == "copilot" else frozenset()
+        if self.host.name == "hermes":
+            extra = {"terminal", "read_file", "write_file", "patch", "search_files", "execute_code",
+                     "tool_call", "hermes_tool_search", "tool_describe", "delegate_task", "clarify",
+                     "skills_list", "skill_view", "web_search", "web_extract", "todo_list",
+                     "bash", "read", "write", "edit", "grep", "apply_patch"}
         return _Protected(PROTECTED_TOOLS | INTERACTIVE_PROTECTED | extra, self.protect)
 
     def inapplicable_tools(self):

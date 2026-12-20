@@ -599,8 +599,12 @@ def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None
             # An earlier session is scored against the tools its own log shows (used, listed),
             # never today's catalog: a tool installed since would count as unused in it.
             catalog = {} if imported else load_catalog(ctx.root, ctx.host.name)
+            if ctx.host.name == "hermes":
+                catalog = dict.fromkeys(sess.get("hermes_catalog", ()), "")
             adapter = LiveAdapter(ctx.host, ctx.repo.root, vocabulary=ctx.config.vocabulary,
                                   catalog=catalog, protect=ctx.config.toolprune_protect)
+            if ctx.host.name == "hermes":
+                adapter.extra_used = sess.get("hermes_used", ())
             facts_run = run_dir
             scoped = (ctx.host.name == "claude" and ctx.config.microskills_repo_scope
                       and ctx.config.microskills != "off")
@@ -633,13 +637,15 @@ def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None
                 record["cache_creation_1h_input_tokens"] = usage["cache_creation_1h_input_tokens"]
             record["effective_tokens"], record["priced_by"] = eff, priced_by
         turns = sess.get("turns") or []
+        applied = []
+        if not imported:
+            applied = (sess.get("hermes_removed", []) if ctx.host.name == "hermes" else
+                       denylist.applied_for(ctx.store, ctx.repo.root, ctx.host.name))
         record.update({
             "turns": len(turns),
             "nudges": int(sess.get("nudges", 0)), "aborts": int(sess.get("aborts", 0)),
             "injected_chars": int(sess.get("injected_chars", 0)),
-            # A session from before the plugin ran under no deny list of its.
-            "untool_applied": [] if imported else denylist.applied_for(
-                ctx.store, ctx.repo.root, ctx.host.name),
+            "untool_applied": applied,
             "overhead": {
                 "optimizer_tokens": ((record.get("injection") or {}).get("optimizer_tokens")
                                      or 0),

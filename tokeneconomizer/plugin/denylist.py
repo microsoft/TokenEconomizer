@@ -74,7 +74,7 @@ MARK = "# tokeneconomizer"
 
 
 def supports(host):
-    return host in _SETTINGS
+    return host == "hermes" or host in _SETTINGS
 
 
 def unit(host, plural=False):
@@ -83,6 +83,9 @@ def unit(host, plural=False):
 
 
 def settings_path(repo_root, host="claude"):
+    # Hermes has no settings file: key the private applied ledger by checkout.
+    if host == "hermes":
+        return repo_root
     return os.path.join(repo_root, _SETTINGS.get(host, SETTINGS_REL))
 
 
@@ -556,6 +559,10 @@ def codex_project_trusted(repo_root, env=None):
 # ---- dispatch ------------------------------------------------------------------------------
 def apply(repo_root, tools, store, host="claude"):
     """Write `tools` (tools, capabilities or MCP servers, by host). Returns those newly added."""
+    if host == "hermes":
+        mine = set(applied_for(store, repo_root, host))
+        _record(store, mine.union(tools), repo_root)
+        return sorted(set(tools) - mine)
     if host == "codex":
         return _apply_codex(repo_root, tools, store)
     return _apply_json_list(repo_root, tools, store, host)
@@ -563,6 +570,11 @@ def apply(repo_root, tools, store, host="claude"):
 
 def restore(repo_root, store, tools=None, host="claude"):
     """Remove entries this plugin added (all of them, or just `tools`). Returns removed."""
+    if host == "hermes":
+        mine = set(applied_for(store, repo_root, host))
+        removed = mine.intersection(tools) if tools else mine
+        _record(store, mine - removed, repo_root)
+        return sorted(removed)
     if host == "codex":
         return _restore_codex(repo_root, store, tools)
     return _restore_json_list(repo_root, store, tools, host)

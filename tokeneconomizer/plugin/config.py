@@ -417,10 +417,12 @@ def _old_names_first(items):
     return sorted(items, key=lambda kv: canonical(kv[0]) == kv[0])
 
 
-def load_config(root, repo_dir=None, env=None):
+def load_config(root, repo_dir=None, env=None, *, host=None):
     """Merge defaults, the global file, the repository file and the environment."""
     env = os.environ if env is None else env
     cfg = LiveConfig()
+    if host == "hermes":     # Existing installs must opt in to request rewriting.
+        cfg.toolprune = "off"
     for label, path in (("global", os.path.join(root, "config.json")),
                         ("repo", os.path.join(repo_dir, "config.json") if repo_dir else None)):
         if path:

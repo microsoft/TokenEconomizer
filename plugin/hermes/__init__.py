@@ -38,8 +38,8 @@ session with none is not followed yet, and is looked at again at its next hook, 
 be given a directory later; any other session without one is not followed. A `cron` run is one
 turn, so it ends with it, as `hermes -z` does. Sessions of the plugin's own side calls run in this
 same gateway as `--source tool` and `TE_SIDECALL` cannot reach them, and a session whose row cannot
-be read is not followed, so both stay out. Subagents (`subagent`) are not followed: the fold
-prices a session with its subagents, and a child of its own would count them twice. ACP is not
+be read is not followed, so both stay out. Subagents share their parent's facts, tools and guard;
+only the parent folds, so the child is not billed twice. ACP is not
 followed either; its session boundaries have not been verified here.
 
 `/te` runs the command line (`te --host hermes ...`) where Hermes has `register_command`, in the
@@ -224,6 +224,7 @@ class Bridge:
         self.home = home
         self.session_cwd = session_cwd
         self.sessions = {}                     # any id of a followed session -> its record
+        self.children = {}  # child id -> (root record, parent turn)
         self.ignored = set()
         self.guard = threading.Lock()
 
@@ -300,10 +301,59 @@ class Bridge:
     def _start(self, rec, source):
         rec["started"] = True
         out = self._send(rec, "SessionStart", source=source)
-        return (out.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        rec["facts"] = (out.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        rec.pop("deny", None)
+        if "hermes_deny" in out:
+            rec["deny"] = frozenset(out["hermes_deny"])
+        return rec["facts"]
 
     # -- Hermes's hooks ----------------------------------------------------------------------
+    def subagent_start(self, parent_session_id="", child_session_id="", parent_turn_id="", **_):
+        if not child_session_id or disabled():
+            return
+        with self.guard:
+            parent = self.children.get(parent_session_id)
+        rec, turn = parent or (self.session(parent_session_id), parent_turn_id)
+        if rec is not None:
+            with self.guard:
+                self.children[child_session_id] = (rec, turn)
+
+    def subagent_stop(self, child_session_id="", **_):
+        with self.guard:
+            self.children.pop(child_session_id, None)
+
+    def llm_request(self, request=None, session_id="", **_):
+        # Never change Hermes's cached definitions, forced calls, or non-function tools.
+        tools = request.get("tools") if isinstance(request, dict) else None
+        if not isinstance(tools, list) or not tools or disabled():
+            return None
+        with self.guard:
+            rec = self.children.get(session_id, (None,))[0] or self.sessions.get(session_id)
+        if not rec or "deny" not in rec:
+            return None
+        names = []
+        for tool in tools:
+            if not isinstance(tool, dict) or tool.get("type", "function") != "function":
+                names.append(None)
+                continue
+            spec = tool.get("function", tool)
+            name = spec.get("name") if isinstance(spec, dict) else None
+            names.append(name if isinstance(name, str) else None)
+        with self.guard:
+            rec.setdefault("catalog", set()).update(filter(None, names))
+            if not rec["deny"] or request.get("tool_choice") not in (None, "auto"):
+                return None
+            kept = [tool for tool, name in zip(tools, names) if name not in rec["deny"]]
+            if not kept or len(kept) == len(tools):
+                return None
+            rec.setdefault("removed", set()).update(rec["deny"].intersection(names))
+        return {"request": dict(request, tools=kept)}
+
     def section(self, info):
+        with self.guard:
+            child = self.children.get((info or {}).get("session_id"))
+        if child and not disabled():
+            return child[0].get("facts", "")
         rec = self.session((info or {}).get("session_id"))
         if rec is None:
             return ""
@@ -330,7 +380,11 @@ class Bridge:
 
     def transform_tool_result(self, tool_name="", args=None, result=None, session_id="",
                               turn_id="", tool_call_id="", status=None, error_message=None, **_):
-        rec = self.session(session_id)
+        if disabled():
+            return None
+        with self.guard:
+            child = self.children.get(session_id)
+        rec, turn_id = child or (self.session(session_id), turn_id)
         if rec is None or not isinstance(result, str):
             return None
         # A model's parallel calls arrive together, and a session's guard state is read, changed
@@ -338,6 +392,8 @@ class Bridge:
         if not rec["lock"].acquire(timeout=LOCK_TIMEOUT_S):
             return None
         try:
+            if "deny" in rec and isinstance(tool_name, str) and tool_name:
+                rec.setdefault("used", set()).add(tool_name)
             out = self._send(rec, "PostToolUse", prompt_id=str(turn_id), tool_name=tool_name,
                              tool_use_id=tool_call_id, tool_input=args or {}, tool_response={
                                  "content": result, "status": status, "error": error_message})
@@ -370,7 +426,12 @@ class Bridge:
     def _end(self, rec, reason):
         if rec["started"]:
             rec["started"] = False
-            self._send(rec, "SessionEnd", reason=reason)
+            with self.guard:
+                for key in [k for k, (r, _) in self.children.items() if r is rec]:
+                    del self.children[key]
+                stats = {"hermes_" + k: sorted(rec[k]) for k in ("catalog", "used", "removed")
+                         if k in rec}
+            self._send(rec, "SessionEnd", reason=reason, **stats)
 
     def on_session_finalize(self, session_id=None, reason="", **_):
         rec = self.session(session_id)
@@ -454,6 +515,10 @@ def register(ctx):
     ctx.register_system_prompt_section(SECTION_ID, bridge.section, position="after_memory",
                                        max_chars=4000)
     ctx.register_hook("pre_llm_call", bridge.pre_llm_call)
+    ctx.register_hook("subagent_start", bridge.subagent_start)
+    ctx.register_hook("subagent_stop", bridge.subagent_stop)
+    if hasattr(ctx, "register_middleware"):
+        ctx.register_middleware("llm_request", bridge.llm_request)
     ctx.register_hook("transform_tool_result", bridge.transform_tool_result)
     ctx.register_hook("on_session_end", bridge.on_session_end)
     ctx.register_hook("on_session_finalize", bridge.on_session_finalize)

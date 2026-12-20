@@ -64,7 +64,7 @@ class LiveContext:
             unsettled = (cwd, session_id)
         base = repo_state_dir(repo, host.name, env)
         ctx = cls(host=host, repo=repo, root=root, store=Store(base),
-                  config=load_config(root, repo_dir=os.path.dirname(base), env=env), env=env,
+                  config=load_config(root, repo_dir=os.path.dirname(base), env=env, host=host.name), env=env,
                   unsettled=unsettled)
         set_tool_roles(ctx.config.tool_roles)
         if settle:
@@ -81,7 +81,7 @@ class LiveContext:
         if repos.settle(self.root, self.host.name, self.repo, cwd, self.env, session_id=sid):
             # A merge may have brought this repository its settings file.
             self.config = load_config(self.root, repo_dir=os.path.dirname(self.store.base),
-                                      env=self.env)
+                                      env=self.env, host=self.host.name)
             set_tool_roles(self.config.tool_roles)
 
     def spawn(self, argv, log_name):
