@@ -506,7 +506,9 @@ class TurnGuard:
 
     # ---- the judge, rate-limited with backoff exactly as NudgeGuard._sampled_judge ----
     def _backoff(self, v):
-        if v and v.get("stuck") is False:
+        # No verdict (the judge failed, or its account is at a usage limit) backs off too:
+        # retrying it at the fastest rate started it thousands of times in a day (#437).
+        if not v or v.get("stuck") is False:
             self.judge_gap = min(self.JUDGE_MAX_GAP, self.judge_gap + self.JUDGE_BASE_GAP)
         else:
             self.judge_gap = self.JUDGE_BASE_GAP

@@ -151,7 +151,8 @@ class LiveController:
 
         pause = sidecall.paused(self.host.name, self.ctx.root)
         calls_a_model = "distiller" in self.cfg.microskills or self.cfg.loopguard != "off"
-        if (pause and calls_a_model and not self.cfg.shadow
+        # A usage-limit pause lifts itself, so it needs no "config set ... tries again" notice.
+        if (pause and calls_a_model and not self.cfg.shadow and not pause.get("until")
                 and seen.get("sidecall_paused") != pause["at"]):
             # Pi answers with `/login` too when the model's provider is one this call did not
             # load, so its notice names the settings for that.

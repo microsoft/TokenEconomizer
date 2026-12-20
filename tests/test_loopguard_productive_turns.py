@@ -46,7 +46,7 @@ def test_a_claude_code_shell_success_exited_zero_where_that_status_covers_it():
     assert h.tool_call(_claude_success("python repro.py 2>&1 | tail", "Traceback"))[3] is None
     assert h.tool_call(_claude_success("npm test", "", interrupted=True))[3] is None
     assert h.tool_call({"hook_event_name": "PostToolUse", "tool_name": "Read",
-                        "tool_input": {"file_path": "/r/a.ts"}, "tool_response": "x"})[3] is None
+                        "tool_input": {"file_path": "/r/a.ts"}, "tool_response": "x"})[3] == 0
 
 
 def test_green_playwright_runs_are_not_failures_whatever_libuv_prints():
@@ -161,3 +161,30 @@ def test_successful_claude_edits_of_files_containing_assert_or_failed_are_not_er
     name, args, text, code = h.tool_call(failure)
     g.fold(name, args, text, code)
     assert g.whole.error_outputs == 1
+
+
+SESSIONS = '[\n  {\n    "title": "x",\n    "state": "failed"\n  }\n]'
+
+
+def test_a_successful_mcp_call_whose_data_says_failed_is_not_a_failure():
+    """#437: a desktop-app mod polls an MCP tool whose rows carry `"state": "failed"`."""
+    h = hosts.ClaudeCode()
+    ok = {"hook_event_name": "PostToolUse", "tool_name": "mcp__ccd_session_mgmt__list_sessions",
+          "tool_input": {"limit": 50}, "tool_response": [{"type": "text", "text": SESSIONS}]}
+    g = TurnGuard()
+    for _ in range(3):
+        name, args, text, code = h.tool_call(ok)
+        assert code == 0
+        g.fold(name, args, text, code)
+    assert g.whole.error_outputs == 0 and g.whole.repeated_fail_sigs == 0
+    failure = {"hook_event_name": "PostToolUseFailure", "tool_name": ok["tool_name"],
+               "tool_input": {"limit": 50}, "error": "Error: MCP server failed to respond"}
+    name, args, text, code = h.tool_call(failure)
+    assert code is None
+    g.fold(name, args, text, code)
+    assert g.whole.error_outputs == 1
+
+
+def test_a_success_marked_as_an_error_is_still_read_by_its_markers():
+    assert hosts.claude_success_code("mcp__x__y", {}, {"isError": True}) is None
+    assert hosts.claude_success_code("mcp__x__y", {}, {"is_error": True}) is None

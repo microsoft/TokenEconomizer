@@ -150,7 +150,8 @@ def _status_explanations(ctx, inj, unt, tracker, applied):
         if "distiller" in cfg.microskills and paused:
             notes["microskills"] += "; model proposer paused"
     elif "distiller" in cfg.microskills and paused:
-        notes["microskills"] = f"model proposer paused after a sign-in failure; {facts_detail}"
+        notes["microskills"] = (f"model proposer paused after {sidecall.pause_cause(paused)}; "
+                                f"{facts_detail}")
     elif not inj:
         notes["microskills"] = "no learning snapshot recorded for this agent/repository yet"
     else:
@@ -207,7 +208,8 @@ def _status_explanations(ctx, inj, unt, tracker, applied):
         notes["loopguard"] = (f"learning baseline: {len(tracker.resolved_turns)}/"
                               f"{tracker.min_samples} ended-green turns")
     elif paused:
-        notes["loopguard"] = "judge calls paused after a sign-in failure; backstop remains active"
+        notes["loopguard"] = (f"judge calls paused after {sidecall.pause_cause(paused)}; "
+                              "backstop remains active")
     else:
         notes["loopguard"] = "baseline ready; per-turn reasons cannot be inferred from these totals"
     return notes
@@ -1007,7 +1009,12 @@ def cmd_doctor(args):
     ctx = _ctx(args)          # the per-agent lines below read the settings in effect
     for h in agents:
         pause = sidecall.paused(h, root)
-        if pause:
+        if pause and pause.get("until"):
+            print(f"{h:11s} model calls paused since "
+                  f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(pause['at']))}: "
+                  f"`{sidecall.call_name(h)}` reported a usage limit; tried again from "
+                  f"{time.strftime('%H:%M', time.localtime(pause['until']))}")
+        elif pause:
             print(f"{h:11s} model calls paused since "
                   f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(pause['at']))}: "
                   f"`{sidecall.call_name(h)}` said it is not signed in"

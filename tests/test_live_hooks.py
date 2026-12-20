@@ -1354,6 +1354,24 @@ def test_only_a_signed_out_answer_pauses_the_model_calls(env, monkeypatch):
     assert sidecall.resume("claude") and sidecall.paused("claude") is None
 
 
+def test_a_usage_limit_pauses_the_model_calls_until_it_has_had_time_to_reset(env, monkeypatch):
+    """#437: an account at its usage limit fails every side call the same way."""
+    import subprocess
+    import time
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", env["TOKENECONOMIZER_HOME"])
+    limit = '{"type":"error","error":{"type":"api_error","api_error":"usage_limit_reached"}}'
+    sidecall._no_reply("claude", subprocess.CompletedProcess([], 1, limit, ""))
+    pause = sidecall.paused("claude")
+    assert pause and pause["until"] - pause["at"] == sidecall.LIMIT_PAUSE_S
+    assert sidecall.pause_cause(pause) == "a usage limit"
+    later = pause["until"] + 1
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert sidecall.paused("claude") is None
+    sidecall._no_reply("claude", subprocess.CompletedProcess([], 1, "", "Please run /login"))
+    assert sidecall.pause_cause(sidecall.paused("claude")) == "a sign-in failure"
+
+
 PI_NO_PROVIDER = ("No API key found for the selected model.\n\nUse /login to log into a provider "
                   "via OAuth or API key. See:\n  /pi/docs/providers.md\n  /pi/docs/models.md")
 

@@ -361,11 +361,18 @@ def claude_success_code(name, args, resp=None):
     and gives a success no status, so the loop guard read the output's markers instead: a
     passing Playwright run whose exit prints libuv's "Assertion failed", or source read with
     `cat` that mentions an `Error`, counted as failing (#128). 0 when that status covers the work
-    the command ran (`loopguard.exit_status_covers`); else None, and the markers decide."""
+    the command ran (`loopguard.exit_status_covers`); else None, and the markers decide.
+
+    Any other tool's failure is reported the same way, so a call of one that came back as a
+    success is one, whatever its output says: an MCP tool listing sessions, one of them
+    `"state": "failed"`, counted as a repeated failure on every poll (#437)."""
     from ..loopguard.state import canon_tool
     from ..loopguard.turn import exit_status_covers
-    if canon_tool(name) != "bash" or (isinstance(resp, dict) and resp.get("interrupted")):
+    if isinstance(resp, dict) and (resp.get("interrupted") or resp.get("is_error")
+                                   or resp.get("isError")):
         return None
+    if canon_tool(name) != "bash":
+        return 0
     cmd = args.get("command") if isinstance(args, dict) else None
     return 0 if exit_status_covers(cmd) else None
 

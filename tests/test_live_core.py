@@ -1075,6 +1075,21 @@ def test_a_productive_verdict_backs_the_judge_off():
     assert g.judge_gap == g.JUDGE_BASE_GAP * 2 and g.judge_pending is None
 
 
+def test_a_judge_that_gives_no_verdict_is_backed_off_not_retried_at_once():
+    """#437: at a usage limit every judge call answers nothing; it was retried at the fastest
+    rate, thousands of times a day."""
+    g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
+    _spin(g, j, 7)
+    j.verdict = {}                                   # the job came back with no verdict
+    assert _spin(g, j, 1) == [None]
+    assert g.judge_gap == g.JUDGE_BASE_GAP * 2
+    for _ in range(3):
+        g._backoff(None)
+    assert g.judge_gap == g.JUDGE_MAX_GAP
+    g._backoff({"stuck": True, "confidence": 0.9})
+    assert g.judge_gap == g.JUDGE_BASE_GAP
+
+
 def test_a_job_that_never_answers_stops_blocking_the_next_one():
     g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
     _spin(g, j, 7)
