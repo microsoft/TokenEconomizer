@@ -205,6 +205,14 @@ def _tool_of(form):
     return form.split()[-1].rsplit("/", 1)[-1] if form and form.split() else ""
 
 
+def _tools_of(o):
+    """The executables an observation shows running: the one its form names by its last word
+    (`python -m pytest` runs `pytest`), and the command it started (`make lint` runs `make`,
+    `npm run build` runs `npm`), whose subcommand is the form's last word."""
+    head = (o.head or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return {t for t in (_tool_of(o.form), head) if t}
+
+
 def _moves_shell(form):
     return form.startswith("cd ") and " && " in form
 
@@ -432,7 +440,7 @@ class EnvFactsDistiller(Forgetting):
                         and o.outcome == "command_missing" and o.not_found
                         and is_bare(o.form) and " " not in o.form and o.form not in repaired):
                     missing.setdefault(o.form, o.intent)
-            worked = {_tool_of(o.form) for o in obs if form_worked(o)}
+            worked = {t for o in obs if form_worked(o) for t in _tools_of(o)}
             for tool, intent in missing.items():
                 if tool in worked:
                     continue
@@ -442,7 +450,7 @@ class EnvFactsDistiller(Forgetting):
                                               params={"tool": tool, "intent": intent})
             for f in [x for x in self.facts.values() if x.family == "absent_tool"]:
                 tool = f.params["tool"]
-                seen = [o for o in obs if _tool_of(o.form) == tool]
+                seen = [o for o in obs if tool in _tools_of(o)]
                 contradicted = tool in repaired or any(form_worked(o) for o in seen)
                 missing_now = any(o.outcome == "command_missing" and o.not_found
                                   and o.form == tool and is_bare(o.form) for o in seen)
