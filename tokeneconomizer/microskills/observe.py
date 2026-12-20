@@ -774,7 +774,9 @@ def label_rule(a, b):
 
 def _env_calls(cmd, out, success):
     """What one call says about environment variables: those its output asks for, and those
-    its command sets (inline, exported or in the code it runs)."""
+    its command sets (inline, exported or in the code it runs). An agent's shell wrapper
+    (`bash -lc '<cmd>'`) is read past, as when the command is classified."""
+    cmd = unwrap(cmd)
     sets = {m.group(1): m.group(3) for m in _ENV_PREFIX_RE.finditer(cmd)}
     sets.update({m.group(1): m.group(2) for m in _ENV_INCODE_RE.finditer(cmd)})
     return {"need": sorted(set(_ENV_NEED_RE.findall(out or ""))), "sets": sets,
