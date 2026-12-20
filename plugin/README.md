@@ -528,6 +528,12 @@ on 1.0.3, against the real gateway with a scripted model but not in the app itse
 #402). The gateway and `cron` sessions have been exercised against a recorded `state.db` and not
 against a live platform. Where Hermes has `register_command`, `/te` runs the command line below.
 
+For tool pruning, repository maps or subagent usage tracking, see the separately maintained
+[DylDigitals adapter for Hermes](https://github.com/DylDigitals/tokeneconomizer-for-hermes).
+Its [feature matrix](https://github.com/DylDigitals/tokeneconomizer-for-hermes/blob/main/MATRIX.md)
+lists runtime limits, including no tool pruning under `codex_app_server`. The instructions below
+are for the plugin in this repository.
+
 **1. Install.** Link the plugin directory, keeping it next to `scripts/` and `lib/`, enable it, and
 restart the gateway, which is what runs your sessions:
 
