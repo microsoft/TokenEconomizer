@@ -99,7 +99,7 @@ Each slash command costs one model turn; the same commands are free from a termi
 ([Commands](#commands)). To try the plugin for one session without installing it:
 `claude --plugin-dir /path/to/TokenEconomizer/plugin`.
 
-**Update.** `git pull` in the clone, then start a new session (or `/reload-plugins`): Claude Code
+**Update.** `te update` in the clone, then start a new session (or `/reload-plugins`): Claude Code
 runs the plugin straight from the clone. If `/tokeneconomizer:status` still shows the old
 behaviour, run `claude plugin update tokeneconomizer@tokeneconomizer`.
 
@@ -160,7 +160,7 @@ for `codex resume` and sends no session end, so the plugin learns from it at a l
 start, once it has been quiet for ten minutes. `codex exec` sessions are learned from as they
 end.
 
-**Update.** `git pull` in the clone, then `codex plugin add tokeneconomizer@tokeneconomizer`
+**Update.** `te update` in the clone, then `codex plugin add tokeneconomizer@tokeneconomizer`
 again to refresh Codex's installed copy. Your hook approval is kept unless the update changed the
 hooks themselves; then Codex asks again (**Hooks need review**, or `/hooks`).
 
@@ -286,7 +286,7 @@ A turn that is still stuck after the loop guard's
 redirect shows "● TokenEconomizer: …" in the conversation (and on stdout under `copilot -p`); press
 **Esc** twice to interrupt it, or Ctrl+C to end a `copilot -p` run.
 
-**Update.** `git pull` in the clone; Copilot loads the plugin from it, so nothing else is needed.
+**Update.** `te update` in the clone; Copilot loads the plugin from it, so nothing else is needed.
 
 **Uninstall.**
 
@@ -352,7 +352,7 @@ pi install git:github.com/microsoft/TokenEconomizer
 (Over SSH: `pi install git:git@github.com:microsoft/TokenEconomizer`. From a clone:
 `pi install /path/to/TokenEconomizer`.) On Pi 0.99.x, install nothing: clone the repository and
 start each session with `pi --extension /path/to/TokenEconomizer/plugin/pi/tokeneconomizer.ts`,
-using your clone's full path; `git pull` in the clone updates it.
+using your clone's full path; `te update` in the clone updates it.
 
 **2. Check it.** Start a new Pi session and type `/te status`. The commands are `/te status`,
 `/te microskills`, `/te config …` and `/te repos`; from a terminal, inside the repository,
@@ -866,6 +866,7 @@ repository is not used by Codex there), while settings are shared by every agent
 | `repos migrate` | file state an earlier version recorded under the repository it belongs to (runs by itself, once, after an upgrade) |
 | `repos merge KEY [INTO]` | merge one repository's state into another's (default: this one), for state whose checkouts are gone |
 | `doctor` | check Python, the state directory, the agents found, how this directory was identified, and the error log |
+| `update` | fast-forward this clone from its remote (refusing a dirty or non-Git install), refresh the installed launchers, and print old and new commits |
 | `feedback` | three questions for the authors (share a counts-only summary of what the plugin did in this repository? is it useful? a comment); sent only if you choose Share. `--send --useful ANSWER [--comment-stdin]` sends without asking (ANSWER: `yes`, `somewhat`, `no`, `cant-tell`); without `--send`, a link to the form with everything filled in, opened in your browser ([Feedback](../README.md#feedback)) |
 
 How to run them:
@@ -886,6 +887,8 @@ How to run them:
 `doctor`, `history`, `repomap` and `microskills forget`/`unforget` run from a terminal (or as `/te …` on
 Pi); there is no slash command or Codex skill for them. Quote a fact id that holds spaces or shell
 characters: `te microskills forget 'form_repair:run_tests:pytest -q'`.
+`update` likewise runs from a terminal, in the clone it should update (`te update` finds it through
+`TE_PLUGIN_ROOT`, which the bootstrap sets).
 
 Inside an agent, each command is one model turn; from a terminal it costs nothing. Codex asks
 before a command that changes something (`config set`, `toolprune restore`, `feedback`, ...),
