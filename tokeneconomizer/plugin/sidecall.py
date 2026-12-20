@@ -94,6 +94,11 @@ def _env():
 # What a CLI says when it is not signed in -- Copilot's "To authenticate, ... run the '/login'
 # command" under BYOK, Claude Code's "Please run /login".
 _SIGNED_OUT_RE = re.compile(r"To authenticate|/login\b|\b[Nn]ot (?:logged|signed) in")
+# What a CLI says when the account is at its usage limit -- Claude Code's
+# `"api_error":"usage_limit_reached"` (#437). Every call fails the same way until the limit
+# resets, so this pauses the calls too, but only for LIMIT_PAUSE_S: then they are tried again.
+_LIMIT_RE = re.compile(r"usage_limit_reached|usage limit reached", re.I)
+LIMIT_PAUSE_S = 3600
 
 
 def _log(text):
@@ -135,20 +140,27 @@ def _noted(host, call):
 def _no_reply(host, out):
     """Note a side call that came back empty, which nothing else would show -- as under
     Copilot's BYOK, which does not pass the provider's variables to the hooks that start it.
-    A CLI that said it is not signed in pauses the host's side calls."""
+    A CLI that said it is not signed in pauses the host's side calls; one at its usage limit
+    pauses them for LIMIT_PAUSE_S."""
     import time
     from .paths import state_root
     stderr = getattr(out, "stderr", "") or ""
     # Hermes says why on stdout, with a non-zero exit.
+    said = stderr + (getattr(out, "stdout", "") or "")
     tail = " ".join((stderr + " " + (getattr(out, "stdout", "") or "")).split())[-300:]
     _log(f"sidecall {host}: no reply (exit {getattr(out, 'returncode', '?')}) {tail}\n")
     try:
         root = state_root()
-        if _SIGNED_OUT_RE.search(stderr + (getattr(out, "stdout", "") or "")):
+        limited = _LIMIT_RE.search(said)
+        if limited or _SIGNED_OUT_RE.search(said):
+            now = time.time()
+            rec = {"at": now, "reason": tail[-200:]}
+            if limited:
+                rec["until"] = now + LIMIT_PAUSE_S
             path = _pause_path(host, root)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"at": time.time(), "reason": tail[-200:]}, fh)
+                json.dump(rec, fh)
     except OSError:
         pass
 
@@ -160,13 +172,25 @@ def _pause_path(host, root=None):
 
 def paused(host, root=None):
     """The pause on this host's side calls ({"at", "reason"}) since its CLI said it is not
-    signed in, or None. `te config set` of `microskills` or `loopguard` lifts it (`resume`)."""
+    signed in, or None. `te config set` of `microskills` or `loopguard` lifts it (`resume`).
+    A pause for a usage limit also has "until", and is over from then."""
+    import time
     try:
         with open(_pause_path(host, root), encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError):
         return None
-    return d if isinstance(d, dict) and d.get("at") else None
+    if not (isinstance(d, dict) and d.get("at")):
+        return None
+    until = d.get("until")
+    if isinstance(until, (int, float)) and time.time() >= until:
+        return None
+    return d
+
+
+def pause_cause(pause):
+    """What a pause from `paused` followed, for the status lines."""
+    return "a usage limit" if pause.get("until") else "a sign-in failure"
 
 
 def resume(host, root=None):

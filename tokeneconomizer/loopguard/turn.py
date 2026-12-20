@@ -506,7 +506,10 @@ class TurnGuard:
 
     # ---- the judge, rate-limited with backoff exactly as NudgeGuard._sampled_judge ----
     def _backoff(self, v):
-        if v and v.get("stuck") is False:
+        # Only a stuck verdict keeps the fastest rate. No verdict -- `llm_stuck_judge` returns
+        # stuck=None when its runner fails or the account is at a usage limit -- backs off too:
+        # retried at the fastest rate, it started thousands of times in a day (#437).
+        if not v or v.get("stuck") is not True:
             self.judge_gap = min(self.JUDGE_MAX_GAP, self.judge_gap + self.JUDGE_BASE_GAP)
         else:
             self.judge_gap = self.JUDGE_BASE_GAP

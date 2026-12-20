@@ -1075,6 +1075,27 @@ def test_a_productive_verdict_backs_the_judge_off():
     assert g.judge_gap == g.JUDGE_BASE_GAP * 2 and g.judge_pending is None
 
 
+def test_a_judge_that_gives_no_verdict_is_backed_off_not_retried_at_once():
+    """#437: at a usage limit every judge call answers nothing; it was retried at the fastest
+    rate, thousands of times a day."""
+    from tokeneconomizer.loopguard.judge import llm_stuck_judge
+
+    def at_limit(prompt, model):
+        raise RuntimeError("usage_limit_reached")
+    failed = llm_stuck_judge("1: $ pytest", at_limit)
+    assert failed["stuck"] is None and failed["reason"].startswith("runner-error")
+    g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
+    _spin(g, j, 7)
+    j.verdict = failed                               # what the job hands back on a failure
+    assert _spin(g, j, 1) == [None]
+    assert g.judge_gap == g.JUDGE_BASE_GAP * 2
+    for v in (None, {}, failed):
+        g._backoff(v)
+    assert g.judge_gap == g.JUDGE_MAX_GAP
+    g._backoff({"stuck": True, "confidence": 0.9})
+    assert g.judge_gap == g.JUDGE_BASE_GAP
+
+
 def test_a_job_that_never_answers_stops_blocking_the_next_one():
     g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
     _spin(g, j, 7)
