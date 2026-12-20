@@ -37,6 +37,9 @@
     te repos merge KEY [INTO]         merge the state directory KEY into INTO (default: this
                                       repository's), for state whose checkouts are gone
     te doctor                         check the installation
+    te update                         pull the clone this plugin is installed from, refusing
+                                      dirty or non-Git installs; refreshes the installed
+                                      launchers and reports old and new commits
     te feedback                       feedback for the authors, with a summary of what it did
                                       here (counts only): in a terminal, three questions, then
                                       sent if you choose Share; `--send --useful ANSWER
@@ -1098,6 +1101,67 @@ def cmd_doctor(args):
     return 0 if ok else 1
 
 
+def _checkout():
+    """The clone `te update` pulls: the directory holding `plugin/scripts/te_bootstrap.py`.
+
+    The bootstrap sets `TE_PLUGIN_ROOT` to the plugin's own directory, so a launched `te` always
+    knows its clone; running from the repository instead, the package's location says the same.
+    None when neither names a checkout that holds the plugin (a pip install has no clone)."""
+    plugin = os.environ.get("TE_PLUGIN_ROOT")
+    root = os.path.dirname(os.path.normpath(plugin)) if plugin else None
+    if root and os.path.isfile(os.path.join(root, "plugin", "scripts", "te_bootstrap.py")):
+        return root
+    here = os.path.abspath(__file__)          # tokeneconomizer/plugin/cli.py
+    root = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+    return root if os.path.isfile(os.path.join(root, "plugin", "scripts", "te_bootstrap.py")) else None
+
+
+def cmd_update(args):
+    """Pull the clone this plugin is installed from, and refresh the installed launchers."""
+    import subprocess
+    root = _checkout()
+    if root is None:
+        print("te update: no TokenEconomizer checkout found: TE_PLUGIN_ROOT does not name one, "
+              "and the installed package has no clone of its own. Update the clone it was "
+              "installed from (or set TE_PLUGIN_ROOT to its plugin directory).")
+        return 1
+    if not paths.is_git_entry(os.path.join(root, ".git")):
+        print(f"te update: {root} is not a git checkout; update it by hand.")
+        return 1
+    git = ["git", "-C", root]
+    status = subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True,
+                            encoding="utf-8")
+    if status.returncode != 0:
+        print(f"te update: git status failed in {root}: {status.stderr.strip()}")
+        return 1
+    if status.stdout.strip():
+        print(f"te update: {root} has local changes; commit or stash them first, then run "
+              f"`te update` again.")
+        return 1
+    old = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                         encoding="utf-8")
+    if old.returncode != 0:
+        print(f"te update: {root} has no commits yet; nothing to update to.")
+        return 1
+    pull = subprocess.run(git + ["pull", "--ff-only"], capture_output=True, text=True,
+                          encoding="utf-8")
+    if pull.returncode != 0:
+        print(f"te update: git pull --ff-only failed in {root}:\n  "
+              f"{(pull.stderr or pull.stdout).strip()}")
+        return 1
+    new = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                         encoding="utf-8")
+    if old.stdout.strip() == new.stdout.strip():
+        print(f"te update: already up to date at {new.stdout.strip()[:7]}.")
+    else:
+        print(f"te update: {old.stdout.strip()[:7]} -> {new.stdout.strip()[:7]}")
+    # The pull replaced the plugin's files; the launchers the hooks keep (and `te.json` on
+    # Windows) point at them, so rewrite them now -- an open session's next hook would too.
+    if paths.ensure_launcher():
+        print("launchers refreshed.")
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="te", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1144,6 +1208,7 @@ def build_parser():
     p.add_argument("--job", required=True)
     p.set_defaults(fn=cmd_judge)
     add("doctor").set_defaults(fn=cmd_doctor)
+    add("update").set_defaults(fn=cmd_update)
     p = add("feedback")
     p.add_argument("--useful", choices=sorted(feedback.USEFUL),
                    help="your answer to \"Is TokenEconomizer genuinely useful?\"")

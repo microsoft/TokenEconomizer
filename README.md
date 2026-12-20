@@ -293,12 +293,12 @@ To update:
 
 | Agent | Update |
 |---|---|
-| Claude Code, Copilot CLI, opencode | `git pull` in the clone |
-| Factory Droid | `git pull` in the clone, then the `build_plugin.py --droid` and install lines again |
-| DeepSeek Harness (dsh) | `git pull` in the clone, then restart dsh (the plugin is linked) |
-| Hermes Agent | `git pull` in the clone, then `hermes gateway restart` |
+| Claude Code, Copilot CLI, opencode | `te update` in the clone (refuses a dirty or non-Git install, fast-forwards, refreshes the launchers, and reports old and new commits) |
+| Factory Droid | `te update` in the clone, then the `build_plugin.py --droid` and install lines again |
+| DeepSeek Harness (dsh) | `te update` in the clone, then restart dsh (the plugin is linked) |
+| Hermes Agent | `te update` in the clone, then `hermes gateway restart` |
 | Antigravity CLI | build the bundle again and `agy plugin install` it |
-| Codex | `git pull` in the clone, then the `codex plugin add` line again |
+| Codex | `te update` in the clone, then the `codex plugin add` line again |
 | Pi | `pi update --extensions` |
 
 **[`plugin/README.md`](plugin/README.md)** walks through each agent in more detail, including
@@ -326,7 +326,7 @@ have not been tested yet.
 - **Codex before 0.141.0** does not run plugin hooks at all.
 - **Pi 0.99.x**: instead of `pi install`, clone the repository and start each session with
   `pi --extension /path/to/TokenEconomizer/plugin/pi/tokeneconomizer.ts`, using your clone's
-  full path; `git pull` in the clone updates it.
+  full path; `te update` in the clone updates it.
 - **opencode** support is experimental: it was tested on 1.19.5 and 2.2.0 only, and not in the
   2.x terminal UI.
 - **Cursor Agent** support is experimental. Cursor 3.24.9 loaded the local plugin. On

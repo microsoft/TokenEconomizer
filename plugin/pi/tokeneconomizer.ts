@@ -202,6 +202,7 @@ export const TE_COMMANDS: Record<string, { actions: string[]; flags: string[] }>
   },
   config: { actions: ["show", "set", "unset"], flags: ["--global"] },
   doctor: { actions: [], flags: [] },
+  update: { actions: [], flags: [] },
   feedback: { actions: [], flags: ["--useful", "--comment-stdin", "--send", "--no-open", "--json"] },
   repos: { actions: ["list", "migrate", "merge"], flags: ["--json", "--quiet"] },
   history: { actions: ["status", "import"], flags: ["--dry-run", "--status"] },
