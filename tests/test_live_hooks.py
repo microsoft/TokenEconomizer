@@ -483,6 +483,48 @@ def test_a_hook_only_starts_the_judge_and_never_waits_for_it(env, repo, monkeypa
     assert req["id"] == spawned[0] and "NOT green" not in req["digest"]
 
 
+def test_a_late_judge_keeps_the_newer_result_and_both_calls_charged(env, repo, monkeypatch):
+    from tokeneconomizer.loopguard.turn import TurnGuard
+    from tokeneconomizer.plugin import judge as live_judge, sidecall
+    ctx = LiveContext.build(host=hosts.HOSTS["claude"](), cwd=repo, env=env)
+    judge = live_judge.AsyncJudge(ctx, "s1", 0.7)
+    old = TurnGuard(turn_key="old")
+    current = TurnGuard(turn_key="new")
+
+    def runner(prompt, model="agent"):
+        if "old digest" in prompt:
+            current._background(judge)("new digest")
+            reason = "old"
+        else:
+            reason = "new"
+        return json.dumps({"stuck": False, "confidence": 0.9, "reason": reason}), 10
+
+    monkeypatch.setattr(sidecall, "paused", lambda *a, **k: None)
+    monkeypatch.setattr(sidecall, "runner_for", lambda *a, **k: runner)
+    old._background(judge)("old digest")
+
+    assert judge.poll(old) == (False, None)
+    found, result = judge.poll(current)
+    assert found and result["reason"] == "new"
+    charged = ctx.store.read_lines("ledger.jsonl")
+    assert [row["job"] for row in charged] == [
+        current.judge_pending["id"], old.judge_pending["id"]]
+
+
+def test_judge_start_skips_when_publish_lock_is_busy(env, repo, monkeypatch):
+    from contextlib import nullcontext
+    from tokeneconomizer.loopguard.turn import TurnGuard
+    from tokeneconomizer.plugin import judge as live_judge
+    ctx = LiveContext.build(host=hosts.HOSTS["claude"](), cwd=repo, env=env)
+    judge = live_judge.AsyncJudge(ctx, "s1", 0.7)
+    spawned = []
+    monkeypatch.setattr(ctx.store, "locked", lambda name="state", timeout=10.0: nullcontext(False))
+    monkeypatch.setattr(live_judge, "spawn_job", lambda *a: spawned.append(a))
+    assert judge.start(TurnGuard(turn_key="t1"), "digest") is None
+    assert spawned == []
+    assert ctx.store.read(live_judge.REQUEST.format(sid="s1")) is None
+
+
 def _redirects(outs):
     return [i for i, o in enumerate(outs) if "hookSpecificOutput" in o]
 
