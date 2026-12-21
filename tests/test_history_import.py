@@ -225,6 +225,65 @@ def test_a_busy_repository_does_not_stop_a_scoped_import(env, repo, claude_home,
     assert "Traceback" not in log
 
 
+@pytest.mark.parametrize("mode", ["default", "live", "import"])
+def test_toolprune_scope_routes_evidence_by_call_repository(env, repo, claude_home, tmp_path,
+                                                             mode):
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    (other / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    sid = f"toolprune-scope-{mode}"
+    env["TE_MICROSKILLS"] = "off"
+    env["TE_TOOLPRUNE_EVIDENCE"] = "1"
+    env["TE_TOOLPRUNE_MIN_SESSIONS"] = "1"
+    if mode == "default":
+        env["TE_TOOLPRUNE"] = "propose"
+    else:
+        env["TE_TOOLPRUNE"] = "auto"
+        env["TE_TOOLPRUNE_REPO_SCOPE"] = "on"
+    path = history_log(
+        claude_home, repo, sid,
+        [("mixed work", [("Workflow", {}, "ran", False),
+                         ("CronCreate", {}, "ran", False)])],
+        tool_cwds=(repo, str(other)),
+        deferred=("Bash", "Read", "Workflow", "CronCreate"))
+    ctx = ctx_for(env, repo)
+
+    if mode == "import":
+        result = history.maybe_start(ctx)
+        assert result.get("imported") == 1, result
+    else:
+        live_session(ctx, sid, path)
+        assert fold.fold_session(ctx, sid)
+
+    launch = ctx.store.read("untool.json")
+    other_store = ctx_for(env, str(other)).store
+    target = other_store.read("untool.json")
+    if mode == "default":
+        assert set(launch["used_tools"]) == {"Workflow", "CronCreate"}
+        assert target is None
+        return
+
+    assert launch["used_tools"] == ["Workflow"]
+    assert target["used_tools"] == ["CronCreate"]
+    assert target["sessions"] == 1 and target["prompts"] == 1
+    assert target["proposal"] == ["Workflow"]
+    assert target["needs_apply"] == ["Workflow"]
+    assert "auto_pending" not in target
+    assert not os.path.exists(denylist.settings_path(str(other)))
+    if mode == "live":
+        assert "CronCreate" in denylist.applied_for(ctx.store, repo)
+        assert target["routed_session_ids"] == [sid]
+
+        # A live fold can retry after another repository was busy. The same routed session must
+        # not earn a second session of evidence when that retry reaches this repository.
+        repeated = tmp_path / "repeat"
+        repeated.mkdir()
+        runs = fold.scoped_facts.partition(ctx, path, str(repeated))
+        fold._fold_routed_toolprune(
+            ctx, runs, sid, {"Bash": "", "Read": "", "Workflow": "", "CronCreate": ""})
+        assert other_store.read("untool.json")["sessions"] == 1
+
+
 def start_hook(env, repo, sid, tmp_path):
     t = str(tmp_path / f"{sid}.jsonl")
     open(t, "w").close()

@@ -73,6 +73,14 @@ def test_the_repository_file_beats_the_global_one_and_the_environment_beats_both
     assert not cfg.warnings
 
 
+def test_toolprune_repo_scope_is_opt_in_and_reads_its_environment_variable(tmp_path):
+    cfg = LiveConfig()
+    assert cfg.toolprune_repo_scope is False
+    assert cfg.set("toolprune_repo_scope", "on") and cfg.toolprune_repo_scope is True
+    cfg = load_config(str(tmp_path / "home"), env={"TE_TOOLPRUNE_REPO_SCOPE": "on"})
+    assert cfg.toolprune_repo_scope is True
+
+
 def test_the_names_before_the_rename_still_work(tmp_path):
     """`inject`, `untool`, `spiral` and their settings and variables are read as the new names;
     a file holding both spellings takes the new one; writing a setting stores its new name and
