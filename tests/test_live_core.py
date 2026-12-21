@@ -1126,6 +1126,26 @@ def test_copilot_logs_read_through_the_existing_trace_seam(tmp_path):
     assert trace.copilot_session_meta(p)["cwd"] == "/w/repo"
 
 
+def test_copilot_patch_paths_reach_calls_and_turns(tmp_path):
+    from tokeneconomizer.microskills.observe import GENERIC, PYTHON_GIT, observe_task
+    patch = ("*** Begin Patch\r\n*** Update File: src/a.py\r\n@@\r\n-x\r\n+y\r\n"
+             "*** Add File: docs/café notes.md\r\n+text\r\n*** Delete File: old.py\r\n*** End Patch")
+    paths = ["src/a.py", "docs/café notes.md", "old.py"]
+    p = copilot_events(str(tmp_path / "events.jsonl"), [
+        ("apply_patch", patch, "Done.", True),
+        ("apply_patch", {"input": patch}, "Done.", True),
+        ("apply_patch", {"paths": ["other.py"]}, "Done.", True),
+        ("view", "bad arguments", "", False)])
+    (turn,) = trace.copilot_turns(p)
+    for calls in (trace.load_trajectory(p), turn):
+        assert [args["paths"] for _, args, _, _ in calls[:2]] == [paths, paths]
+        assert calls[0][1]["path"] == "src/a.py"
+        assert calls[2][1] == {"paths": ["other.py"]}
+        assert calls[3][1] == {}
+    assert observe_task(p, GENERIC)["edited"] == ["a.py", "café notes.md", "old.py", "other.py"]
+    assert observe_task(p, PYTHON_GIT)["edited"] == ["a.py", "old.py", "other.py"]
+
+
 def test_a_copilot_call_into_the_session_directory_is_the_plain_form(tmp_path):
     """Copilot's models type `cd <repo> && ` before every command: `cd /w/repo && python -m
     unittest` is the same form as the bare one."""

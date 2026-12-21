@@ -1269,6 +1269,19 @@ def test_copilot_learns_from_its_own_logs_and_injects_at_top_level(env, repo, tm
     assert len(turns) == 5 and all(t["tool_calls"] == 2 for t in turns)
 
 
+def test_copilot_folds_a_string_patch(env, repo, tmp_path):
+    from tokeneconomizer.microskills.distiller import Distiller
+    env["TE_MICROSKILLS"] = "on"
+    patch = "*** Begin Patch\n*** Add File: src/a.py\n+x = 1\n*** End Patch"
+    transcript = copilot_events(str(tmp_path / "events.jsonl"),
+                                [("apply_patch", patch, "Done.", True)], cwd=repo)
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    record = fold.fold_session(ctx, "cp1", transcript)
+    assert "error" not in record
+    assert "cp1" in ctx.store.read("folded.json")
+    assert Distiller.load(ctx.repo.label, ctx.mech_dir).window[0]["edited_files"] == ["a.py"]
+
+
 def test_copilot_folds_a_late_transcript_once(env, repo, tmp_path):
     env["TE_TOOLPRUNE"] = "propose"
     transcript = str(tmp_path / "late" / "events.jsonl")
