@@ -113,22 +113,38 @@ def hermes_home():
 
 
 def state_root():
-    return os.path.abspath(os.environ.get("TOKENECONOMIZER_HOME")
+    root = os.path.abspath(os.environ.get("TOKENECONOMIZER_HOME")
                            or os.path.join(os.path.expanduser("~"), ".tokeneconomizer"))
+    # The experimental port tracks a different core revision. Never share mutable state.
+    return os.path.join(root, "hermes-native") if os.environ.get("TE_HERMES_NATIVE_DIR") else root
+
+
+def _command(kind, env):
+    directory = env.get("TE_HERMES_NATIVE_DIR")
+    if not directory:
+        return [env.get("TE_PYTHON") or sys.executable, BOOTSTRAP, kind, "--host", "hermes"]
+    if not pathlib.Path(directory).is_absolute():
+        raise ValueError("TE_HERMES_NATIVE_DIR must be an absolute path")
+    suffix = ".exe" if os.name == "nt" else ""
+    hook, cli = (os.path.join(directory, name + suffix) for name in ("te-hook", "te"))
+    # te-hook starts its sibling te for deferred work. Don't replay a failed hook in Python.
+    if not all(os.path.isfile(p) and os.access(p, os.X_OK) for p in (hook, cli)):
+        raise ValueError("TE_HERMES_NATIVE_DIR needs executable te-hook and te")
+    env["TOKENECONOMIZER_HOME"] = state_root()
+    return [hook if kind == "hook" else cli, "--host", "hermes"]
 
 
 def dispatch(payload, cwd, mode, home):
-    """One dispatcher call; {} (no change) on any failure. Python is the one running this file,
-    which Hermes needs to be new enough, unless TE_PYTHON names another. It runs in the session's
-    directory: the gateway's own may no longer exist."""
+    """One dispatcher call in the session directory; {} (no change) on any failure."""
     if disabled():
         return {}
     env = dict(os.environ, PYTHONUTF8="1", TE_HERMES_MODE=mode, HERMES_HOME=home)
     try:
-        out = subprocess.run([os.environ.get("TE_PYTHON") or sys.executable, BOOTSTRAP, "hook",
-                              "--host", "hermes"],
+        out = subprocess.run(_command("hook", env),
                              input=json.dumps(payload), capture_output=True, encoding="utf-8",
                              errors="replace", timeout=HOOK_TIMEOUT_S, cwd=cwd, env=env, **HIDDEN)
+        if out.returncode:
+            return {}
         answer = json.loads((out.stdout or "").strip().splitlines()[-1])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return {}
@@ -438,12 +454,11 @@ def te_command(raw_args="", cwd=None):
     try:
         argv = shlex.split(raw_args or "")
         where = ["--cwd", cwd] if cwd else []
-        out = subprocess.run([os.environ.get("TE_PYTHON") or sys.executable, BOOTSTRAP, "cli",
-                              "--host", "hermes", *where, *argv],
+        env = dict(os.environ, PYTHONUTF8="1", HERMES_HOME=hermes_home())
+        out = subprocess.run([*_command("cli", env), *where, *argv],
                              cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
                              timeout=HOOK_TIMEOUT_S, stdin=subprocess.DEVNULL,
-                             env=dict(os.environ, PYTHONUTF8="1", HERMES_HOME=hermes_home()),
-                             **HIDDEN)
+                             env=env, **HIDDEN)
         return ((out.stdout or "") + (out.stderr or "")).strip() or "te: no output"
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         return f"te: {e}"
