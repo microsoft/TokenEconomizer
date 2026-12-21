@@ -34,6 +34,8 @@ person can tune by hand:
   * microskills_propose_every   -- sessions between proposer runs;
   * microskills_repo_scope      -- on Claude Code, learn a command's facts in the repository
                                    the call ran in, not the one the session started in;
+  * toolprune_repo_scope        -- on Claude Code, keep tool-use evidence in the repository
+                                   where each call ran, not the one the session started in;
   * toolprune_evidence          -- prompts a never-used tool must have stayed unused through,
                                    over at least toolprune_min_sessions sessions, before it is
                                    proposed -- or over toolprune_sessions sessions, however short;
@@ -206,6 +208,7 @@ class LiveConfig:
     microskills_max_tokens: int = 150
     microskills_propose_every: int = 3
     toolprune: str = "auto"
+    toolprune_repo_scope: bool = False
     toolprune_evidence: int = 10
     toolprune_min_sessions: int = 2
     toolprune_sessions: int = 5
@@ -386,6 +389,7 @@ _ENV = {"TE_MODE": "mode", "TE_SHADOW": "shadow",
         "TE_MICROSKILLS_MAX_TOKENS": "microskills_max_tokens",
         "TE_MICROSKILLS_PROPOSE_EVERY": "microskills_propose_every",
         "TE_TOOLPRUNE": "toolprune", "TE_TOOLPRUNE_EVIDENCE": "toolprune_evidence",
+        "TE_TOOLPRUNE_REPO_SCOPE": "toolprune_repo_scope",
         "TE_TOOLPRUNE_QUIET_MINUTES": "toolprune_quiet_minutes",
         "TE_TOOLPRUNE_MIN_SESSIONS": "toolprune_min_sessions",
         "TE_TOOLPRUNE_SESSIONS": "toolprune_sessions",

@@ -1029,9 +1029,14 @@ Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
   call in another checkout teaches that repository's micro-skills, if `envfacts` is on there,
   instead of the launch repository's. Those facts are injected only in sessions started in that
   repository; a call in a folder outside the launch checkout that is not itself a checkout
-  teaches nothing; the session's cost and its tool-pruning evidence stay with the repository it
-  started in. An import that finds another repository's micro-skills busy goes on without that
-  repository's share of the session and notes it in `errors.log`.
+  teaches nothing. An import that finds another repository's micro-skills busy goes on without
+  that repository's share of the session and notes it in `errors.log`.
+  With `toolprune_repo_scope` on (Claude Code only; off by default), tool-pruning evidence also
+  follows each call's repository. A repository with calls gets one session and one prompt of
+  evidence, so the whole session's prompt count is not repeated across repositories. A fold
+  started elsewhere stores another repository's proposal but does not write or restore that
+  checkout's deny list; a later fold started there can apply it under the usual `toolprune=auto`
+  quiet-period rules.
 * **Deny lists stay per checkout.** The clones of a repository share its evidence and proposal,
   but each has its own settings file, so `untool_applied.json` records per file what was added,
   and what the person gave back with `restore`: `toolprune: auto`, the default, never applies that

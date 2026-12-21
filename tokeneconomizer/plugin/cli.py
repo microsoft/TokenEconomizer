@@ -730,6 +730,7 @@ def _config_view(cfg):
                         "microskills_propose_every": d.pop("microskills_propose_every")},
         "toolprune": {"state": "off" if cfg.toolprune == "off" else "on",
                       "toolprune": d.pop("toolprune"),
+                      "toolprune_repo_scope": d.pop("toolprune_repo_scope"),
                       "toolprune_evidence": d.pop("toolprune_evidence"),
                       "toolprune_min_sessions": d.pop("toolprune_min_sessions"),
                       "toolprune_sessions": d.pop("toolprune_sessions"),

@@ -150,6 +150,35 @@ def _fold_routed_facts(ctx, runs, session_id, imported=False):
             _fold_microskills(target, adapter, run_dir, session_id, routed_from=ctx.repo.key)
 
 
+def _fold_routed_toolprune(ctx, runs, session_id, catalog, imported=False):
+    """Learn Claude tool-pruning evidence in each called repository, without changing its
+    deny list from a session launched elsewhere. A busy target retries a live fold; history
+    import is read once, so it records the missed share and continues."""
+    targets = []
+    for repo, run_dir in runs.items():
+        if repo.key == ctx.repo.key:
+            continue
+        store = Store(repo_state_dir(repo, ctx.host.name, ctx.env))
+        config = load_config(ctx.root, repo_dir=os.path.dirname(store.base), env=ctx.env)
+        if not config.enabled or config.toolprune == "off":
+            continue
+        target = replace(ctx, repo=repo, store=store, config=config)
+        adapter = LiveAdapter(ctx.host, repo.root, vocabulary=config.vocabulary,
+                              catalog=catalog, protect=config.toolprune_protect)
+        targets.append((repo, target, adapter, run_dir))
+
+    for repo, target, adapter, run_dir in sorted(targets, key=lambda item: item[0].key):
+        with target.store.locked("mechanisms", timeout=FOLD_LOCK_WAIT_S) as got:
+            if not got and not imported:
+                raise Busy(f"could not lock tool-pruning evidence for {repo.label}")
+            if not got:
+                _note(ctx.root, f"history import: tool-pruning evidence for {repo.label} was "
+                                f"busy; session {session_id}'s calls there were not learned")
+                continue
+            _fold_toolprune(target, adapter, run_dir, session_id, prompts=1,
+                            imported=imported, allow_apply=False, routed=True)
+
+
 def _note(root, text):
     """One entry in the plugin's errors.log, which `te doctor` shows."""
     try:
@@ -209,7 +238,7 @@ def enough_evidence(sessions, prompts, cfg, high_risk=False):
 
 
 def _fold_toolprune(ctx, adapter, run_dir, session_id, transcript=None, workdir=None,
-                    prompts=None, imported=False):
+                    prompts=None, imported=False, allow_apply=True, routed=False):
     """Tool pruning's evidence: the sessions a tool went unused (`ToolingStage`'s streaks) and
     the prompts those sessions ran (`prompt_streaks`), weighed by `enough_evidence`. A list
     applies from a later session, since a running session keeps the tools it started with.
@@ -228,6 +257,10 @@ def _fold_toolprune(ctx, adapter, run_dir, session_id, transcript=None, workdir=
     from tokeneconomizer.config import ToolingConfig
     from tokeneconomizer.toolprune import ToolingStage
     st = ctx.store.read("untool.json") or {}
+    routed_ids = [str(x) for x in st.get("routed_session_ids", []) if isinstance(x, str)]
+    if routed and str(session_id) in routed_ids:
+        return {"proposal": st.get("proposal", []),
+                "pending": bool(st.get("auto_pending")), "restored": []}
     # The stage proposes never-used tools unused for the session floor; `enough_evidence`
     # decides among them.
     stage = ToolingStage(ToolingConfig(evidence=max(1, ctx.config.toolprune_min_sessions)),
@@ -252,7 +285,8 @@ def _fold_toolprune(ctx, adapter, run_dir, session_id, transcript=None, workdir=
     # person wrote, and only in the direction of giving a tool back.
     protected = adapter.protected_tools()
     restored = []
-    if not imported and any(t in protected for t in applied) and not ctx.config.shadow:
+    if (not imported and allow_apply and any(t in protected for t in applied)
+            and not ctx.config.shadow):
         try:
             restored = denylist.restore(ctx.repo.root, ctx.store,
                                       [t for t in applied if t in protected], host=host)
@@ -301,6 +335,10 @@ def _fold_toolprune(ctx, adapter, run_dir, session_id, transcript=None, workdir=
                     "imported_prompts": int(st.get("imported_prompts", 0))
                     + ((prompts or 0) if imported else 0),
                     "live_streaks": live_streaks, "live_prompt_streaks": live_prompts})
+    if routed:
+        doc["routed_session_ids"] = (routed_ids + [str(session_id)])[-256:]
+    elif routed_ids:
+        doc["routed_session_ids"] = routed_ids[-256:]
     if host == "copilot":
         # Copilot's only persistent lever is a whole MCP server (see `denylist`).
         servers = trace.copilot_mcp_servers(ctx.env)
@@ -320,17 +358,30 @@ def _fold_toolprune(ctx, adapter, run_dir, session_id, transcript=None, workdir=
                 doc[key] = st[key]
         held = set((doc.get("auto_pending") or {}).get("items") or [])
         doc["needs_apply"] = [t for t in proposal if t not in held]
-    elif ctx.config.toolprune == "auto" and proposal and not ctx.config.shadow:
-        held = proposal
-        if imported_n:
-            # The plugin's own sessions must be enough evidence alone: what rests on history
-            # waits for `toolprune apply`.
-            held = [t for t in proposal if enough_evidence(
-                live_streaks.get(t, 0), live_prompts.get(t, 0), ctx.config,
-                high_risk=t in live_adapter.HIGH_RISK)]
+    elif ctx.config.toolprune == "auto" and not ctx.config.shadow:
+        if not allow_apply:
+            # A call made in another checkout contributes evidence there, but this fold must
+            # not write that checkout's deny list. Keep a prior pending list only while its
+            # items remain proposals, and leave new proposals for an explicit or local apply.
+            prior_pending = st.get("auto_pending") or {}
+            still_pending = [t for t in prior_pending.get("items", []) if t in proposal]
+            if still_pending:
+                doc["auto_pending"] = dict(prior_pending, items=still_pending)
+            if still_pending and st.get("auto_apply_refused"):
+                doc["auto_apply_refused"] = st["auto_apply_refused"]
+            held = set(still_pending)
             doc["needs_apply"] = [t for t in proposal if t not in held]
-        if held:
-            _hold(doc, st, held, ctx.repo.root)
+        elif proposal:
+            held = proposal
+            if imported_n:
+                # The plugin's own sessions must be enough evidence alone: what rests on history
+                # waits for `toolprune apply`.
+                held = [t for t in proposal if enough_evidence(
+                    live_streaks.get(t, 0), live_prompts.get(t, 0), ctx.config,
+                    high_risk=t in live_adapter.HIGH_RISK)]
+                doc["needs_apply"] = [t for t in proposal if t not in held]
+            if held:
+                _hold(doc, st, held, ctx.repo.root)
     if restored:
         doc["restored_protected"] = restored
     ctx.store.write("untool.json", doc)
@@ -599,25 +650,35 @@ def fold_locked(ctx, session_id, transcript_path=None, imported=False, span=None
             # An earlier session is scored against the tools its own log shows (used, listed),
             # never today's catalog: a tool installed since would count as unused in it.
             catalog = {} if imported else load_catalog(ctx.root, ctx.host.name)
-            adapter = LiveAdapter(ctx.host, ctx.repo.root, vocabulary=ctx.config.vocabulary,
-                                  catalog=catalog, protect=ctx.config.toolprune_protect)
-            facts_run = run_dir
             scoped = (ctx.host.name == "claude" and ctx.config.microskills_repo_scope
                       and ctx.config.microskills != "off")
-            if scoped:
+            scoped_toolprune = (ctx.host.name == "claude" and ctx.config.toolprune_repo_scope)
+            runs = {}
+            if scoped or scoped_toolprune:
                 runs = scoped_facts.partition(ctx, trace_path, workdir)
-                _fold_routed_facts(ctx, runs, session_id, imported=imported)
-                facts_run = runs.get(ctx.repo)
+                if scoped:
+                    _fold_routed_facts(ctx, runs, session_id, imported=imported)
+                if scoped_toolprune:
+                    catalog.update({name: "" for name in
+                                    trace.claude_deferred_tools(trace_path)})
+                    if prompts != 0:
+                        _fold_routed_toolprune(ctx, runs, session_id, catalog,
+                                               imported=imported)
+            adapter = LiveAdapter(ctx.host, ctx.repo.root, vocabulary=ctx.config.vocabulary,
+                                  catalog=catalog, protect=ctx.config.toolprune_protect)
+            facts_run = runs.get(ctx.repo) if scoped else run_dir
+            toolprune_run = runs.get(ctx.repo) if scoped_toolprune else run_dir
             with ctx.store.locked("mechanisms") as got:
-                if scoped and not got:
-                    raise Busy(f"could not lock micro-skills for {ctx.repo.label}")
+                if (scoped or (scoped_toolprune and toolprune_run is not None)) and not got:
+                    raise Busy(f"could not lock repository state for {ctx.repo.label}")
                 inj = (_fold_microskills(ctx, adapter, facts_run, session_id,
                                          injected=sess.get("injected_ids"), imported=imported)
                        if facts_run else None)
                 # A session that ran no prompt is no evidence about the tools.
-                unt = None if prompts == 0 else _fold_toolprune(
-                    ctx, adapter, run_dir, session_id, transcript=transcript,
-                    workdir=workdir, prompts=prompts, imported=imported)
+                unt = (None if prompts == 0 or not toolprune_run else _fold_toolprune(
+                    ctx, adapter, toolprune_run, session_id, transcript=transcript,
+                    workdir=workdir, prompts=1 if scoped_toolprune else prompts,
+                    imported=imported))
             record["injection"] = inj
             record["untool"] = unt
             if unt and unt.get("pending") and not imported:
