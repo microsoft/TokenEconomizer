@@ -22,6 +22,20 @@ from .jsonl import records as _copilot_events
 from .usage import FIELDS, split_by_model
 
 _COPILOT_EXIT_RE = re.compile(r"<shellId: [^>]*?completed with exit code (-?\d+)>")
+_PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File:[ \t]*(\S.*?)[ \t\r]*$",
+                            re.MULTILINE)
+
+
+def _tool_args(name, args):
+    """Copilot can log the patch itself as the arguments. Give both readers its edited paths."""
+    if name == "apply_patch" and isinstance(args, str):
+        args = {"input": args}
+    if not isinstance(args, dict):
+        return {}
+    if name == "apply_patch" and "paths" not in args and isinstance(args.get("input"), str):
+        paths = _PATCH_FILE_RE.findall(args["input"])
+        return dict(args, path=paths[0] if paths else "", paths=paths)
+    return args
 
 
 def copilot_event_calls(lines):
@@ -38,8 +52,8 @@ def copilot_event_calls(lines):
         t = ev.get("type")
         d = ev.get("data", {}) if isinstance(ev.get("data"), dict) else {}
         if t == "tool.execution_start":
-            pend[d.get("toolCallId")] = {"name": d.get("toolName"),
-                                         "args": d.get("arguments", {})}
+            name = d.get("toolName")
+            pend[d.get("toolCallId")] = {"name": name, "args": _tool_args(name, d.get("arguments"))}
         elif t == "tool.execution_complete":
             info = pend.get(d.get("toolCallId"), {"name": "?", "args": {}})
             res = d.get("result") or {}
@@ -122,9 +136,8 @@ def copilot_turns(path):
                 turns.append(cur)
             cur, pend = [], {}
         elif t == "tool.execution_start" and cur is not None:
-            pend[d.get("toolCallId")] = (str(d.get("toolName") or ""),
-                                         d.get("arguments") if isinstance(d.get("arguments"),
-                                                                          dict) else {})
+            name = str(d.get("toolName") or "")
+            pend[d.get("toolCallId")] = (name, _tool_args(name, d.get("arguments")))
         elif t == "tool.execution_complete" and cur is not None:
             name, args = pend.pop(d.get("toolCallId"), (None, None))
             if name is None:
