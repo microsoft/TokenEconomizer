@@ -3,7 +3,7 @@
 How to install and use TokenEconomizer in Claude Code, Codex, the GitHub Copilot CLI, Pi, Cursor
 (experimental), Grok Build (experimental), opencode (experimental), Hermes Agent (experimental),
 the Antigravity CLI (experimental), Factory Droid (experimental) and DeepSeek Harness (dsh,
-experimental). What the plugin does and
+experimental). For OpenClaw, see the [experimental adapter](#openclaw). What the plugin does and
 why is in the [main README](../README.md); its design and the verified behaviour of each agent are
 in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
 
@@ -11,7 +11,7 @@ in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
 - Install and use it on [Claude Code](#claude-code) · [Codex](#codex) ·
   [Copilot CLI](#copilot-cli) · [Pi](#pi) · [Cursor](#cursor) · [Grok Build](#grok-build) · [opencode](#opencode) ·
   [Hermes Agent](#hermes-agent) · [Antigravity CLI](#antigravity-cli) · [Factory Droid](#factory-droid) ·
-  [DeepSeek Harness](#deepseek-harness-dsh)
+  [DeepSeek Harness](#deepseek-harness-dsh) · [OpenClaw](#openclaw)
 - [What to expect](#what-to-expect) · [Commands](#commands) · [Settings](#settings)
 - [Repository map](#repository-map) · [Using with rtk](#using-with-rtk) ·
   [Model calls and API keys](#model-calls-and-api-keys) · [Troubleshooting](#troubleshooting)
@@ -738,6 +738,287 @@ Droid has no setting for none at all. With it off, `microskills=envfacts` still 
 (`bb18c4fc`) received the 793-character block as `hookSpecificOutput.additionalContext`, and the
 model repeated it verbatim. The hook output is covered by tests; Droid appending it to the
 model's context has now been observed.
+
+## OpenClaw
+
+The experimental adapter observes **all tools** that OpenClaw reports through
+`after_tool_call` for the agents you select. This covers direct tools and tools invoked
+through Tool Search, including tools added later. Observation requires no catalog, transcript
+access, prompt changes or model calls. Calls rejected before OpenClaw emits a hook are
+invisible. Active interventions are opt-in.
+
+**Install.** From the repository root, build a self-contained directory with Python 3.10+
+and link it into OpenClaw. Review the local plugin when prompted. Keep the linked directory
+in place and rebuild it after updating the checkout.
+
+```sh
+python3 scripts/build_plugin.py --openclaw
+openclaw plugins install --link "$PWD/dist/openclaw/tokeneconomizer"
+```
+
+**Start in observation mode.** Merge this example into `plugins.entries`, replacing
+`reader` with the agent ID. An empty agent list observes nothing.
+
+```json
+{
+  "tokeneconomizer": {
+    "enabled": true,
+    "hooks": {
+      "allowPromptModification": false,
+      "allowConversationAccess": false,
+      "allowModelRequest": false
+    },
+    "config": { "mode": "observe", "agents": ["reader"] }
+  }
+}
+```
+
+Reload the plugin and check the hooks with
+`openclaw plugins inspect tokeneconomizer --runtime --json`. In the minimal setup above
+only `after_tool_call` runs. If Python cannot be found, set `TE_PYTHON` to an absolute
+interpreter path in the gateway environment.
+
+**Read the measurements.** Open `~/.tokeneconomizer/openclaw/observations.json` (or
+`openclaw/observations.json` under `TOKENECONOMIZER_HOME`). Each agent scope has counters
+for direct and dispatched attempts, outcomes and per-tool usage. OpenClaw 2026.12.8 emits
+an extra inner event for a dispatched tool. The observer counts the outer attempt once.
+A missing result is incomplete. Repeated failures count by category within a run.
+
+A recovery means the same tool succeeded later in that run. After an unknown identifier
+or invalid arguments, the observer tracks the failed and successful input shapes. Four
+distinct confirmations teach a pattern using the micro-skill lifecycle. `matches` counts
+later failures that fit learned patterns. These are candidates for investigation. The
+agent may also have changed values on its retry, so matches cannot establish avoided
+calls or cost savings. The observer records only hashes, outcome categories, routing
+and counters, with bounded histories. It discards values and error text. A full queue
+drops new observations with a warning and lets the agent continue.
+
+**Inspect one agent.** The standalone package includes `scripts/te`. Use the same
+state directory and profile as the gateway. If it sets neither variable, omit
+both options. The command also accepts `OPENCLAW_STATE_DIR`, `OPENCLAW_PROFILE`
+and `TOKENECONOMIZER_HOME` from the environment.
+
+```sh
+scripts/te openclaw --agent reader --state-dir "$HOME/.openclaw" --json
+printf '%s\n' '["weather","calendar__list_events"]' |
+  scripts/te openclaw --agent reader --state-dir "$HOME/.openclaw" --catalog -
+```
+
+The report separates recoveries from hook decisions. In active mode it counts
+hints, corrections, blocked calls and deferral proposals returned by the
+adapter. A proposal does not prove that the host changed its listing. For usage
+it counts the input, output, cache read and cache write tokens that OpenClaw
+reports via `llm_output`, even when the agent has no tools. Each field shows
+how many reports contained it. On hosts without attempt IDs, identical token
+reports in the same run and session count once within the replay window. These
+are usage measurements. They cannot establish savings or billing.
+
+For a read-only preview, give `--catalog` a file or stdin (`-`) containing a
+JSON array of current eligible tool names. Supply only direct tools that the
+host can place automatically. The preview evaluates a fresh session, even on
+hosts without the placement hook. It neither changes permissions nor stores the
+supplied names. The hook always uses the host's own eligible list.
+
+**Optional corrections for read tools.** The separate `tools` list controls which tools
+can learn actionable rules. Only list tools you have verified are read-only and aliases
+you know have the same meaning. The adapter cannot determine side effects. For example,
+add this to the plugin's `config` alongside `agents` and `mode`:
+
+```json
+{
+  "tools": [
+    {
+      "name": "calendar__list_events",
+      "aliases": { "start": "start_date", "end": "end_date" }
+    }
+  ]
+}
+```
+
+A rejected `dispatch_action` and a successful retry must occur in the same run with the
+same configured tool and resulting fields. The dispatcher's schema must omit each alias
+and require its replacement. A hybrid identifier such as `mcp:calendar__list_events`
+requires independent confirmation of the exact registered MCP target. The evidence lives
+in `corrections.json` next to the observations. General observations cannot authorize
+a rewrite.
+
+Set `mode` to `"correct"` to register `before_tool_call`. After four distinct confirmed
+runs the hook can adjust those names while preserving values. Colliding fields and
+unavailable hooks leave calls unchanged. A rejected canonical call retires the rule.
+Switch back to `"observe"` to stop applying corrections, or disable the plugin to stop
+observing too.
+
+### Active mode
+
+To enable the three mechanisms together, use the following plugin entry and set
+`TE_MICROSKILLS=envfacts` in the gateway environment. The shared micro-skills
+setting defaults to off. This adapter makes no secondary model calls.
+
+```json
+{
+  "tokeneconomizer": {
+    "enabled": true,
+    "hooks": {
+      "allowPromptModification": true,
+      "allowConversationAccess": true,
+      "allowModelRequest": false
+    },
+    "config": { "mode": "active", "agents": ["reader"] }
+  }
+}
+```
+
+The two grants allow OpenClaw to send prompt and completion events to this plugin.
+It ignores the prompt, messages and tool output text. The local Python process
+receives tool names and validated field labels when needed. The stored history
+contains only digests, ordinals, flags and counts. The usage hook reads numeric
+usage fields and identifiers only. Use a separate state root per
+gateway. Agents are scoped by OpenClaw state directory, profile and agent ID.
+Active mode applies learned dispatch corrections only to entries in `tools`.
+You can also configure [per-agent checks](#different-policies-in-one-gateway).
+
+- **Micro-skills.** After four distinct runs with the same rejection and recovery,
+  a new session can receive a short hint for a tool in its authorized catalog.
+  Field names must match both a complete validation schema and a successful
+  shape. Schema labels stay in memory. After a process restart the hint can
+  still identify a confirmed MCP spelling or suggest checking the schema.
+  Conflicting recoveries suppress a hint. The shared fact and token limits apply.
+- **Loop guard.** Three failed attempts with identical tool and arguments cause
+  a fourth matching attempt in that run to return guidance without executing.
+  Different arguments are eligible immediately. A success clears the run's
+  failures. Blocked attempts do not count as new failures. The guard keeps
+  argument fingerprints in memory only. It also checks `tool_describe` on
+  the first attempt for IDs shaped like `mcp:server:server__name`. It checks
+  the first 256 characters for internal whitespace, another colon or a long
+  run of repeated text in the MCP name. Long names alone pass through.
+  Hosts that provide `toolDescriptionLookup` can confirm that a name is
+  valid or ambiguous, overriding the format check. With both `loopGuard`
+  and `corrections` enabled, the adapter can repair an unknown ID when the
+  host supplies one visible, permitted candidate for that exact request.
+  It accepts extra text after whitespace, one repeated server suffix or
+  a repeated server and tool fragment followed by text or a runaway
+  repetition of the same tool name. For example, both
+  `mcp:demo-archive:demo-archive__find more details` and
+  `mcp:demo-archive:demo-archive__find-archive` can resolve to
+  `mcp:demo-archive:demo-archive__find`. If a request contains two comma-separated
+  IDs, the host must confirm both references in order for the same permitted
+  target. At least one ID must match exactly. The other may repeat the server
+  suffix. The adapter skips repair for different targets, a third reference
+  or input longer than 65,536 UTF-16 code units.
+  A repair changes only the ID in `tool_describe` and counts one correction.
+  It never redirects `dispatch_action` or authorizes a future correction.
+  If a malformed ID cannot be repaired, the guard directs the agent back
+  to `tool_search` and counts one block. This also applies on older hosts
+  without lookup support. The check runs after the model has generated the
+  call. Set `TE_LOOPGUARD=off` to disable it.
+- **Tool pruning.** Successful turns with a reported catalog contribute one
+  exposure per offered tool. A tool used even once, including a failed call,
+  stays visible while its history is retained. The default threshold is ten
+  completed turns across at least two sessions or five distinct sessions.
+  The current session is excluded. `toolprune_protect` accepts name patterns.
+  A supporting embedded host can move eligible automatic schemas to Tool Search
+  at the next fresh listing. Tools remain searchable, describable and callable.
+  Explicit placement and existing pinned listings are preserved. No deny list
+  or host settings are written. Only `toolprune=auto` returns placement hints.
+
+OpenClaw 2026.12.8 lacks `before_tool_search`. It can log an unknown-hook warning
+and skip deferral. Hints and the guard work independently. For placement, use
+an OpenClaw build that includes the hook, with structured Tool Search and automatic
+placement. Check the first request of a fresh session and then search for and
+invoke a deferred tool. A successful registration alone cannot establish savings.
+
+Set `TE_SHADOW=1` to keep collecting evidence without applying any intervention.
+Return to `observe` and revoke the two grants for the minimal observation path.
+Start a new session to get a new listing after changing placement settings.
+
+### Different policies in one gateway
+
+Keep every participating ID in `agents`. Use `agentPolicies` to narrow what
+each agent does. For example, inside the active plugin entry above, replace
+`config` with this object.
+
+```json
+{
+  "mode": "active",
+  "agents": ["assistant", "planner", "reader", "observer"],
+  "agentPolicies": {
+    "observer": { "mode": "observe" },
+    "assistant": { "mode": "describe-only", "corrections": true },
+    "planner": {
+      "mode": "active",
+      "protectedTools": ["calendar__list_events"],
+      "argumentChecks": [
+        {
+          "id": "mcp:catalog:catalog__search",
+          "aliases": { "keywords": "terms" },
+          "wrapStrings": ["terms"],
+          "appendTo": { "extra_term": "terms" },
+          "integers": ["limit"]
+        }
+      ]
+    },
+    "reader": { "hints": false, "loopGuard": true, "placement": false, "corrections": false }
+  }
+}
+```
+
+A policy never selects a new agent. A selected agent inherits the global mode
+unless its policy requests a lower one (`observe`, `correct`, `active`, in that
+order). A switch can disable part of a mode. No policy grants tool access.
+`protectedTools` takes exact names. Protection vetoes deferral of eligible
+direct tools and never promotes tools from search. On hosts that support the
+`protect` result, the veto also covers competing placement plugins.
+
+**Description repair only.** With global `active` mode, set the agent's mode to
+`describe-only` and explicitly set `corrections` to `true`. The agent keeps
+observing and can repair only the ID in `tool_describe`. For example,
+`catalog__search_placeholder` can become `mcp:catalog:catalog__search` when
+the host's `toolDescriptionLookup` confirms the original reference is unknown
+and supplies that unique, available target. Only recognized suffixes qualify.
+Exact and ambiguous references pass through. This mode skips dispatch changes,
+retry blocking, training, prompt hints and placement. Without the opt-in or
+host lookup it only observes.
+
+**Argument checks before dispatch.** An active agent with corrections enabled
+can use `argumentChecks` independently of learned rules in `tools`. Configure
+only verified read tools and field mappings with equivalent meanings. Each
+check requires one matching rule and a current `toolInputContract` from the
+host for the exact `dispatch_action` MCP ID. Older hosts that omit this
+metadata skip the check. Direct calls are unaffected.
+
+A missing required field or a top-level type mismatch triggers the check.
+In the example, if the tool requires a string array called `terms` and an
+integer `limit`, the adapter can turn `{"keywords":"maps","limit":"5"}`
+into `{"terms":["maps"],"limit":5}` on the first attempt. `aliases` renames
+fields, `wrapStrings` wraps a single nonblank string, and `appendTo` adds
+one extra string to an existing string array. `integers` accepts unsigned
+decimal strings without leading zeros in JavaScript's safe integer range.
+For date tools, use `"isoDates": ["start", "end"]` to require both timestamps
+with a UTC offset or `Z` before applying a repair. Input already using those
+field names is also checked for invalid timestamps. Optional fields can
+remain absent on otherwise valid calls.
+
+If fields collide or required information is still missing, the check blocks
+that attempt and tells the agent which fields to verify. It never guesses
+missing values or changes the target. OpenClaw still validates the final
+arguments, including ranges and allowed values. `TE_SHADOW=1` or
+`TE_LOOPGUARD=off` disables both per-agent interventions above.
+
+With `agentPolicies` configured, agents in `observe` mode collect aggregate
+tool outcomes, retries, recoveries, usage and duration. They skip training,
+prompt hints, corrections, retry blocking and placement. Historical learning
+remains stored and inactive. Without a policy map, the original observation
+path still learns patterns from reduced tool events. The optional usage and
+duration hooks need conversation access on the host. The adapter reads the
+numeric measurements and identifiers, discarding conversation content.
+
+Compare `tools.repeats` (same tool and failure category within a run) and
+`tools.recoveries` with completed work. `durationMs.success` and
+`durationMs.failed` each report a sample count, total and mean for whole
+agent runs. A missing mean is `null`. These durations include tool execution.
+The CLI preview reads local usage history and global settings only. Pass
+only eligible names after removing the agent's protected tools and skip
+previews for observers. The live hook applies the agent's actual policy.
 
 ## DeepSeek Harness (dsh)
 

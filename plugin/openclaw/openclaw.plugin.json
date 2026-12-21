@@ -1,0 +1,158 @@
+{
+  "id": "tokeneconomizer",
+  "name": "TokenEconomizer",
+  "description": "Observe tool usage for selected agents. Optionally add learned guidance, defer unused tools and interrupt repeated failed calls.",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "mode": {
+        "type": "string",
+        "enum": [
+          "observe",
+          "correct",
+          "active"
+        ],
+        "default": "observe"
+      },
+      "agents": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "tools": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]+$"
+            },
+            "aliases": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[a-zA-Z0-9_.-]+$"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.-]+$"
+              }
+            }
+          }
+        }
+      },
+      "agentPolicies": {
+        "type": "object",
+        "propertyNames": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "observe",
+                "describe-only",
+                "correct",
+                "active"
+              ]
+            },
+            "hints": {
+              "type": "boolean"
+            },
+            "loopGuard": {
+              "type": "boolean"
+            },
+            "corrections": {
+              "type": "boolean"
+            },
+            "placement": {
+              "type": "boolean"
+            },
+            "protectedTools": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$"
+              }
+            },
+            "argumentChecks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^mcp:[a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+$"
+                  },
+                  "aliases": {
+                    "type": "object",
+                    "propertyNames": {
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "appendTo": {
+                    "type": "object",
+                    "propertyNames": {
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "integers": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "wrapStrings": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "isoDates": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
