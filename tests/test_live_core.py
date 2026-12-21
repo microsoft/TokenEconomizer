@@ -152,6 +152,17 @@ def test_claude_usage_counts_each_message_once_and_includes_subagents(tmp_path):
     assert trace.claude_session_usage(main, include_subagents=False)["requests"] == 2
 
 
+def test_claude_usage_includes_workflow_agents(tmp_path):
+    # A workflow's agents log under subagents/workflows/<run>/, beside the run's journal.
+    main = _claude_lines(str(tmp_path / "sess.jsonl"))
+    run = tmp_path / "sess" / "subagents" / "workflows" / "wf_1"
+    run.mkdir(parents=True)
+    _claude_lines(str(run / "agent-a.jsonl"), blocks_per_message=2, n_messages=1)
+    (run / "journal.jsonl").write_text('{"type": "started"}\n')
+    u = trace.claude_session_usage(main)
+    assert u["requests"] == 3 and u["files"] == 2     # the journal is not a transcript
+
+
 def test_claude_usage_leaves_out_the_notices_claude_code_writes(tmp_path):
     # An API error or "No response requested." is an assistant entry of model `<synthetic>`, with
     # its own id and zero usage: no request, and no model to price the session by.

@@ -139,7 +139,8 @@ and date it was verified on; §5 says what has not been exercised.
 * Interactive transcripts parse with the existing `trace.load_trajectory`, but write **one entry
   per content block, each repeating its message's usage**, so an assistant message id can repeat
   many times; the ledger de-duplicates by message id. Subagents log to
-  `<session>/subagents/`, and their calls and tokens are counted with their session.
+  `<session>/subagents/` (a workflow's agents in `subagents/workflows/<run>/`), and their calls and
+  tokens are counted with their session.
 * A `claude -p` session's hooks see `CLAUDE_CODE_SESSION_ATTENDED=0` and
   `CLAUDE_CODE_ENTRYPOINT=sdk-cli`; `mode: auto` uses them to tell headless from interactive.
 * **Side calls run with `--safe-mode`** where `claude --help` lists it (verified on 2.1.329,
