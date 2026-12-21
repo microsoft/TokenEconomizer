@@ -317,11 +317,14 @@ def claude_turn_answered(turn_lines):
 
 
 def claude_subagent_files(transcript_path):
-    """Subagent transcripts of a Claude Code session: `<dir>/<session-id>/subagents/*.jsonl`."""
+    """Subagent transcripts of a Claude Code session: `<dir>/<session-id>/subagents/*.jsonl`, and
+    its workflow agents' `subagents/workflows/<run>/agent-*.jsonl` (the run's `journal.jsonl`
+    holds no usage)."""
     if not transcript_path:
         return []
-    stem = os.path.splitext(transcript_path)[0]
-    return sorted(glob.glob(os.path.join(stem, "subagents", "*.jsonl")))
+    sub = os.path.join(os.path.splitext(transcript_path)[0], "subagents")
+    return sorted(glob.glob(os.path.join(sub, "*.jsonl"))
+                  + glob.glob(os.path.join(sub, "workflows", "*", "agent-*.jsonl")))
 
 
 def _cache_write_1h(usage, counts):
