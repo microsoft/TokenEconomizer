@@ -23,7 +23,8 @@ def test_openclaw_hooks(tmp_path):
             env.pop(name)
     subprocess.run(["node", "--test", "--test-concurrency=1", "tests/openclaw.test.mjs",
                     "tests/openclaw-loopguard.test.mjs", "tests/openclaw-active.test.mjs",
-                    "tests/openclaw-policy.test.mjs"], cwd=ROOT, env=env, timeout=180, check=True)
+                    "tests/openclaw-policy.test.mjs", "tests/openclaw-description-only.test.mjs",
+                    "tests/openclaw-arguments.test.mjs"], cwd=ROOT, env=env, timeout=180, check=True)
 
 
 def test_build_preserves_unrelated_directory(tmp_path):

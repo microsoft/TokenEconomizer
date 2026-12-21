@@ -65,6 +65,7 @@
               "type": "string",
               "enum": [
                 "observe",
+                "describe-only",
                 "correct",
                 "active"
               ]
@@ -87,6 +88,66 @@
               "items": {
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$"
+              }
+            },
+            "argumentChecks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^mcp:[a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+$"
+                  },
+                  "aliases": {
+                    "type": "object",
+                    "propertyNames": {
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "appendTo": {
+                    "type": "object",
+                    "propertyNames": {
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "integers": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "wrapStrings": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  },
+                  "isoDates": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,63}$"
+                    }
+                  }
+                }
               }
             }
           }

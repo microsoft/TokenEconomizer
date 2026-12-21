@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { createLoopGuard } from "./loopguard.mjs";
+import { checkArguments } from "./arguments.mjs";
+import { createLoopGuard, descriptionOnly } from "./loopguard.mjs";
 
 const bootstrap = fileURLToPath(new URL("../scripts/te_bootstrap.py", import.meta.url));
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -23,14 +24,18 @@ function agentPolicy(config, id) {
   const modes = ["observe", "correct", "active"];
   const ceiling = config.mode ?? "observe";
   const requested = Object.hasOwn(overrides, "mode") ? overrides.mode : ceiling;
-  const mode = modes[Math.min(modes.indexOf(ceiling), modes.indexOf(requested))];
+  const descriptions = ceiling === "active" && requested === "describe-only";
+  const mode = requested === "describe-only" ? "observe" :
+    modes[Math.min(modes.indexOf(ceiling), modes.indexOf(requested))];
   const { protectedTools = [] } = overrides;
   if (!mode || !Array.isArray(protectedTools) || !protectedTools.every(s => typeof s === "string")) return;
   const active = mode === "active";
   const corrections = mode !== "observe" && (overrides.corrections ?? true) === true;
   return {
+    descriptions: descriptions && overrides.corrections === true,
     passive: !legacy && mode === "observe",
     corrections,
+    argumentChecks: active && corrections ? overrides.argumentChecks : undefined,
     learnCorrections: legacy || corrections,
     hints: active && (overrides.hints ?? true) === true,
     loopGuard: active && (overrides.loopGuard ?? true) === true,
@@ -240,9 +245,26 @@ export default {
     if (active || config.mode === "correct") {
       api.on("before_tool_call", async (event, ctx) => {
         const policy = policyFor(ctx);
+        if (policy?.descriptions) {
+          const repair = descriptionOnly(event, ctx);
+          if (!repair || (await request({ op: "guard" })).intervene !== true) return;
+          void metric("correct", event, ctx, event.toolCallId ?? ctx.toolCallId);
+          return repair;
+        }
         if (!policy || (!policy.corrections && !policy.loopGuard)) return;
-        const edit = policy.corrections && config.tools?.length ? await correct(event, ctx) : undefined;
-        const proposed = edit ? { ...event, ...edit } : event;
+        let edit = policy.corrections && config.tools?.length ? await correct(event, ctx) : undefined;
+        let proposed = edit ? { ...event, ...edit } : event;
+        if (policy.argumentChecks) {
+          const checked = checkArguments(proposed, policy.argumentChecks);
+          if (checked && (await request({ op: "guard" })).intervene === true) {
+            if (checked.block) {
+              void metric("block", event, ctx, event.toolCallId ?? ctx.toolCallId);
+              return checked;
+            }
+            edit = checked;
+            proposed = { ...event, ...edit };
+          }
+        }
         if (policy.loopGuard && guard.before(proposed, ctx, policy.corrections)) {
           const { intervene } = await request({ op: "guard" });
           if (typeof intervene !== "boolean") return;

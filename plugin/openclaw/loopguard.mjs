@@ -48,6 +48,48 @@ function checkDescription(event, corrections) {
   }
 }
 
+function descriptionAnnotation(tail) {
+  if (tail.length > 160 || !/^[._]/.test(tail)) return false;
+  const note = tail.slice(1).toLowerCase().replace(/\.{1,3}$/, "");
+  if (/^(?:short|brief)_?after_?(?:error|failure)$/.test(note)) return true;
+  if (/^with_(?:id|name)_not_(?:used|needed)(?:_here)?$/.test(note)) return true;
+  const words = note.split("_");
+  return words.includes("placeholder") && words.every((word, i) =>
+    /^(?:placeholder|here|input|output|schema|with|id|name|wrong)$/.test(word) ||
+    (word === "or" && words[i - 1] === "id" && words[i + 1] === "name"));
+}
+
+export function descriptionOnly(event, ctx) {
+  if (event.toolName !== "tool_describe" || !runKey(event, ctx)) return;
+  const id = event.params?.id;
+  const lookup = event.toolDescriptionLookup;
+  if (typeof id !== "string" || id.length > 65536 || lookup?.id !== id || lookup.status !== "unknown") return;
+  const target = lookup.candidateId;
+  if (typeof target !== "string" || target.length > 256) return;
+  const parts = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):(\1__([A-Za-z0-9_-]+))$/.exec(target);
+  if (!parts) return;
+  const ref = id.startsWith("mcp:") ? target : parts[2];
+  if (!id.startsWith(ref) || id === ref) return;
+  const tail = id.slice(ref.length);
+  if (lookup.references === undefined && descriptionAnnotation(tail)) {
+    return { params: { ...event.params, id: target } };
+  }
+  if (ref !== target && (!/^\s+\S/.test(tail) || lookup.references !== undefined)) return;
+  if (lookup.references === undefined && /^\s/.test(tail)) {
+    if (/[,;|/\n\r]|\b(?:or|oder|alternatively|alternativ)\b/i.test(tail.trimStart())) return;
+    if (Array.isArray(ctx.toolNames)) {
+      const words = new Set(tail.match(/[A-Za-z0-9_-]+/g));
+      if (ctx.toolNames.some(name => words.has(name))) return;
+    }
+  }
+  const normalized = target + tail;
+  const repair = repairDescriptionId(normalized, { ...lookup, id: normalized }, {
+    namespaceSuffix: /-([A-Za-z0-9_]+)$/.exec(parts[1])?.[1],
+    localName: parts[3],
+  });
+  if (repair === target) return { params: { ...event.params, id: target } };
+}
+
 function runKey(event, ctx) {
   const run = event.runId ?? ctx.runId;
   const call = event.toolCallId ?? ctx.toolCallId;

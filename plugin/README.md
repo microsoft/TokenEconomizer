@@ -874,7 +874,8 @@ receives tool names and validated field labels when needed. The stored history
 contains only digests, ordinals, flags and counts. The usage hook reads numeric
 usage fields and identifiers only. Use a separate state root per
 gateway. Agents are scoped by OpenClaw state directory, profile and agent ID.
-Active mode also applies the corrections above **only** if you supply `tools`.
+Active mode applies learned dispatch corrections only to entries in `tools`.
+You can also configure [per-agent checks](#different-policies-in-one-gateway).
 
 - **Micro-skills.** After four distinct runs with the same rejection and recovery,
   a new session can receive a short hint for a tool in its authorized catalog.
@@ -939,10 +940,23 @@ each agent does. For example, inside the active plugin entry above, replace
 ```json
 {
   "mode": "active",
-  "agents": ["assistant", "planner", "reader"],
+  "agents": ["assistant", "planner", "reader", "observer"],
   "agentPolicies": {
-    "assistant": { "mode": "observe" },
-    "planner": { "mode": "active", "protectedTools": ["calendar__list_events"] },
+    "observer": { "mode": "observe" },
+    "assistant": { "mode": "describe-only", "corrections": true },
+    "planner": {
+      "mode": "active",
+      "protectedTools": ["calendar__list_events"],
+      "argumentChecks": [
+        {
+          "id": "mcp:catalog:catalog__search",
+          "aliases": { "keywords": "terms" },
+          "wrapStrings": ["terms"],
+          "appendTo": { "extra_term": "terms" },
+          "integers": ["limit"]
+        }
+      ]
+    },
     "reader": { "hints": false, "loopGuard": true, "placement": false, "corrections": false }
   }
 }
@@ -950,11 +964,45 @@ each agent does. For example, inside the active plugin entry above, replace
 
 A policy never selects a new agent. A selected agent inherits the global mode
 unless its policy requests a lower one (`observe`, `correct`, `active`, in that
-order). A switch can disable part of a mode. It cannot exceed the mode, add
-tool access, or enable correction of tools outside the configured read list.
+order). A switch can disable part of a mode. No policy grants tool access.
 `protectedTools` takes exact names. Protection vetoes deferral of eligible
 direct tools and never promotes tools from search. On hosts that support the
 `protect` result, the veto also covers competing placement plugins.
+
+**Description repair only.** With global `active` mode, set the agent's mode to
+`describe-only` and explicitly set `corrections` to `true`. The agent keeps
+observing and can repair only the ID in `tool_describe`. For example,
+`catalog__search_placeholder` can become `mcp:catalog:catalog__search` when
+the host's `toolDescriptionLookup` confirms the original reference is unknown
+and supplies that unique, available target. Only recognized suffixes qualify.
+Exact and ambiguous references pass through. This mode skips dispatch changes,
+retry blocking, training, prompt hints and placement. Without the opt-in or
+host lookup it only observes.
+
+**Argument checks before dispatch.** An active agent with corrections enabled
+can use `argumentChecks` independently of learned rules in `tools`. Configure
+only verified read tools and field mappings with equivalent meanings. Each
+check requires one matching rule and a current `toolInputContract` from the
+host for the exact `dispatch_action` MCP ID. Older hosts that omit this
+metadata skip the check. Direct calls are unaffected.
+
+A missing required field or a top-level type mismatch triggers the check.
+In the example, if the tool requires a string array called `terms` and an
+integer `limit`, the adapter can turn `{"keywords":"maps","limit":"5"}`
+into `{"terms":["maps"],"limit":5}` on the first attempt. `aliases` renames
+fields, `wrapStrings` wraps a single nonblank string, and `appendTo` adds
+one extra string to an existing string array. `integers` accepts unsigned
+decimal strings without leading zeros in JavaScript's safe integer range.
+For date tools, use `"isoDates": ["start", "end"]` to require both timestamps
+with a UTC offset or `Z` before applying a repair. Input already using those
+field names is also checked for invalid timestamps. Optional fields can
+remain absent on otherwise valid calls.
+
+If fields collide or required information is still missing, the check blocks
+that attempt and tells the agent which fields to verify. It never guesses
+missing values or changes the target. OpenClaw still validates the final
+arguments, including ranges and allowed values. `TE_SHADOW=1` or
+`TE_LOOPGUARD=off` disables both per-agent interventions above.
 
 With `agentPolicies` configured, agents in `observe` mode collect aggregate
 tool outcomes, retries, recoveries, usage and duration. They skip training,
