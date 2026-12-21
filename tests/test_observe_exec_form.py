@@ -42,6 +42,20 @@ def test_a_run_launcher_and_a_bare_runner_are_read_as_before(cmd, seen):
     assert _seen(cmd) == seen
 
 
+@pytest.mark.parametrize("cmd, seen", [
+    ("pnpm run test", [("run_tests", "pnpm run test")]),
+    ("yarn run test", [("run_tests", "yarn run test")]),
+    ("pnpm run test:unit -- --run", [("run_tests", "pnpm run test:unit")]),
+    ("pnpm run build", [("run_build", "pnpm run build")]),
+    ("yarn run lint", [("run_build", "yarn run lint")]),
+    ("npm run test", [("run_tests", "npm run test")]),
+])
+def test_pnpm_and_yarn_run_a_test_or_build_script_like_npm(cmd, seen):
+    """`pnpm run test` and `yarn run test` run the `test` script, as `npm run test` does; they
+    were read as a command named `test` and recorded as nothing."""
+    assert _seen(cmd) == seen
+
+
 def test_exec_alone_does_not_make_two_builds_one_tool():
     """A build or check is repaired only by the same tool spelled another way; sharing the
     launcher's verb, as sharing `run` before, is not sharing the tool."""

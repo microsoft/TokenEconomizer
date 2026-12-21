@@ -417,6 +417,8 @@ def classify_command(cmd, call_index=0, vocab=None, cwd="", root=None, top=None)
                 continue
             prefix = (prefix + " " if prefix else "") + " ".join(["pixi run", *opts])
         m = _TOOL_RUN_RE.match(body)
+        if m and vocab.generic and _runs_script(m, body):
+            m = None                 # `pnpm run test` is the script, read as `npm run test` is
         if m:
             launcher = [f"{m.group(1)} {m.group(2)}"]
             body = body[m.end():]
@@ -453,6 +455,19 @@ def classify_command(cmd, call_index=0, vocab=None, cwd="", root=None, top=None)
             o.env = assigned
             obs.append(o)
     return obs
+
+
+def _runs_script(m, body):
+    """Is a `pnpm run` or `yarn run` match running a test, build or check script by name
+    (`pnpm run test`, `yarn run build:prod`)? Those are read like `npm run test`; any other name
+    (`yarn run jest`) is still read as the command the script is named after."""
+    if m.group(1) not in _RUN_SCRIPT_HEADS or m.group(2) != "run":
+        return False
+    toks = _tokens(body[m.end():])
+    if not toks:
+        return False
+    kind = toks[0].split(":", 1)[0]
+    return kind == "test" or kind in BUILD_SUBS
 
 
 def _past_prefix(toks):
