@@ -284,6 +284,16 @@ hermes gateway restart
 Link it rather than running `hermes plugins install`, which leaves the launchers behind when given
 this directory and refuses the whole repository at its security scan. Send a prompt, then check in the repository with `~/.tokeneconomizer/bin/te --host hermes status`.
 
+For an experimental native backend (Hermes only), build `te-hook`, `te` and `te-repomap-gen`
+from a trusted checkout of [the external Rust port](https://github.com/bric3/TokenEconomizer-native)
+(tested at `3cdd184` with `cargo build --locked --release --bin te-hook --bin te --bin te-repomap-gen`).
+Set `TE_HERMES_NATIVE_DIR` in the gateway environment to the absolute path of `target/release`,
+not a project-controlled directory, then restart the gateway and check `/te status`. Both hooks
+and `/te` use the port. It tracks an older core: settings and history start separately under
+`hermes-native/` in the state home, and newer features may be missing. A broken installation
+leaves hooks inactive rather than replaying events. Unset the variable and restart to return
+to Python and its original state.
+
 If the install worked, the status command prints a short status block. `refresh-catalog`
 records every tool a session loads (without a model call), so that tool pruning can consider all
 of them. Keep the marketplace path absolute, as above: the Copilot CLI reads a relative path such

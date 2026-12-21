@@ -663,13 +663,64 @@ def test_the_limits_stay_inside_hermes_own_hook_timeout():
 
 
 # ---- the dispatcher itself ---------------------------------------------------------------------
+def test_native_hook_and_command_share_only_the_native_state(tmp_path, monkeypatch):
+    root = _real(monkeypatch, tmp_path)
+    directory = tmp_path / "trusted binaries"
+    directory.mkdir()
+    monkeypatch.setenv("TE_HERMES_NATIVE_DIR", str(directory))
+    suffix = ".exe" if os.name == "nt" else ""
+    hook, cli = (directory / (name + suffix) for name in ("te-hook", "te"))
+    for path in (hook, cli):
+        path.touch(mode=0o700)
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append((cmd, kw))
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"systemMessage":"ok"}', stderr="")
+
+    monkeypatch.setattr(plugin.subprocess, "run", run)
+    cwd = str(tmp_path)
+    event = {"hook_event_name": "SessionStart"}
+    assert plugin.dispatch(event, cwd, "oneshot", cwd) == {"systemMessage": "ok"}
+    plugin.te_command("status", cwd)
+    assert [cmd for cmd, _ in calls] == [[str(hook), "--host", "hermes"],
+                                         [str(cli), "--host", "hermes", "--cwd", cwd, "status"]]
+    assert json.loads(calls[0][1]["input"]) == event
+    assert calls[0][1]["env"]["TE_HERMES_MODE"] == "oneshot"
+    assert plugin.state_root() == str(root / "hermes-native")
+    assert all(kw["env"]["TOKENECONOMIZER_HOME"] == plugin.state_root() for _, kw in calls)
+    assert os.environ["TOKENECONOMIZER_HOME"] == str(root)
+    monkeypatch.setenv("TE_DISABLE", "1")
+    assert plugin.dispatch(event, cwd, "cli", cwd) == {}
+    assert len(calls) == 2
+    monkeypatch.delenv("TE_DISABLE")
+
+    def fail(cmd, **kw):
+        calls.append((cmd, kw))
+        return subprocess.CompletedProcess(cmd, 1, stdout='{"systemMessage":"ignore"}')
+
+    monkeypatch.setattr(plugin.subprocess, "run", fail)
+    assert plugin.dispatch(event, cwd, "cli", cwd) == {}
+    assert len(calls) == 3
+
+
+def test_invalid_native_directory_never_launches_a_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected launch"))
+    for directory in (".", str(tmp_path)):
+        monkeypatch.setenv("TE_HERMES_NATIVE_DIR", directory)
+        assert plugin.dispatch({}, str(tmp_path), "cli", str(tmp_path)) == {}
+        assert "TE_HERMES_NATIVE_DIR" in plugin.te_command("status")
+
+
 def test_a_dispatcher_that_fails_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv("TE_HERMES_NATIVE_DIR", raising=False)
     monkeypatch.setattr(plugin, "BOOTSTRAP", str(tmp_path / "none.py"))
     assert plugin.dispatch({"hook_event_name": "Stop"}, str(tmp_path), "cli", str(tmp_path)) == {}
     assert plugin.dispatch({}, str(tmp_path / "no-such-dir"), "cli", str(tmp_path)) == {}
 
 
 def test_a_dispatcher_that_hangs_is_abandoned(tmp_path, monkeypatch):
+    monkeypatch.delenv("TE_HERMES_NATIVE_DIR", raising=False)
     hang = tmp_path / "hang.py"
     hang.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
     monkeypatch.setattr(plugin, "BOOTSTRAP", str(hang))
@@ -1039,6 +1090,7 @@ def test_te_is_a_slash_command_where_hermes_has_them_and_nothing_where_it_has_no
     assert description
 
 def test_te_runs_the_command_line_for_hermes_and_returns_its_output(monkeypatch):
+    monkeypatch.delenv("TE_HERMES_NATIVE_DIR", raising=False)
     seen = {}
 
     def run(cmd, **kw):
@@ -1062,6 +1114,7 @@ def test_te_never_raises(monkeypatch, fail):
 
 
 def _te_run(monkeypatch):
+    monkeypatch.delenv("TE_HERMES_NATIVE_DIR", raising=False)
     seen = {}
 
     def run(cmd, **kw):
