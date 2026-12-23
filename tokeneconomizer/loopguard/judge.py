@@ -46,6 +46,13 @@ STUCK_JUDGE_WITH_NUDGE_SYSTEM = (
 )
 
 
+def _redirect_text(value):
+    """`value` as a redirect fit for the agent's context, or "". It has to be a string, and not
+    the placeholder of the requested shape, which is all a refusal quoting that shape carries."""
+    text = value.strip() if isinstance(value, str) else ""
+    return "" if re.fullmatch(r"<[^<>]*>|[.\u2026]+", text) else text[:1200]
+
+
 def llm_stuck_judge(digest, runner, model="agent", with_nudge=False):
     """The sampled stuck judge. `digest` is a leakage-safe recent-process string
     (`SpiralState.recent_digest()`). Returns a verdict dict
@@ -81,7 +88,7 @@ def llm_stuck_judge(digest, runner, model="agent", with_nudge=False):
             verdict["confidence"] = max(0.0, min(1.0, float(obj.get("confidence", 0) or 0)))
             verdict["reason"] = str(obj.get("reason", ""))[:160]
             if with_nudge and verdict["stuck"]:
-                nudge = str(obj.get("nudge") or "").strip()[:1200]
+                nudge = _redirect_text(obj.get("nudge"))
                 if nudge:
                     verdict["_nudge"] = nudge
         except Exception:
@@ -101,20 +108,41 @@ NUDGE_WRITER_SYSTEM = (
     "expectation, verifying a new hypothesis before editing again).\n"
     "HARD CONSTRAINTS: Do NOT tell it to stop, give up, or reduce effort — only redirect. "
     "Do NOT infer the task's solution, name specific line numbers to change, or reference "
-    "any code/identifier you cannot see in the digest. Output ONLY the redirect as plain "
-    "text — no preamble, no JSON, no headings."
+    "any code/identifier you cannot see in the digest.\n"
+    "Return ONLY a JSON object: {\"redirect\": \"<the redirect>\"}. Inside it, speak to the agent "
+    "as \"you\" and do not mention the digest, which the agent does not see. Set \"redirect\" "
+    "to \"\" if you do not write one."
 )
+
+
+def _redirect_of(raw):
+    """The redirect in the writer's JSON reply, or "". The text goes into the agent's context
+    as it is, so a reply in any other shape (a refusal in prose) is not sent. The object may
+    have prose around it, braces included, and raw newlines inside its string."""
+    decoder = json.JSONDecoder(strict=False)
+    at = raw.find("{")
+    while at >= 0:
+        try:
+            obj, end = decoder.raw_decode(raw, at)
+        except ValueError:
+            end = at + 1
+        else:
+            if "redirect" in obj:
+                return _redirect_text(obj["redirect"])
+        at = raw.find("{", end)
+    return ""
 
 
 def llm_nudge_writer(digest, runner, model="agent"):
     """The sampled redirect writer. `digest` is the same leakage-safe recent-process
     string the judge reads. Returns {"text": str, "_tokens": number}: a targeted redirect and
-    the effective token cost of the call, on the judge's basis. On any failure returns
-    {"text": "", "_tokens": 0} so the caller falls back to `rules.nudge_text`."""
+    the effective token cost of the call, on the judge's basis. "text" is "" on any failure,
+    so the caller falls back to `rules.nudge_text`; a reply that is not the JSON object asked
+    for is one, and its call is still charged."""
     if runner is None or not digest:
         return {"text": "", "_tokens": 0}
     prompt = (NUDGE_WRITER_SYSTEM + "\n\nRecent process digest:\n" + digest
-              + "\n\nWrite the redirect:")
+              + "\n\nReturn the JSON object:")
     try:
         raw, _real = runner(prompt, model)
     except Exception:
@@ -125,4 +153,4 @@ def llm_nudge_writer(digest, runner, model="agent"):
     # EFFECTIVE (cache-aware) cost when the runner recovered usage; else approximate on the
     # SAME model-priced basis as llm_stuck_judge.
     _tokens = _runner_effective_or_approx(runner, prompt, raw, _real)
-    return {"text": raw[:1200], "_tokens": _tokens}
+    return {"text": _redirect_of(raw), "_tokens": _tokens}
