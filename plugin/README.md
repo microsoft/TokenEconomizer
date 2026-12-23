@@ -26,13 +26,14 @@ in [`docs/PLUGIN.md`](../docs/PLUGIN.md).
   folder's `.github/copilot` settings otherwise
 
 No extra API key is needed. Plugins load when a session starts, so start a new session after
-installing. Claude Code, Codex and the Copilot CLI install from a clone of this repository:
+installing. Claude Code and Codex install from a clone of this repository:
 
 ```bash
 git clone https://github.com/microsoft/TokenEconomizer.git
 ```
 
-Keep the clone where it is: the installed plugin runs from it.
+Keep the clone where it is: these installed plugins run from it. Copilot CLI installs directly
+from GitHub; it does not need a local clone.
 
 > **Where commands go.** Lines starting with `/` or `$` (`/plugin …`, `/tokeneconomizer:…`,
 > `$tokeneconomizer:…`, `/te …`) are typed into **the agent's prompt**, not your shell. Shell
@@ -231,12 +232,12 @@ and choose **Uninstall**.
 **1. Install.**
 
 ```bash
-copilot plugin marketplace add /path/to/TokenEconomizer
+copilot plugin marketplace add microsoft/TokenEconomizer
 copilot plugin install tokeneconomizer@tokeneconomizer
 copilot plugin list       # tokeneconomizer@tokeneconomizer ... (enabled)
 ```
 
-Copilot loads the plugin from the clone directly, without copying it.
+Copilot installs the plugin directly from GitHub.
 
 On Windows, its hooks and slash commands invoke Python directly from PowerShell commands;
 Git Bash is not required. They work under `Restricted` without changing execution policy or
@@ -286,7 +287,8 @@ A turn that is still stuck after the loop guard's
 redirect shows "● TokenEconomizer: …" in the conversation (and on stdout under `copilot -p`); press
 **Esc** twice to interrupt it, or Ctrl+C to end a `copilot -p` run.
 
-**Update.** `git pull` in the clone; Copilot loads the plugin from it, so nothing else is needed.
+**Update.** Run `copilot plugin marketplace update tokeneconomizer`, then
+`copilot plugin update tokeneconomizer@tokeneconomizer` and start a new session.
 
 **Uninstall.**
 

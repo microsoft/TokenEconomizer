@@ -262,8 +262,9 @@ itself, with no model and no quota:
   `.claude-plugin/plugin.json`: with both present, only the hook file the first one names
   ran. That is how the plugin gives Copilot its own `hooks/copilot-hooks.json` (`--host
   copilot`) while Claude Code keeps `hooks/hooks.json`.
-  `copilot plugin marketplace add <checkout>` and `copilot plugin install` load the plugin
-  live from the checkout ("nothing was copied"), and the installed copy's hooks all fired.
+  `copilot plugin marketplace add` accepts a checkout or a GitHub repository such as
+  `microsoft/TokenEconomizer`; `copilot plugin install` loads the plugin live ("nothing was
+  copied"), and the installed copy's hooks all fired.
 * PascalCase events receive Claude-shaped snake_case payloads: `session_id`, `cwd`,
   `hook_event_name`. `SessionStart` has `source: "new"`, and there is no turn id. Only `Stop`
   carries `transcript_path` (`~/.copilot/session-state/<id>/events.jsonl`). Tool names are
