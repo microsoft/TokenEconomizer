@@ -123,8 +123,8 @@ login works.
 
 ### Install
 
-Run these commands in the folder where you want to keep the clone. Claude Code, Codex, the
-Copilot CLI and opencode run the plugin from the clone, so leave it in place. Then start the agent
+Run these commands in the folder where you want to keep the clone. Claude Code, Codex and
+opencode run the plugin from the clone, so leave it in place. Then start the agent
 in one of your repositories.
 
 **Claude Code**
@@ -159,8 +159,7 @@ with the **Copilot** session target, without GitHub CLI or standalone Copilot CL
 **Copilot CLI**
 
 ```sh
-git clone https://github.com/microsoft/TokenEconomizer.git
-copilot plugin marketplace add "$PWD/TokenEconomizer"
+copilot plugin marketplace add microsoft/TokenEconomizer
 copilot plugin install tokeneconomizer@tokeneconomizer
 ```
 
@@ -286,14 +285,14 @@ this directory and refuses the whole repository at its security scan. Send a pro
 
 If the install worked, the status command prints a short status block. `refresh-catalog`
 records every tool a session loads (without a model call), so that tool pruning can consider all
-of them. Keep the marketplace path absolute, as above: the Copilot CLI reads a relative path such
-as `./TokenEconomizer` as the name of a GitHub repository.
+of them.
 
 To update:
 
 | Agent | Update |
 |---|---|
-| Claude Code, Copilot CLI, opencode | `git pull` in the clone |
+| Claude Code, opencode | `git pull` in the clone |
+| Copilot CLI | `copilot plugin marketplace update tokeneconomizer`, then `copilot plugin update tokeneconomizer@tokeneconomizer` |
 | Factory Droid | `git pull` in the clone, then the `build_plugin.py --droid` and install lines again |
 | DeepSeek Harness (dsh) | `git pull` in the clone, then restart dsh (the plugin is linked) |
 | Hermes Agent | `git pull` in the clone, then `hermes gateway restart` |
