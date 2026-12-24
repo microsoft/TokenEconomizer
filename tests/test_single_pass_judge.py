@@ -1,6 +1,8 @@
 """Tests for opt-in `loopguard_single_pass` judge+redirect behavior."""
 import json
 
+import pytest
+
 from tokeneconomizer.loopguard import judge as loop_judge
 from tokeneconomizer.loopguard.turn import TurnGuard
 from tokeneconomizer.plugin import cli, judge as plugin_judge, sidecall
@@ -62,7 +64,7 @@ def test_default_mode_runs_two_calls_without_with_nudge(tmp_path, monkeypatch):
 
     def fake_nudge_runner(prompt, model="agent"):
         seen.append(("nudge", prompt))
-        return "Try inspecting the failing assertion first.", 80
+        return json.dumps({"redirect": "Try inspecting the failing assertion first."}), 80
 
     monkeypatch.setattr(sidecall, "paused", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -118,7 +120,7 @@ def test_single_pass_enabled_skips_second_call_or_falls_back_when_empty(tmp_path
 
     def backup_writer(prompt, model="agent"):
         fallback_calls.append("writer")
-        return "Check fixture setup before running pytest again.", 70
+        return json.dumps({"redirect": "Check fixture setup before running pytest again."}), 70
 
     monkeypatch.setattr(
         sidecall, "runner_for",
@@ -175,7 +177,7 @@ def test_split_local_judge_route_disables_single_pass(tmp_path, monkeypatch):
     local_judge_runner.answered_locally = True
 
     def cli_writer(prompt, model="agent"):
-        return "Switch approach and inspect failing test.", 60
+        return json.dumps({"redirect": "Switch approach and inspect failing test."}), 60
 
     monkeypatch.setattr(sidecall, "paused", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -188,3 +190,21 @@ def test_split_local_judge_route_disables_single_pass(tmp_path, monkeypatch):
     verdict = plugin_judge.run_job(ctx, "s3", "job-split")
     assert len(seen_prompts) == 1 and '"nudge":' not in seen_prompts[0]
     assert verdict["_nudge"] == "Switch approach and inspect failing test."
+
+
+def _single_pass_verdict(nudge):
+    reply = json.dumps({"stuck": True, "confidence": 0.9, "reason": "loop", "nudge": nudge})
+    return loop_judge.llm_stuck_judge("turns=30", lambda prompt, model: (reply, 80),
+                                      with_nudge=True)
+
+
+@pytest.mark.parametrize("nudge", [
+    "<redirect or empty>", "...", "   ", None, 5, ["Read the test."], {"text": "Read it."},
+])
+def test_single_pass_takes_only_a_redirect_string(nudge):
+    verdict = _single_pass_verdict(nudge)
+    assert verdict["stuck"] is True and "_nudge" not in verdict
+
+
+def test_single_pass_keeps_a_redirect_without_its_padding():
+    assert _single_pass_verdict("  Read the test.\n")["_nudge"] == "Read the test."

@@ -1106,7 +1106,7 @@ a token). No call is sent file contents or your prompts:
 | Call | When | What it reads | Prompt |
 |---|---|---|---|
 | Judge | in a turn that shows signs of looping, one call at a time, at most every 5 tool calls; after each "not stuck" answer the gap grows by 5 calls, up to 20 | the turn's last 24 actions (tool names, commands cut to 90 characters, edited file names, error signatures), its counts of edits, failing outputs and test runs, and how long this repository's turns usually are | at most about 1,500 tokens; the reply is a one-line verdict (plus the redirect when `loopguard_single_pass` is `on` on the same non-local route) |
-| Redirect writer | right after the judge finds the turn stuck, at least `loopguard.judge_confidence` (0.7) sure (skipped when `loopguard_single_pass` is `on` on the same non-local route and the judge already wrote it) | the judge's digest | at most about 1,500 tokens; the reply is 2 to 4 sentences |
+| Redirect writer | right after the judge finds the turn stuck, at least `loopguard.judge_confidence` (0.7) sure (skipped when `loopguard_single_pass` is `on` on the same non-local route and the judge already wrote it) | the judge's digest | at most about 1,500 tokens; the reply is a JSON object holding 2 to 4 sentences, and any other reply is replaced by the guard's count template |
 | Fact proposer | with `microskills=on` (or `distiller`), once every `microskills_propose_every` (3) sessions | digests of the last 8 sessions (for each: up to 12 command shapes, 6 checks and 6 failing commands with their error lines, all cut to 80 or 120 characters, and the edited files' names), and the facts already learned | a few thousand tokens, more when those sessions edited many files; the reply is a few facts and the patterns that test them |
 
 Each call is one request through the agent's CLI, which adds its own fixed instructions to the
@@ -1136,9 +1136,9 @@ and only when you run it.
 With `local_model=fm`, the side calls `local_roles` names (by default the loop guard's judge) run
 on the Foundation Models CLI that macOS 27 ships at `/usr/bin/fm` when Apple Intelligence is on:
 a model on the Mac itself, with no login, key or network. The plugin sends it the same prompt it
-would send the agent's CLI, on stdin, with greedy decoding; the judge's call also passes a JSON
-schema for its verdict (`fm respond --schema`), which constrains what the model can return. Its
-window is 4,096 tokens, enough for the judge's and the redirect writer's prompts.
+would send the agent's CLI, on stdin, with greedy decoding; the judge's and the redirect writer's
+calls also pass a JSON schema for the reply (`fm respond --schema`), which constrains what the
+model can return. Its window is 4,096 tokens, enough for both prompts.
 
 The ledger charges an on-device call 0 tokens. Without `/usr/bin/fm`, or with its model not ready
 (`fm models` does not list `system` with a `✓`; Private Cloud Compute's line does not matter), the

@@ -301,8 +301,9 @@ def _job(tmp_path, monkeypatch, confidence, **cfg_kw):
     from tokeneconomizer.plugin import judge as plugin_judge
     monkeypatch.setattr(sidecall, "fm_available", lambda cli="fm": True)
     verdict = json.dumps({"stuck": True, "confidence": confidence, "reason": "same failure"})
+    redirect = json.dumps({"redirect": "Re-read the failing test before editing again."})
     monkeypatch.setattr(sidecall, "fm_call", lambda prompt, schema=None, **k: (
-        verdict if schema else "Re-read the failing test before editing again.", 0))
+        verdict if schema == sidecall.JUDGE_SCHEMA else redirect, 0))
     store = _Store({"id": "J", "digest": "turns=20 ...", "threshold": 0.7})
     host = type("H", (), {"name": "claude"})()
     ctx = type("C", (), {"host": host, "root": str(tmp_path), "store": store,

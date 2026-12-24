@@ -869,7 +869,12 @@ JUDGE_SCHEMA = {
         "stuck": {"type": "boolean"},
         "confidence": {"type": "number", "description": "0.0 to 1.0"},
         "reason": {"type": "string", "description": "short leakage-safe justification"}}}
-ROLE_SCHEMAS = {"judge": JUDGE_SCHEMA}
+# The redirect, as `loopguard.judge.llm_nudge_writer` parses it.
+NUDGE_SCHEMA = {
+    "title": "Redirect", "type": "object", "additionalProperties": False,
+    "x-order": ["redirect"], "required": ["redirect"],
+    "properties": {"redirect": {"type": "string", "description": "2 to 4 sentences"}}}
+ROLE_SCHEMAS = {"judge": JUDGE_SCHEMA, "nudge": NUDGE_SCHEMA}
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # `fm models`' line for the on-device model: its mark (a symbol, `✓` or `✗`), then `system`.
 _FM_SYSTEM_RE = re.compile(r"^[ \t]*([^\w\s]+)[ \t]+system\b.*$", re.M)
