@@ -1015,6 +1015,43 @@ def test_reading_a_file_full_of_asserts_is_not_a_failure():
     assert s.error_outputs == 1
 
 
+def _python_traceback(exception):
+    return ('Traceback (most recent call last):\n'
+            '  File "/tmp/ensaio.py", line 95, in <module>\n'
+            '    run()\n'
+            f'{exception}\n')
+
+
+def test_different_python_exceptions_in_the_same_turn_are_not_repeats():
+    g = guard.TurnGuard(turn_key="t")
+    cmd = {"command": "python ensaio.py"}
+    key_error = _python_traceback("KeyError: 'P20'")
+    assertion_error = _python_traceback("AssertionError: Verificacao.json")
+    g.fold("bash", cmd, key_error, 1)
+    g.fold("bash", cmd, assertion_error, 1)
+    assert (g.whole.error_outputs, g.whole.repeated_fail_sigs) == (2, 0)
+    g.fold("bash", cmd, key_error.replace("line 95", "line 110"), 1)
+    assert (g.whole.error_outputs, g.whole.repeated_fail_sigs) == (3, 1)
+
+
+@pytest.mark.parametrize("command", [
+    "tail -n 8 'Campanha/01.log'",
+    '/bin/bash -lc "tail -n 25 Campanha/01.log"',
+    "cat Campanha/01.log | tail -n 8",
+    "cat Resumo.json; tail -n 8 Campanha/01.log",
+    "sed -n '1,150p' ensaio.py",
+])
+def test_reading_back_an_exception_without_an_exit_code_is_not_a_failure(command):
+    g = guard.TurnGuard(turn_key="t")
+    error = _python_traceback("TypeError: Object of type int64 is not JSON serializable")
+    g.fold("bash", {"command": "python ensaio.py"}, error, 1)
+    for _ in range(2):
+        g.fold("bash", {"command": command}, error)
+    assert (g.whole.error_outputs, g.whole.repeated_fail_sigs) == (1, 0)
+    g.fold("bash", {"command": "python ensaio.py 2>&1 | tail -n 8"}, error)
+    assert (g.whole.error_outputs, g.whole.repeated_fail_sigs) == (2, 1)
+
+
 def test_the_judge_is_told_how_the_last_verification_went_not_that_tests_are_red():
     g = guard.TurnGuard(turn_key="t")
     vendored = "turns=3\nrepo_context: ... = 1.2x that typical length. Tests are still NOT green. A"
