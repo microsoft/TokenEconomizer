@@ -11,8 +11,6 @@ after the regular update, so the call still counts once.
 import re
 import shlex
 
-from .state import basename
-
 # `<<<` is a here-string: its word is the input itself, so no body follows on the next lines.
 _HEREDOC_START = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 _OPS = {"&&", "||", ";", ";;", "|", "|&", "&", "\n", "(", ")"}
@@ -33,6 +31,12 @@ _PY_WRITE_PATH_VAR = re.compile(r"\b([A-Za-z_]\w*)\.write_(?:text|bytes)\(")
 # Codex's patch format, as `apply_patch <<'PATCH'` takes it on stdin (seen live on 0.163.0, the
 # edit and the test run in one command); `trace.codex` reads the same lines from a session log.
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File:\s*(.+?)\s*$", re.M)
+
+
+def basename(p):
+    """The last component of a path in either separator: Claude Code on Windows names the file
+    an edit tool changed `C:\\repo\\pkg\\mod.py`, and a shell edit of it `pkg/mod.py`."""
+    return p.replace("\\", "/").rstrip("/").split("/")[-1] if p else (p or "")
 
 
 def _not_scratch(path):
@@ -104,6 +108,27 @@ def _commands(shell):
         if cur:
             cmds.append(cur)
     return cmds, writes
+
+
+def shell_only_reads(cmd):
+    """Recognise shell commands that display existing content without running a program."""
+    try:
+        parts = shlex.split(cmd)
+    except ValueError:
+        return False
+    if (len(parts) == 3 and parts[0].rsplit("/", 1)[-1] in {"sh", "bash", "zsh", "dash", "ksh"}
+            and parts[1].startswith("-") and "c" in parts[1]):
+        cmd = parts[2]
+    commands, _ = _commands(cmd)
+    for words in commands:
+        head = words[0].rsplit("/", 1)[-1]
+        if head == "sed":
+            # A print selection can be read-only; other scripts can even execute commands.
+            if len(words) < 3 or words[1] != "-n" or not re.fullmatch(r"[\d,$]+p", words[2]):
+                return False
+        elif head not in {"cat", "head", "tail", "less", "more", "grep", "rg"}:
+            return False
+    return bool(commands)
 
 
 def _inplace_files(tokens, inplace_flag, script_flag):

@@ -11,6 +11,7 @@ import json
 import re
 
 from ..trace import load_trajectory as _load_trajectory, tool_kind
+from .shell_edits import basename, shell_only_reads
 
 # An output that RAN code to verify behavior (the test/repro step of the edit->test
 # loop).
@@ -26,6 +27,10 @@ ERR_RE = re.compile(
     # failure is known by, and so which failures count as repeats).
     r"^# fail [1-9]|^not ok \d|\b[1-9]\d* (?:failing|failures?)\b|Failures: [1-9]|"
     r"^(?-i:--- FAIL: |FAIL\t|FAIL$))", re.IGNORECASE | re.MULTILINE)
+_TRACEBACK = "Traceback (most recent call last):"
+_PYTHON_EXCEPTION_RE = re.compile(
+    r"^(?:[\w]+\.)*(?:\w*(?:Error|Exception|Warning)|KeyboardInterrupt|SystemExit|"
+    r"StopIteration|GeneratorExit)(?::.*)?$")
 _EDIT_TOOLS = ("edit", "str_replace", "create")
 # Tools whose output is the content of files, not the outcome of running anything: a test file
 # full of `assert` read back is not a failure, nor is reading it twice a repeated one.
@@ -115,26 +120,32 @@ def completed_calls(line, pend):
     return out
 
 
-def basename(p):
-    """The last component of a path in either separator: Claude Code on Windows names the file
-    an edit tool changed `C:\\repo\\pkg\\mod.py`, and a shell edit of it `pkg/mod.py`."""
-    return p.replace("\\", "/").rstrip("/").split("/")[-1] if p else (p or "")
-
-
 def _failure_sig(text):
     """A normalized signature of a failing output: drop numbers/addresses/paths so two
     runs that fail the SAME way hash identically (used to detect 'no progress' — the
     same failure recurring after edits). Leakage-safe: a hash, never the content."""
     if not text:
         return None
-    first = None
-    for ln in text.splitlines():
-        if ERR_RE.search(ln):
-            first = ln
+    lines = text.splitlines()
+    for i, first in enumerate(lines):
+        if ERR_RE.search(first):
             break
-    if first is None:
+    else:
         return None
-    norm = re.sub(r"0x[0-9a-f]+|\d+|/\S+", "", first)
+
+    numbers = r"\d+"
+    if _TRACEBACK in first or _PYTHON_EXCEPTION_RE.fullmatch(first):
+        # The traceback header and source lines are shared by unrelated failures. Use the
+        # exception itself when present, preserving identifiers such as P20 and int64.
+        if _TRACEBACK in first:
+            for line in lines[i + 1:]:
+                if _TRACEBACK in line:
+                    break
+                if _PYTHON_EXCEPTION_RE.fullmatch(line):
+                    first = line
+                    break
+        numbers = r"\b\d+\b"
+    norm = re.sub(rf"0x[0-9a-f]+|{numbers}|/\S+", "", first)
     return hashlib.md5(norm.strip().encode("utf-8", "replace")).hexdigest()[:10]
 
 
@@ -206,7 +217,8 @@ class SpiralState:
             action = f"view {basename(args.get('path') or args.get('file_path') or '')}"
         fail = None
         can_fail = failed is True if tool_name in _CONTENT_TOOLS else failed is not False
-        if result_text and can_fail and ERR_RE.search(result_text):
+        if (result_text and can_fail and ERR_RE.search(result_text)
+                and not (cmd and failed is None and shell_only_reads(cmd))):
             self.error_outputs += 1
             sig = _failure_sig(result_text)
             if sig:
