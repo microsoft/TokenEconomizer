@@ -63,7 +63,8 @@ nothing": without it the nested agent would run this plugin's hooks and recurse.
 returns no reply -- a CLI that is not signed in, say -- leaves one line in the plugin's
 errors.log, which `te doctor` shows. One that answered it is not signed in also pauses that
 host's side calls (`paused`): every later call would fail the same way, and Copilot's leave an
-empty session behind each time. Nothing here runs unless micro-skills is on (the proposer)
+empty session behind each time. One that answered that a usage limit is reached pauses them for
+`LIMIT_PAUSE_S`. Nothing here runs unless micro-skills is on (the proposer)
 or the loop guard is (the judge and the nudge writer).
 """
 import json
@@ -94,6 +95,16 @@ def _env():
 # What a CLI says when it is not signed in -- Copilot's "To authenticate, ... run the '/login'
 # command" under BYOK, Claude Code's "Please run /login".
 _SIGNED_OUT_RE = re.compile(r"To authenticate|/login\b|\b[Nn]ot (?:logged|signed) in")
+# What a CLI says when the account is at its usage limit: Claude Code's "You've hit your limit"
+# (or "session limit", "monthly spend limit"), "You're out of extra usage" and
+# `usage_limit_reached`, Codex's "You've hit your usage limit". A rate limit (429) is not one:
+# it can clear in seconds.
+_USAGE_LIMIT_RE = re.compile(r"usage[_ ]limit[_ ]reached"
+                             r"|\bhit your (?:(?!rate )[^.\n]){0,40}?limit\b"
+                             r"|\bout of (?:extra usage|usage credits)", re.IGNORECASE)
+# How long such an answer pauses the calls. The reset time is worded differently by each CLI, so
+# it is not read: a call after each pause finds out.
+LIMIT_PAUSE_S = 3600
 
 
 def _log(text):
@@ -135,20 +146,25 @@ def _noted(host, call):
 def _no_reply(host, out):
     """Note a side call that came back empty, which nothing else would show -- as under
     Copilot's BYOK, which does not pass the provider's variables to the hooks that start it.
-    A CLI that said it is not signed in pauses the host's side calls."""
+    A CLI that said it is not signed in pauses the host's side calls; one at its usage limit
+    pauses them for `LIMIT_PAUSE_S`."""
     import time
     from .paths import state_root
     stderr = getattr(out, "stderr", "") or ""
     # Hermes says why on stdout, with a non-zero exit.
     tail = " ".join((stderr + " " + (getattr(out, "stdout", "") or "")).split())[-300:]
     _log(f"sidecall {host}: no reply (exit {getattr(out, 'returncode', '?')}) {tail}\n")
+    said = stderr + (getattr(out, "stdout", "") or "")
+    pause = {"at": time.time(), "reason": tail[-200:]}
+    if not _SIGNED_OUT_RE.search(said):
+        if not _USAGE_LIMIT_RE.search(said):
+            return
+        pause["until"] = pause["at"] + LIMIT_PAUSE_S
     try:
-        root = state_root()
-        if _SIGNED_OUT_RE.search(stderr + (getattr(out, "stdout", "") or "")):
-            path = _pause_path(host, root)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"at": time.time(), "reason": tail[-200:]}, fh)
+        path = _pause_path(host, state_root())
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(pause, fh)
     except OSError:
         pass
 
@@ -160,13 +176,17 @@ def _pause_path(host, root=None):
 
 def paused(host, root=None):
     """The pause on this host's side calls ({"at", "reason"}) since its CLI said it is not
-    signed in, or None. `te config set` of `microskills` or `loopguard` lifts it (`resume`)."""
+    signed in, or None. One for a usage limit also has "until", and is over by then. `te config
+    set` of `microskills` or `loopguard` lifts either (`resume`)."""
+    import time
     try:
         with open(_pause_path(host, root), encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError):
         return None
-    return d if isinstance(d, dict) and d.get("at") else None
+    if not isinstance(d, dict) or not d.get("at"):
+        return None
+    return None if d.get("until") and time.time() >= d["until"] else d
 
 
 def resume(host, root=None):

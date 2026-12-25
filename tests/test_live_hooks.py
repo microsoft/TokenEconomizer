@@ -1348,10 +1348,57 @@ def test_only_a_signed_out_answer_pauses_the_model_calls(env, monkeypatch):
     monkeypatch.setenv("TOKENECONOMIZER_HOME", env["TOKENECONOMIZER_HOME"])
     sidecall._no_reply("pi", subprocess.CompletedProcess([], 1, "", "429 rate limited"))
     assert sidecall.paused("pi") is None
+    sidecall._no_reply("claude", subprocess.CompletedProcess([], 1, "You've hit your rate limit",
+                                                             ""))
+    assert sidecall.paused("claude") is None
     sidecall._no_reply("claude", subprocess.CompletedProcess([], 1, "Invalid API key · Please "
                                                                     "run /login", ""))
     assert sidecall.paused("claude") and sidecall.paused("pi") is None
     assert sidecall.resume("claude") and sidecall.paused("claude") is None
+
+
+@pytest.mark.parametrize("host, stdout, stderr", [
+    ("claude", '{"is_error": true, "api_error": "usage_limit_reached", "result": ""}', ""),
+    ("claude", '{"is_error": true, "result": "You\'ve hit your limit · resets 3pm"}', ""),
+    ("claude", "You've hit your org's monthly spend limit", ""),
+    ("claude", "You're out of extra usage · resets 3pm", ""),
+    ("codex", "", "ERROR: You've hit your usage limit. Try again at 3:00 PM."),
+])
+def test_a_usage_limit_pauses_the_model_calls_for_an_hour(env, monkeypatch, host, stdout, stderr):
+    import subprocess
+    import time
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", env["TOKENECONOMIZER_HOME"])
+    sidecall._no_reply(host, subprocess.CompletedProcess([], 1, stdout, stderr))
+    pause = sidecall.paused(host)
+    assert pause["until"] == pause["at"] + sidecall.LIMIT_PAUSE_S
+    later = pause["until"] + 1
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert sidecall.paused(host) is None
+    sidecall._no_reply(host, subprocess.CompletedProcess([], 1, stdout, stderr))   # still there
+    assert sidecall.paused(host)["until"] == later + sidecall.LIMIT_PAUSE_S
+
+
+def test_a_judge_at_a_usage_limit_is_asked_once(env, repo, tmp_path, monkeypatch):
+    """The turn goes on looking stuck, and the account stays at its limit (#437). The next
+    session start does not say the CLI is signed out."""
+    import subprocess
+    from tokeneconomizer.plugin import sidecall
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", env["TOKENECONOMIZER_HOME"])
+    _warm(env, repo)
+    asked = []
+
+    def at_limit(prompt, model="", **kw):
+        asked.append(prompt)
+        sidecall._no_reply("claude", subprocess.CompletedProcess(
+            [], 1, '{"is_error": true, "api_error": "usage_limit_reached"}', ""))
+        return "", None
+    monkeypatch.setattr(sidecall, "claude_call", at_limit)
+    _turn(env, repo, "s", "red", stuck_calls(24))
+    assert len(asked) == 1
+    start = call(env, {"session_id": "n", "transcript_path": "", "cwd": repo,
+                       "hook_event_name": "SessionStart", "source": "startup"})
+    assert "not signed in" not in json.dumps(start)
 
 
 PI_NO_PROVIDER = ("No API key found for the selected model.\n\nUse /login to log into a provider "

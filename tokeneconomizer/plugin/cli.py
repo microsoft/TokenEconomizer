@@ -141,6 +141,7 @@ def _status_explanations(ctx, inj, unt, tracker, applied):
     facts_detail = "see microskills with the same --host/--cwd"
     tools_detail = "see toolprune with the same --host/--cwd"
     paused = sidecall.paused(host, ctx.root)
+    paused_why = "at a usage limit" if paused and paused.get("until") else "after a sign-in failure"
 
     if cfg.microskills == "off":
         notes["microskills"] = "off; cached facts are not injected"
@@ -150,7 +151,7 @@ def _status_explanations(ctx, inj, unt, tracker, applied):
         if "distiller" in cfg.microskills and paused:
             notes["microskills"] += "; model proposer paused"
     elif "distiller" in cfg.microskills and paused:
-        notes["microskills"] = f"model proposer paused after a sign-in failure; {facts_detail}"
+        notes["microskills"] = f"model proposer paused {paused_why}; {facts_detail}"
     elif not inj:
         notes["microskills"] = "no learning snapshot recorded for this agent/repository yet"
     else:
@@ -207,7 +208,7 @@ def _status_explanations(ctx, inj, unt, tracker, applied):
         notes["loopguard"] = (f"learning baseline: {len(tracker.resolved_turns)}/"
                               f"{tracker.min_samples} ended-green turns")
     elif paused:
-        notes["loopguard"] = "judge calls paused after a sign-in failure; backstop remains active"
+        notes["loopguard"] = f"judge calls paused {paused_why}; backstop remains active"
     else:
         notes["loopguard"] = "baseline ready; per-turn reasons cannot be inferred from these totals"
     return notes
@@ -1007,7 +1008,12 @@ def cmd_doctor(args):
     ctx = _ctx(args)          # the per-agent lines below read the settings in effect
     for h in agents:
         pause = sidecall.paused(h, root)
-        if pause:
+        if pause and pause.get("until"):
+            print(f"{h:11s} model calls paused until "
+                  f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(pause['until']))}: "
+                  f"`{sidecall.call_name(h)}` said a usage limit is reached; "
+                  f"`config set microskills=on` (or `loopguard=on`) tries again now")
+        elif pause:
             print(f"{h:11s} model calls paused since "
                   f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(pause['at']))}: "
                   f"`{sidecall.call_name(h)}` said it is not signed in"

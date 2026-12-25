@@ -151,7 +151,8 @@ class LiveController:
 
         pause = sidecall.paused(self.host.name, self.ctx.root)
         calls_a_model = "distiller" in self.cfg.microskills or self.cfg.loopguard != "off"
-        if (pause and calls_a_model and not self.cfg.shadow
+        # A pause for a usage limit ends by itself, so it asks nothing of the person.
+        if (pause and not pause.get("until") and calls_a_model and not self.cfg.shadow
                 and seen.get("sidecall_paused") != pause["at"]):
             # Pi answers with `/login` too when the model's provider is one this call did not
             # load, so its notice names the settings for that.
@@ -482,7 +483,7 @@ class LiveController:
         if self.host.name in sidecall.NO_SIDE_CALLS:
             return NoVerdict()
         # A local judge (`local_model`) needs no login, so it still answers while the host's
-        # CLI is paused (signed out). Only the settings are read here, as this runs on every
+        # CLI is paused. Only the settings are read here, as this runs on every
         # tool call; the job checks that the model answers, and with none spares the turn.
         if (sidecall.paused(self.host.name, self.ctx.root)
                 and not sidecall.local_routes("judge", self.ctx.config)):

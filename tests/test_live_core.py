@@ -1075,6 +1075,18 @@ def test_a_productive_verdict_backs_the_judge_off():
     assert g.judge_gap == g.JUDGE_BASE_GAP * 2 and g.judge_pending is None
 
 
+@pytest.mark.parametrize("verdict", [None, {"stuck": None, "confidence": 0.0, "reason": ""}])
+def test_a_call_that_gave_no_verdict_backs_the_judge_off(verdict):
+    g = guard.TurnGuard(turn_key="t")
+    gaps = []
+    for _ in range(4):
+        g._backoff(verdict)
+        gaps.append(g.judge_gap)
+    assert gaps == [10, 15, 20, 20]
+    g._backoff({"stuck": True, "confidence": 0.9})
+    assert g.judge_gap == g.JUDGE_BASE_GAP
+
+
 def test_a_job_that_never_answers_stops_blocking_the_next_one():
     g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
     _spin(g, j, 7)
