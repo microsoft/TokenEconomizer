@@ -295,18 +295,24 @@ _COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "o
            "reasoning_output_tokens")
 
 
-def codex_session_usage(rollout_path):
-    """Token breakdown of a Codex session from its cumulative `token_count` totals: the last one,
-    plus the last one before each reset that a context-window overflow makes.
+def _codex_breakdown(count):
+    cached, writes = count["cached_input_tokens"], count["cache_write_input_tokens"]
+    return {"input_tokens": max(0, count["input_tokens"] - cached - writes),
+            "cache_read_input_tokens": cached, "cache_creation_input_tokens": writes,
+            "output_tokens": count["output_tokens"]}
 
-    Fresh input is the grand input total less both cache fields. Codex's `output_tokens` already
-    holds the reasoning tokens (its `total_tokens` is input plus output, and its own "tokens used"
-    adds nothing for reasoning), so output is taken as reported; `reasoning_output_tokens` is kept
-    as information only."""
-    total, before = None, {}
+
+def codex_session_usage(rollout_path):
+    """Token breakdown of a Codex session, with cumulative increments priced on their turn's
+    model. A context-window overflow resets the counters, not the usage already recorded.
+
+    Fresh input is the grand input total less both cache fields. Codex's output already includes
+    reasoning; reasoning_output_tokens is kept as information only.
+    """
+    total, model, parts = None, None, {}
     requests = 0
     for line in _lines(rollout_path):
-        if '"token_count"' not in line:
+        if '"token_count"' not in line and '"turn_context"' not in line:
             continue
         try:
             ev = json.loads(line)
@@ -315,33 +321,32 @@ def codex_session_usage(rollout_path):
         if not isinstance(ev, dict):
             continue
         p = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+        if ev.get("type") == "turn_context" and p.get("model"):
+            model = p["model"]
         if p.get("type") != "token_count":
             continue
-        info = p.get("info") or {}
-        if info.get("total_token_usage"):
-            new = info["total_token_usage"]
-            if total and any(int(new.get(k) or 0) < int(total.get(k) or 0) for k in _COUNTS):
-                # A turn that overflowed the context window sets the totals to the window's size
-                # and every count to 0 (`TokenUsageInfo::fill_to_context_window`), and later calls
-                # add to that: what was spent before the reset is kept.
-                before = {k: before.get(k, 0) + int(total.get(k) or 0) for k in _COUNTS}
-            # Codex re-sends the totals it has when nothing new was used (a rate-limit snapshot,
-            # the estimate after compaction); a model call always adds to them, and the reset is
-            # none.
-            if new != total and any(int(new.get(k) or 0) for k in _COUNTS):
-                requests += 1
-            total = new
-    meta = codex_session_meta(rollout_path)
-    if not total:
+        new = (p.get("info") or {}).get("total_token_usage")
+        if not new:
+            continue
+        counts = {k: int(new.get(k) or 0) for k in _COUNTS}
+        previous = total or {}
+        if any(counts[k] < previous.get(k, 0) for k in _COUNTS):
+            # TokenUsageInfo::fill_to_context_window clears the breakdown. Calls after the
+            # reset grow from zero; the amounts already in parts stay with their models.
+            previous = {}
+        # A rate-limit snapshot or a local estimate after compaction may repeat the total.
+        if counts != previous and any(counts.values()):
+            part = parts.setdefault(model, dict.fromkeys(_COUNTS, 0))
+            for k in _COUNTS:
+                part[k] += counts[k] - previous.get(k, 0)
+            requests += 1
+        total = counts
+
+    if total is None:
         return {"input_tokens": None, "cache_read_input_tokens": None,
                 "cache_creation_input_tokens": None, "output_tokens": None,
-                "requests": 0, "model": meta.get("model")}
-    count = {k: before.get(k, 0) + int(total.get(k) or 0) for k in _COUNTS}
-    inp, cached = count["input_tokens"], count["cached_input_tokens"]
-    cw, reasoning = count["cache_write_input_tokens"], count["reasoning_output_tokens"]
-    return {"input_tokens": max(0, inp - cached - cw),
-            "cache_read_input_tokens": cached,
-            "cache_creation_input_tokens": cw,
-            "output_tokens": count["output_tokens"],
-            "reasoning_output_tokens": reasoning,
-            "requests": requests, "model": meta.get("model")}
+                "requests": 0, "model": model}
+    count = {k: sum(part[k] for part in parts.values()) for k in _COUNTS}
+    return dict(_codex_breakdown(count), reasoning_output_tokens=count["reasoning_output_tokens"],
+                requests=requests, model=model, by_model={m: _codex_breakdown(p)
+                                                         for m, p in parts.items()})
