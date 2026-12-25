@@ -1105,7 +1105,7 @@ a token). No call is sent file contents or your prompts:
 
 | Call | When | What it reads | Prompt |
 |---|---|---|---|
-| Judge | in a turn that shows signs of looping, one call at a time, at most every 5 tool calls; after each "not stuck" answer the gap grows by 5 calls, up to 20 | the turn's last 24 actions (tool names, commands cut to 90 characters, edited file names, error signatures), its counts of edits, failing outputs and test runs, and how long this repository's turns usually are | at most about 1,500 tokens; the reply is a one-line verdict (plus the redirect when `loopguard_single_pass` is `on` on the same non-local route) |
+| Judge | in a turn that shows signs of looping, one call at a time, at most every 5 tool calls; after each "not stuck" answer, or a call that gave no verdict, the gap grows by 5 calls, up to 20 | the turn's last 24 actions (tool names, commands cut to 90 characters, edited file names, error signatures), its counts of edits, failing outputs and test runs, and how long this repository's turns usually are | at most about 1,500 tokens; the reply is a one-line verdict (plus the redirect when `loopguard_single_pass` is `on` on the same non-local route) |
 | Redirect writer | right after the judge finds the turn stuck, at least `loopguard.judge_confidence` (0.7) sure (skipped when `loopguard_single_pass` is `on` on the same non-local route and the judge already wrote it) | the judge's digest | at most about 1,500 tokens; the reply is 2 to 4 sentences |
 | Fact proposer | with `microskills=on` (or `distiller`), once every `microskills_propose_every` (3) sessions | digests of the last 8 sessions (for each: up to 12 command shapes, 6 checks and 6 failing commands with their error lines, all cut to 80 or 120 characters, and the edited files' names), and the facts already learned | a few thousand tokens, more when those sessions edited many files; the reply is a few facts and the patterns that test them |
 
@@ -1128,7 +1128,8 @@ shown in `status`. Copilot with BYOK is the exception; see [Copilot CLI](#copilo
 A call that gets no reply leaves a line in `~/.tokeneconomizer/errors.log`. If the CLI answers
 that it is not signed in, that agent's calls are also paused (the loop guard then redirects only
 at its backstop), the next session start says so once, and `config set microskills=on` (or
-`loopguard=on`) tries again. `toolprune measure` on Claude Code makes its two calls the same way,
+`loopguard=on`) tries again. If it answers that a usage limit is reached, the calls are paused for
+an hour, then tried again. `toolprune measure` on Claude Code makes its two calls the same way,
 and only when you run it.
 
 ## On-device side calls (macOS)
@@ -1144,9 +1145,9 @@ The ledger charges an on-device call 0 tokens. Without `/usr/bin/fm`, or with it
 (`fm models` does not list `system` with a `✓`; Private Cloud Compute's line does not matter), the
 call goes to the agent's CLI as before, and a line in `errors.log` says why; a call `fm` cannot
 answer (a prompt over its window, no reply) leaves a line there and goes to the agent's CLI too, so
-turning this on never leaves the guard without its judge. While that CLI is paused (signed out),
-the on-device judge still answers. On any system but macOS the setting does nothing. A stuck
-verdict from the on-device judge counts only at `local_judge_confidence` (0.9) or above: its
+turning this on never leaves the guard without its judge. While that CLI is paused (signed out,
+or at a usage limit), the on-device judge still answers. On any system but macOS the setting does
+nothing. A stuck verdict from the on-device judge counts only at `local_judge_confidence` (0.9) or above: its
 confidences come in a few coarse steps, most of them above the guard's own `judge_confidence` (0.7).
 
 ```text

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -210,6 +211,19 @@ def test_paused_model_calls_are_reported_without_exposing_the_error(status):
     out = run("--explain")
     assert "judge calls paused after a sign-in failure; backstop remains active" in out
     assert "private error" not in out
+
+
+def test_a_pause_for_a_usage_limit_is_not_called_a_sign_in_failure(status):
+    ctx, run = status
+    ctx.config.microskills = "envfacts+distiller"
+    ctx.store.write("envelope.json", {"resolved_turns": [10] * 5})
+    pause = {"at": 1, "reason": "limit", "until": time.time() + 60}
+    Store(ctx.root).write("hosts/codex/sidecall.json", pause)
+    out = run("--explain")
+    assert "judge calls paused at a usage limit" in out
+    assert "model proposer paused at a usage limit" in out and "sign-in" not in out
+    Store(ctx.root).write("hosts/codex/sidecall.json", dict(pause, until=2))
+    assert "paused" not in run("--explain")
 
 
 def test_paused_proposer_does_not_hide_facts_that_can_still_be_injected(status):

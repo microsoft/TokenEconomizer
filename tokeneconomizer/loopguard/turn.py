@@ -504,12 +504,13 @@ class TurnGuard:
     def live_digest(self, digest):
         return (digest or "").replace(self._NOT_GREEN, self.verification_state())
 
-    # ---- the judge, rate-limited with backoff exactly as NudgeGuard._sampled_judge ----
+    # ---- the judge, rate-limited with backoff as NudgeGuard._sampled_judge, but a call that
+    # ---- gave no verdict backs off too: it is likely to fail again
     def _backoff(self, v):
-        if v and v.get("stuck") is False:
-            self.judge_gap = min(self.JUDGE_MAX_GAP, self.judge_gap + self.JUDGE_BASE_GAP)
-        else:
+        if v and v.get("stuck"):
             self.judge_gap = self.JUDGE_BASE_GAP
+        else:
+            self.judge_gap = min(self.JUDGE_MAX_GAP, self.judge_gap + self.JUDGE_BASE_GAP)
 
     def _sampled(self, judge):
         def call(digest):

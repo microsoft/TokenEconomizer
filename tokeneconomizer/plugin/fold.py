@@ -84,9 +84,10 @@ def _fold_microskills(ctx, adapter, run_dir, session_id, injected=None, imported
     from tokeneconomizer.microskills import PrefixStage
     from tokeneconomizer.microskills.stage import ComposedDistiller
     icfg = _microskills_config(ctx, profile)
-    # Paused once the host's CLI said it is not signed in (`sidecall.paused`): the free layer
-    # still learns. A session read from the agent's history never calls a model: the free
-    # layer learns from it, and the proposer waits for sessions the plugin sees end.
+    # Paused once the host's CLI said it is not signed in or at its usage limit
+    # (`sidecall.paused`): the free layer still learns. A session read from the agent's
+    # history never calls a model: the free layer learns from it, and the proposer waits for
+    # sessions the plugin sees end.
     runner = None
     if icfg.paid and not imported and routed_from is None:
         runner = (sidecall.runner_for(ctx.host.name, ctx.config, role="proposer")
