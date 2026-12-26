@@ -340,6 +340,8 @@ def _cache_write_1h(usage, counts):
 def claude_session_usage(transcript_path, include_subagents=True):
     """Token breakdown of a Claude Code session, de-duplicated by assistant message id.
 
+    Copied requests marked as belonging to another session with a sibling log are excluded.
+
     Returns the four breakdown fields `pricing.effective_tokens` reads and the 1-hour share of
     the cache writes (`cache_creation_1h_input_tokens`), plus `model` (the most used one),
     `by_model` (the same breakdown split by model, which `accounting.effective` prices),
@@ -347,6 +349,9 @@ def claude_session_usage(transcript_path, include_subagents=True):
     Code writes itself) and `files` read."""
     files = [transcript_path] + (claude_subagent_files(transcript_path)
                                  if include_subagents else [])
+    session_dir, session_file = os.path.split(transcript_path)
+    session_id = os.path.normcase(os.path.splitext(session_file)[0])
+    source_logs = {}
     by_id, models, anon = {}, {}, 0
     for path in files:
         for line in _lines(path):
@@ -366,6 +371,13 @@ def claude_session_usage(transcript_path, include_subagents=True):
             # assistant entries of model `<synthetic>` with zero usage: no request was made.
             if msg.get("model") == SYNTHETIC_MODEL:
                 continue
+            source_id = (claude_safe_session_id(ev.get("requestSessionId"))
+                         or claude_safe_session_id(ev.get("sessionId")))
+            if source_id and os.path.normcase(source_id) != session_id:
+                if source_id not in source_logs:
+                    source_logs[source_id] = os.path.isfile(os.path.join(session_dir, source_id + ".jsonl"))
+                if source_logs[source_id]:
+                    continue
             mid = msg.get("id")
             if not mid:
                 anon += 1
