@@ -938,6 +938,6 @@ def _not_found_name(line):
 def is_bare(form):
     """A form with no activation prefix and no explicit path is 'bare'."""
     head = form.split()[0] if form else ""
-    return "/" not in head and " activate " not in form and " run " not in form and \
-        " exec " not in form and \
+    return "/" not in head and "\\" not in head and " activate " not in form and \
+        " run " not in form and " exec " not in form and \
         not form.startswith(("conda run", "poetry run", "pipenv run", "uv run", "npx ", "uvx "))
