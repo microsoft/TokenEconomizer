@@ -1,3 +1,5 @@
+import { matchesQualifiedAlias } from "../shared/tool-reference.mjs";
+
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const field = key => /^[a-zA-Z_][a-zA-Z_0-9]{0,63}$/.test(key) &&
   !["__proto__", "constructor", "prototype"].includes(key);
@@ -33,9 +35,13 @@ export function checkArguments(event, rules) {
   const contract = event.toolInputContract;
   if (event.toolName !== "dispatch_action" || typeof id !== "string" || !id.startsWith("mcp:") ||
       Object.hasOwn(event.params, "toolId") || Object.hasOwn(event.params, "name") ||
-      contract?.id !== id || !record(args) || !Array.isArray(rules)) return;
-  const matches = rules.filter(rule => rule?.id === id);
-  if (matches.length !== 1) return;
+      !contract || !record(args) || !Array.isArray(rules)) return;
+  const target = contract.id;
+  const alias = target !== id;
+  if (alias ? contract.requestedId !== id || !matchesQualifiedAlias(id, target)
+            : contract.requestedId !== undefined) return;
+  const matches = rules.filter(rule => rule?.id === target);
+  if (matches.length !== 1 || (alias && matches[0].repairId !== true)) return;
   const { fields, required } = contract;
   if (!record(fields) || !Array.isArray(required) || Object.keys(fields).length > 64 ||
       !Object.keys(fields).every(field) || !required.every(key => Object.hasOwn(fields, key))) return;
@@ -47,7 +53,12 @@ export function checkArguments(event, rules) {
   for (const key of isoDates) {
     if (Object.hasOwn(args, key) && !dated(args[key]) && !failures.includes(key)) failures.push(key);
   }
-  if (!failures.length) return;
+  if (!failures.length) {
+    if (alias && Object.keys(args).every(key => Object.hasOwn(fields, key))) {
+      return { params: { ...event.params, id: target } };
+    }
+    return;
+  }
   const optional = Object.keys(fields).filter(key => !required.includes(key));
   const describe = keys => keys.map(key => key + " (" + fields[key] + ")").join(", ");
   const retry = () => ({
@@ -84,5 +95,5 @@ export function checkArguments(event, rules) {
   }
   if (isoDates.some(key => !dated(result[key]))) return retry();
   if (invalid(result).length) return retry();
-  return { params: { ...event.params, args: result } };
+  return { params: { ...event.params, id: target, args: result } };
 }

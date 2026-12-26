@@ -42,3 +42,9 @@ mismatched lookup, a status other than `unknown`, an unsupported suffix, a
 candidate over 256 UTF-16 code units or an input over 65,536. Do not apply a
 suggestion to an execution request. Hosts with only a post-call hook cannot
 repair the original request with this helper.
+
+For MCP descriptions, a host can also supply the unique full ID for either
+`mcp:notes:find` or `mcp:notes__find`. Both retain the complete server and
+local name in `mcp:notes:notes__find`. The host must first rule out an exact
+match or conflicting name. The pure spelling check `matchesQualifiedAlias`
+does not establish visibility or permission.

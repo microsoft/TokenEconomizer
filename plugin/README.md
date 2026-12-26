@@ -986,6 +986,13 @@ check requires one matching rule and a current `toolInputContract` from the
 host for the exact `dispatch_action` MCP ID. Older hosts that omit this
 metadata skip the check. Direct calls are unaffected.
 
+For an individual read tool, set `"repairId": true` on its rule to accept
+`mcp:catalog:search` and `mcp:catalog__search` for `mcp:catalog:catalog__search`.
+This requires a fresh host contract with the original `requestedId` and one
+available full `id`. Both names must match the same server and local name.
+The adapter checks arguments before proposing the full ID. This setting is
+off by default and independent of description repair.
+
 A missing required field or a top-level type mismatch triggers the check.
 In the example, if the tool requires a string array called `terms` and an
 integer `limit`, the adapter can turn `{"keywords":"maps","limit":"5"}`
@@ -1000,7 +1007,7 @@ remain absent on otherwise valid calls.
 
 If fields collide or required information is still missing, the check blocks
 that attempt and tells the agent which fields to verify. It never guesses
-missing values or changes the target. OpenClaw still validates the final
+missing values or switches to another tool. OpenClaw still validates the final
 arguments, including ranges and allowed values. `TE_SHADOW=1` or
 `TE_LOOPGUARD=off` disables both per-agent interventions above.
 

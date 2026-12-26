@@ -19,6 +19,26 @@ def test_repair_description_id_in_bundle(tmp_path):
 import assert from "node:assert/strict";
 import { repairDescriptionId as repair } from "./shared/tool-reference.mjs";
 
+for (const id of ["mcp:notes:find", "mcp:notes__find"]) {
+  const lookup = {id, status: "unknown", candidateId: "mcp:notes:notes__find"};
+  assert.equal(repair(id, lookup), lookup.candidateId);
+  assert.equal(repair(id, {...lookup, status: "ambiguous"}), undefined);
+  assert.equal(repair(id, {...lookup, references: []}), undefined);
+  for (const bad of ["mcp:other:find", "mcp:notes:find_more", "mcp:notes:notes_find", "mcp:notes:find "]) {
+    assert.equal(repair(bad, {...lookup, id: bad}), undefined);
+  }
+}
+
+{
+  const candidateId = "mcp:local-store:local-store__item_store_lookup";
+  const parts = {namespaceSuffix: "store", localName: "item_store_lookup"};
+  for (const tail of ["-store_lookup".repeat(4), "-store_lookup".repeat(5) + "-stor"]) {
+    const id = candidateId + tail;
+    assert.equal(repair(id, {id, status: "unknown", candidateId}, parts), candidateId);
+    const bad = id + "-store_write";
+    assert.equal(repair(bad, {id: bad, status: "unknown", candidateId}, parts), undefined);
+  }
+}
 function check(candidateId, tail, expected, parts) {
   const id = candidateId + tail;
   const lookup = Object.freeze({ id, status: "unknown", candidateId });

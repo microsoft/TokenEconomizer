@@ -171,3 +171,21 @@ test("argument checks stay inactive outside the selected active policy and in sh
     configure(false);
   }
 });
+
+test("only opted-in read IDs can use a current structural alias and must still pass preflight", async t => {
+  const { before } = register(t, { argumentChecks: [{ ...searchRule, repairId: true }] });
+  const normal = register(t);
+  const event = dispatch(search, { terms: ["one"] });
+  for (const id of ["mcp:sample:search", "mcp:sample__search"]) {
+    const call = { ...event, params: { ...event.params, id }, toolInputContract: { ...search, requestedId: id } };
+    assert.deepEqual(await before(call), { params: event.params });
+    assert.equal(await normal.before(call), undefined);
+    assert.equal(await before({ ...call, toolInputContract: search }), undefined);
+    assert.equal(await before({ ...call, params: { ...call.params, name: "another" } }), undefined);
+    blocked(await before({ ...call, params: { id, args: {} } }));
+    assert.deepEqual(await before({ ...call, params: { id, args: { query: "one" } } }), { params: event.params });
+  }
+  for (const id of ["mcp:other:search", "mcp:sample:search_more", "mcp:sample:search ", "mcp:sample:searc"]) {
+    assert.equal(await before({ ...event, params: { ...event.params, id }, toolInputContract: { ...search, requestedId: id } }), undefined);
+  }
+});

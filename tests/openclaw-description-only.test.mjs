@@ -163,3 +163,17 @@ test("describe-only respects agent selection, disabled corrections, global obser
     writeFileSync(config, JSON.stringify(settings));
   }
 });
+
+test("repairs only complete namespace variants and explicit description notes", async () => {
+  const hooks = register();
+  const ctx = context("structural");
+  for (const raw of ["mcp:sample:find", "mcp:sample__find", name + "_impossible_placeholder_",
+    target + "_with_messages_if_available_per_chat_id_or_message_id"]) {
+    const e = describe(raw);
+    assert.equal((await hooks.before_tool_call(e, ctx))?.params?.id, target);
+  }
+  for (const raw of ["mcp:other:find", name + "_search", name + "_and_search_prune", name + "_with_messages_or_delete"]) {
+    assert.equal(await hooks.before_tool_call(describe(raw), ctx), undefined);
+  }
+  await hooks.agent_end({ success: true }, ctx);
+});

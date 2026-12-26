@@ -24,21 +24,15 @@ function malformedDescription(raw) {
   return false;
 }
 
-function checkDescription(event, corrections) {
+function checkDescription(event, ctx, corrections) {
   if (event.toolName !== "tool_describe" || typeof event.params?.id !== "string") return;
   const id = event.params.id;
   const lookup = event.toolDescriptionLookup;
   const current = lookup?.id === id;
   if (current && (lookup.status === "found" || lookup.status === "ambiguous")) return;
   if (corrections && current && lookup.status === "unknown") {
-    const candidate = lookup.candidateId;
-    const match = typeof candidate === "string" && candidate.length <= 256 &&
-      /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__([A-Za-z0-9_-]+)$/.exec(candidate);
-    if (match) {
-      const namespaceSuffix = /-([A-Za-z0-9_]+)$/.exec(match[1])?.[1];
-      const repaired = repairDescriptionId(id, lookup, { namespaceSuffix, localName: match[2] });
-      if (repaired) return { params: { ...event.params, id: repaired } };
-    }
+    const change = descriptionOnly(event, ctx);
+    if (change) return change;
   }
   if (malformedDescription(id)) {
     return {
@@ -53,6 +47,8 @@ function descriptionAnnotation(tail) {
   const note = tail.slice(1).toLowerCase().replace(/\.{1,3}$/, "");
   if (/^(?:short|brief)_?after_?(?:error|failure)$/.test(note)) return true;
   if (/^with_(?:id|name)_not_(?:used|needed)(?:_here)?$/.test(note)) return true;
+  if (/^(?:impossible_placeholder_){1,6}$/.test(note)) return true;
+  if (/^with_[a-z]+_if_available_per_[a-z]+_id_or_[a-z]+_id$/.test(note)) return true;
   const words = note.split("_");
   return words.includes("placeholder") && words.every((word, i) =>
     /^(?:placeholder|here|input|output|schema|with|id|name|wrong)$/.test(word) ||
@@ -69,7 +65,11 @@ export function descriptionOnly(event, ctx) {
   const parts = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):(\1__([A-Za-z0-9_-]+))$/.exec(target);
   if (!parts) return;
   const ref = id.startsWith("mcp:") ? target : parts[2];
-  if (!id.startsWith(ref) || id === ref) return;
+  if (!id.startsWith(ref)) {
+    if (repairDescriptionId(id, lookup) === target) return { params: { ...event.params, id: target } };
+    return;
+  }
+  if (id === ref) return;
   const tail = id.slice(ref.length);
   if (lookup.references === undefined && descriptionAnnotation(tail)) {
     return { params: { ...event.params, id: target } };
@@ -153,7 +153,7 @@ export function createLoopGuard() {
   function before(event, ctx, corrections = false) {
     const key = runKey(event, ctx);
     if (!key) return;
-    const decision = checkDescription(event, corrections);
+    const decision = checkDescription(event, ctx, corrections);
     if (decision?.block) return decision;
     const state = runs.get(key);
     const proposed = decision ? { ...event, ...decision } : event;
