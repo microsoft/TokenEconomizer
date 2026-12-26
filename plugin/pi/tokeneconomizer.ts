@@ -194,6 +194,7 @@ export function carriedSection(entries: any[]): string {
  * `build_parser()` declares them (a test holds the two together). Not `fold` and `judge`, which
  * the plugin starts itself, nor `probe`, which runs on Copilot only. */
 export const TE_COMMANDS: Record<string, { actions: string[]; flags: string[] }> = {
+  openclaw: { actions: [], flags: ["--agent", "--state-dir", "--profile", "--catalog", "--json"] },
   status: { actions: [], flags: ["--json", "--explain"] },
   microskills: { actions: ["show", "forget", "unforget"], flags: [] },
   toolprune: {
