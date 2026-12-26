@@ -1,9 +1,18 @@
 // The host supplies a request-scoped lookup for a read-only schema query.
 // Never use the suggestion to select a tool for execution.
+export function matchesQualifiedAlias(id, candidate) {
+  if (typeof id !== "string" || typeof candidate !== "string" || candidate.length > 256) return false;
+  const match = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__([A-Za-z0-9_-]+)$/.exec(candidate);
+  if (!match || match[1].includes("__") || match[2].includes("__")) return false;
+  const [, server, tool] = match;
+  return id === `mcp:${server}:${tool}` || id === `mcp:${server}__${tool}`;
+}
+
 export function repairDescriptionId(id, lookup, parts) {
   if (typeof id !== "string" || id.length > 65536 ||
       lookup?.id !== id || lookup.status !== "unknown") return;
   const candidate = lookup.candidateId;
+  if (lookup.references === undefined && matchesQualifiedAlias(id, candidate)) return candidate;
   if (typeof candidate !== "string" || !candidate || candidate.length > 256 ||
       /\s/.test(candidate) || !id.startsWith(candidate)) return;
 
@@ -34,8 +43,16 @@ export function repairDescriptionId(id, lookup, parts) {
   if (!isSegment(namespaceSuffix) || !isSegment(localName) ||
       typeof separator !== "string" || !separator || separator.length > 8) return;
   const suffix = "-" + namespaceSuffix;
+  const repeated = "-" + localName.slice(localName.indexOf("_") + 1);
   const fragment = suffix + separator + localName;
   if (!candidate.endsWith(fragment)) return;
+  if (refs === undefined && localName.includes("_") && repeated.startsWith(suffix + "_") &&
+      repeated.length > 1 && tail.length >= repeated.length * 3 && tail.startsWith(repeated)) {
+    for (let i = 0; i < tail.length; i++) {
+      if (tail[i] !== repeated[i % repeated.length]) return;
+    }
+    return candidate;
+  }
   if (tail === suffix && id.length <= 256) return candidate;
   if (refs !== undefined || !tail.startsWith(fragment)) return;
 
