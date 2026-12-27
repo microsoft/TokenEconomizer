@@ -331,15 +331,17 @@ _DOTNET_NO_TESTS_RE = re.compile("|".join((
 )), re.MULTILINE)
 
 # A test runner's summary of its run, which holds whatever the command line's exit status.
+# A leading `\s*` under MULTILINE also matches newlines, so from every line start it scanned
+# all following blank lines (quadratic on blank output); `[^\S\n]*` stays on one line.
 _RUN_FAILED_RE = re.compile("|".join((
     r"\b[1-9]\d* (?:failed|errors?)\b.*\bin \d+(?:\.\d+)?s\b",    # pytest
     r"^FAILED \((?:failures|errors)=",                             # unittest, Django
     r"^tests finished:.*\b[1-9]\d* (?:failed|exceptions?)\b",      # sympy's bin/test
     r"^# fail [1-9]",                                               # TAP (`node --test`)
     r"^Tests:.*\b[1-9]\d* failed\b",                               # jest
-    r"^\s*Tests\s+[1-9]\d* failed\b",                               # vitest
-    r"^\s*[1-9]\d* failing\b",                                      # mocha
-    r"^\s*[1-9]\d* failed\s*$",                                      # Playwright
+    r"^[^\S\n]*Tests\s+[1-9]\d* failed\b",                           # vitest
+    r"^[^\S\n]*[1-9]\d* failing\b",                                  # mocha
+    r"^[^\S\n]*[1-9]\d* failed\s*$",                                  # Playwright
     r"^(?:--- FAIL: |FAIL\t|FAIL$)",                                # go
     # Bazel: `Executed 2 out of 2 tests: 1 test passes and 1 fails locally.`, or a target that
     # failed to build, which runs none of its tests
@@ -364,9 +366,9 @@ _RUN_PASSED_RE = re.compile("|".join((
     r"^tests finished: \d+ passed",
     r"^# fail 0\b",
     r"^Tests:\s+\d+ passed",
-    r"^\s*Tests\s+\d+ passed",
-    r"^\s*\d+ passing\b",
-    r"^\s*\d+ passed \(\d+(?:\.\d+)?(?:ms|s|m|h)\)",              # Playwright
+    r"^[^\S\n]*Tests\s+\d+ passed",
+    r"^[^\S\n]*\d+ passing\b",
+    r"^[^\S\n]*\d+ passed \(\d+(?:\.\d+)?(?:ms|s|m|h)\)",          # Playwright
     r"^ok\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))",
     # Bazel, when every test target passed, cached ones included: `Executed 0 out of 3 tests: 3
     # tests pass.`
