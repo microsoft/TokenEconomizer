@@ -410,7 +410,7 @@ def _toolprune_show(ctx, unt):
               f"includes sessions from before the plugin, so `auto` does not write them)")
     pending = [t for t in (unt.get("auto_pending") or {}).get("items") or []
                if t in _proposal(ctx, unt)]
-    if pending and ctx.config.toolprune == "auto":
+    if pending and ctx.config.enabled and ctx.config.toolprune == "auto":
         print(f"pending: written once this repository's sessions have been idle "
               f"{ctx.config.toolprune_quiet_minutes} minutes, so that no conversation you "
               f"resume re-reads its cached prompt (`toolprune apply` writes it now)")
@@ -497,7 +497,7 @@ def _proposal(ctx, unt):
     repository share its evidence, and one of them may have applied the list before another."""
     mine = set(denylist.applied_for(ctx.store, ctx.repo.root, ctx.host.name))
     mine |= set(denylist.kept_for(ctx.store, ctx.repo.root, ctx.host.name))
-    return fold.unprotected(ctx, [t for t in unt.get("proposal", []) if t not in mine])
+    return fold.unprotected(ctx, [t for t in unt.get("proposal", []) if t not in mine], unt)
 
 
 def cmd_toolprune(args):

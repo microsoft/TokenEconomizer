@@ -250,7 +250,7 @@ def _fold_toolprune(ctx, adapter, run_dir, session_id, transcript=None, workdir=
     # A tool that has since become protected (the web tools, from this version on) comes back:
     # remove the plugin's OWN deny rule for it. Only rules it recorded adding, never one the
     # person wrote, and only in the direction of giving a tool back.
-    protected = adapter.protected_tools()
+    protected = _protected_items(adapter, st)
     restored = []
     if not imported and any(t in protected for t in applied) and not ctx.config.shadow:
         try:
@@ -437,13 +437,23 @@ def _fold_toolprune_codex(ctx, adapter, session_id, transcript, workdir, prompts
             "restored": restored}
 
 
-def unprotected(ctx, items):
+def _protected_items(adapter, unt):
+    """Map protected tools back to the units the stored list can disable."""
+    protected = adapter.protected_tools()
+    if adapter.host.name != "copilot":
+        return protected
+    # Use all servers in the snapshot, even when only a subset is pending. A tool
+    # on sql-prod belongs to that server, not sql; the built-in sql belongs to neither.
+    servers = unt.get("servers") or {}
+    return {s for t in unt.get("catalog_tools", []) if t in protected
+            if (s := trace.mcp_server_of(t, servers))}
+
+
+def unprotected(ctx, items, unt):
     """`items` less what is protected now: a list stored before a tool or package was
     protected must not write it later."""
-    if ctx.host.name == "copilot":      # its lists name MCP servers, not tools
-        return list(items)
-    protected = LiveAdapter(ctx.host, ctx.repo.root,
-                            protect=ctx.config.toolprune_protect).protected_tools()
+    adapter = LiveAdapter(ctx.host, ctx.repo.root, protect=ctx.config.toolprune_protect)
+    protected = _protected_items(adapter, unt)
     return [t for t in items if t not in protected]
 
 
@@ -483,7 +493,7 @@ def apply_pending(ctx, now=None):
     """Write the pending `auto` deny list once the repository has been quiet long enough (see
     PENDING_MAX_S). Returns the seconds to wait before looking again, or None when there is
     nothing left to wait for: written, refused, given back or applied by hand meanwhile, or
-    `toolprune` is no longer `auto`."""
+    the plugin or automatic pruning has been disabled."""
     now = now or time.time()
     with ctx.store.locked("mechanisms"):
         unt = ctx.store.read("untool.json") or {}
@@ -493,8 +503,8 @@ def apply_pending(ctx, now=None):
         root = pend.get("root") or ctx.repo.root
         done = set(denylist.applied_for(ctx.store, root, ctx.host.name))
         done |= set(denylist.kept_for(ctx.store, root, ctx.host.name))
-        items = unprotected(ctx, [t for t in pend.get("items") or [] if t not in done])
-        if items and ctx.config.toolprune == "auto" and not ctx.config.shadow:
+        items = unprotected(ctx, [t for t in pend.get("items") or [] if t not in done], unt)
+        if items and ctx.config.enabled and ctx.config.toolprune == "auto" and not ctx.config.shadow:
             idle = now - last_activity(ctx)
             quiet_s = ctx.config.toolprune_quiet_minutes * 60
             waited = now - float(pend.get("since") or now)
@@ -508,7 +518,7 @@ def apply_pending(ctx, now=None):
                 unt["auto_apply_refused"] = str(e)
         # A tool protected while the list waited leaves the proposal too.
         if "proposal" in unt:
-            unt["proposal"] = unprotected(ctx, unt["proposal"] or [])
+            unt["proposal"] = unprotected(ctx, unt["proposal"] or [], unt)
         unt.pop("auto_pending", None)
         ctx.store.write("untool.json", unt)
         return None
