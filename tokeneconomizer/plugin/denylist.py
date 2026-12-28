@@ -447,9 +447,12 @@ def _apply_codex(repo_root, capabilities, store):
                            "copy of it.")
     original = _read_text(path) if not created else ""
     text = original
+    before = set(applied(store, path))
     added = []
     for cap in capabilities:
-        if cap not in CODEX_TOGGLES or cap in applied(store, path):
+        # A recorded capability is skipped only if its marked lines are in the file: an apply
+        # interrupted between the record and the write leaves the record alone.
+        if cap not in CODEX_TOGGLES or (cap in before and f"{MARK}:{cap}" in original):
             continue
         changed = False
         for table, key, value in CODEX_TOGGLES[cap]:
@@ -461,6 +464,9 @@ def _apply_codex(repo_root, capabilities, store):
         return []
     if not _toml_valid(text):
         raise RuntimeError(f"refusing to write {path}: the result would not parse as TOML")
+    # Recorded before written, as in `_apply_json_list`, so that `restore` can take the lines back
+    # whatever interrupts the check below. A rejected file is put back before the record is.
+    _record(store, before | set(added), path)
     _write_text(path, text)
     err = codex_config_error(repo_root)
     if err:
@@ -468,10 +474,10 @@ def _apply_codex(repo_root, capabilities, store):
             os.remove(path)
         else:
             _write_text(path, original)
+        _record(store, before, path)
         raise RuntimeError(f"Codex rejected the edited {path}, so it was put back: {err}")
     if created:
         _exclude_from_git(repo_root, CODEX_CONFIG_REL)
-    _record(store, set(applied(store, path)) | set(added), path)
     return added
 
 

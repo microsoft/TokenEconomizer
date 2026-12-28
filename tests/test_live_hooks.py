@@ -1628,6 +1628,32 @@ def test_a_config_codex_rejects_is_put_back(repo, tmp_path, codex_accepts):
     with pytest.raises(RuntimeError):
         denylist.apply(repo, ["goals"], st, host="codex")
     assert not os.path.exists(path)                # a file it created is removed again
+    assert denylist.applied(st) == []
+
+
+@pytest.mark.parametrize("step", ["record", "write", "check"])
+def test_an_interrupted_codex_apply_can_be_applied_again_and_restored(repo, tmp_path,
+                                                                      codex_accepts, step):
+    st = Store(str(tmp_path / "st"))
+    path = denylist.settings_path(repo, "codex")
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    name = {"record": "_record", "write": "_write_text", "check": "codex_config_error"}[step]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(denylist, name, interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            denylist.apply(repo, ["goals"], st, host="codex")
+    if step == "check":                            # the lines are in the file, and owned
+        assert "# tokeneconomizer:goals" in open(path).read()
+        assert denylist.applied_for(st, repo, "codex") == ["goals"]
+    else:                                          # nothing was written, so it applies again
+        assert not os.path.exists(path)
+        assert denylist.apply(repo, ["goals"], st, host="codex") == ["goals"]
+        assert "goals = false  # tokeneconomizer:goals" in open(path).read()
+    assert denylist.restore(repo, st, host="codex") == ["goals"]
+    assert not os.path.exists(path) and denylist.applied(st) == []
 
 
 def test_a_committed_codex_config_is_never_edited(tmp_path, codex_accepts):
