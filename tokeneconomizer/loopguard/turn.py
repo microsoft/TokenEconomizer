@@ -66,7 +66,11 @@ def _options(value):
 
 
 # A JavaScript test runner, run by its name (`jest`, `npx vitest run`) or by a package manager
-_JS_RUNNERS = r"(?:jest|vitest|mocha|ava|playwright\s+test)"
+# Only the subcommand `vitest list` lists tests. `vitest list.test.ts` runs them.
+_JS_RUNNERS = r"(?:jest|vitest(?!\s+(?-i:list)(?!\S))|mocha|ava|playwright\s+test)"
+# nextest also lists and archives tests. Only run (or its alias r) executes them.
+_NEXTEST_RUN = (r"nextest" + _options(r"(?:-P|--(?:profile|color|manifest-path|"
+                                      r"(?:user-|tool-)?config-file))") + r"\s+(?:run|r)")
 # A package manager running the test script, or a runner, past its own options (`npm -w web
 # test`, `pnpm --filter web test`, `pnpm -r test`, `yarn --cwd web test`, `yarn workspace web
 # test`), of which these take a value. Each has its own: npm's `-w` names a workspace, pnpm's is
@@ -92,7 +96,7 @@ VERIFY_RE = re.compile(
     r"(?:-m\s+(?:pytest|unittest)|(?:[\w.\-]+/)*(?:manage\.py\s+test|runtests(?:\.py)?))|"
     r"manage\.py\s+test|runtests(?:\.py)?|" + _JS_RUNNERS + r"|"
     + _NPM_TEST + r"|" + _PNPM_TEST + r"|" + _YARN_TEST + r"|"
-    r"bun\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|"
+    r"bun\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|" + _NEXTEST_RUN + r")|"
     r"(?:mvn|mvnw|\./mvnw)" + _UNLESS_MVN_SKIPS_TESTS + r"\s+(?:\S+\s+)*test|"
     # also a Gradle subproject's test task by its path, `./gradlew :app:test`, but not an
     # option's value (`--exclude-task=:app:test`) or a task of a subproject named `test`;
@@ -143,7 +147,7 @@ _SEP_RE = re.compile(r"(&&|\|\||\|&|(?<!>)\||;|\n)")    # `|`, but not the `>|` 
 # runner asked only to build, dry-run or show its tests or configuration, which runs none either:
 # `cargo test --no-run`, `go test -list TestFoo`, `ctest --show-only`, `jest --showConfig`,
 # `./gradlew test --dry-run`.
-_NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-only|--co|-{1,2}list\S*|"
+_NOT_A_RUN_RE = re.compile(r"\s(?:-h|--help|--version|--collect-?only|--co|-{1,2}list\S*|"
                           r"--fixtures(?:-per-test)?|--funcargs|--markers|--setup-plan|"
                           r"--setup-only|--cache-show(?:=\S*)?|"
                           r"--no-run|--dry-run|--show-only\S*|--show-?[Cc]onfig)(?!\S)")
