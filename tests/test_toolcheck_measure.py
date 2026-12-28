@@ -1,4 +1,4 @@
-"""`te toolprune measure` for Claude Code: what the two `claude -p` probes are started with."""
+"""Tool pruning probes and how the CLI handles unavailable hosts."""
 import json
 import os
 import signal
@@ -9,6 +9,39 @@ import time
 import pytest
 
 from tokeneconomizer.plugin import toolcheck
+
+
+def test_copilot_apply_survives_a_blocked_local_probe(tmp_path, monkeypatch, capsys):
+    from tokeneconomizer.plugin import cli
+
+    def blocked(*args):
+        raise PermissionError("cannot bind a local port")
+
+    monkeypatch.setattr(toolcheck, "ThreadingHTTPServer", blocked)
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    args = ["--host", "copilot", "--cwd", str(repo), "toolprune"]
+    assert cli.main(args + ["apply", "demo"]) == 0
+    settings = repo / ".github" / "copilot" / "settings.local.json"
+    assert json.loads(settings.read_text())["disabledMcpServers"] == ["demo"]
+    assert "checked with a local capture" not in capsys.readouterr().out
+
+    # These commands need the capture itself, so they still report failure.
+    assert cli.main(args + ["measure", "demo"]) == 1
+    assert "could not capture" in capsys.readouterr().out
+    assert cli.main(args + ["refresh-catalog"]) == 1
+    assert "could not capture" in capsys.readouterr().out
+
+
+def test_refresh_catalog_reports_a_missing_cli(tmp_path, monkeypatch, capsys):
+    from tokeneconomizer.plugin import cli
+
+    monkeypatch.setenv("TOKENECONOMIZER_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(toolcheck, "claude_cli", lambda: str(tmp_path / "missing-claude"))
+    args = ["--host", "claude", "--cwd", str(tmp_path), "toolprune", "refresh-catalog"]
+    assert cli.main(args) == 1
+    assert "catalog not refreshed" in capsys.readouterr().out
 
 
 def _fake_claude(monkeypatch, seen, stdout=None):
