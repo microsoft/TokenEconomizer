@@ -749,6 +749,17 @@ def test_the_envelope_is_seeded_from_turns_that_ended_green(env, repo, claude_ho
     assert not os.path.exists(ctx.store.path("events.jsonl"))       # nothing was redirected
 
 
+def test_replay_distinguishes_failed_sessions_from_a_failed_mcp_call(env, repo, claude_home):
+    name = "mcp__ccd_session_mgmt__list_sessions"
+    success = (name, {}, '[{"state": "failed"}]', False)
+    failure = (name, {}, "MCP error: connection failed", True)
+    path = history_log(claude_home, repo, "old", [("list", [success, success, failure])])
+    ctx = ctx_for(env, repo)
+    assert history.replay_envelope(ctx, path) == 1
+    snap, = ctx.store.read("envelope.json")["resolved_snaps"]
+    assert snap["error_outputs"] == 1 and snap["repeated_fail_sigs"] == 0
+
+
 # ---- what is shown ---------------------------------------------------------------------------
 def test_imported_sessions_are_counted_apart(env, repo, claude_home, tmp_path, monkeypatch,
                                              capsys):

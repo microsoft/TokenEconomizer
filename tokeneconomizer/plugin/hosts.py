@@ -356,7 +356,7 @@ def _exit_code(resp):
 
 
 def claude_success_code(name, args, resp=None):
-    """The exit status of a Claude Code shell call that came back as a success. Claude Code
+    """The status the guard can infer from a successful Claude Code call. Claude Code
     reports a non-zero exit only as a failure (`PostToolUseFailure`, and `is_error` in its log)
     and gives a success no status, so the loop guard read the output's markers instead: a
     passing Playwright run whose exit prints libuv's "Assertion failed", or source read with
@@ -364,10 +364,17 @@ def claude_success_code(name, args, resp=None):
     the command ran (`loopguard.exit_status_covers`); else None, and the markers decide."""
     from ..loopguard.state import canon_tool
     from ..loopguard.turn import exit_status_covers
-    if canon_tool(name) != "bash" or (isinstance(resp, dict) and resp.get("interrupted")):
+    if isinstance(resp, dict) and resp.get("interrupted"):
         return None
-    cmd = args.get("command") if isinstance(args, dict) else None
-    return 0 if exit_status_covers(cmd) else None
+    if canon_tool(name) == "bash":  # includes MCP tools configured as shells
+        cmd = args.get("command") if isinstance(args, dict) else None
+        return 0 if exit_status_covers(cmd) else None
+    # A successful MCP call can list sessions whose state is "failed" (#437).
+    if (name or "").startswith("mcp__"):
+        if isinstance(resp, dict) and (resp.get("isError") or resp.get("is_error")):
+            return 1
+        return 0
+    return None
 
 
 class ClaudeCode(Host):
@@ -396,7 +403,8 @@ class ClaudeCode(Host):
 
     def tool_call(self, p):
         name, args, text, code = super().tool_call(p)
-        if code is None and _failure_response(p) is None:
+        if (code is None and p.get("hook_event_name") != "PostToolUseFailure"
+                and _failure_response(p) is None):
             code = claude_success_code(name, args, p.get("tool_response"))
         return name, args, text, code
 

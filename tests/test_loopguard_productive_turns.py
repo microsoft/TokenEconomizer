@@ -49,6 +49,30 @@ def test_a_claude_code_shell_success_exited_zero_where_that_status_covers_it():
                         "tool_input": {"file_path": "/r/a.ts"}, "tool_response": "x"})[3] is None
 
 
+def test_a_successful_mcp_call_can_list_failed_sessions():
+    h = hosts.ClaudeCode()
+    g = TurnGuard()
+    tool = {"tool_name": "mcp__ccd_session_mgmt__list_sessions", "tool_input": {"limit": 50}}
+    data = '[{"title": "x", "state": "failed"}]'
+    for response in (data, [{"type": "text", "text": data}]):
+        g.fold(*h.tool_call(dict(tool, hook_event_name="PostToolUse", tool_response=response)))
+    assert g.whole.turns == 2
+    assert g.whole.error_outputs == g.whole.repeated_fail_sigs == 0
+
+    for _ in range(2):
+        g.fold(*h.tool_call(dict(tool, hook_event_name="PostToolUseFailure",
+                                 error="MCP error: connection failed")))
+    assert g.whole.error_outputs == 2 and g.whole.repeated_fail_sigs == 1
+
+
+def test_an_mcp_error_result_still_counts():
+    g = TurnGuard()
+    g.fold(*hosts.ClaudeCode().tool_call({
+        "hook_event_name": "PostToolUse", "tool_name": "mcp__server__lookup",
+        "tool_response": {"isError": True, "content": [{"type": "text", "text": "failed"}]}}))
+    assert g.whole.error_outputs == 1
+
+
 def test_green_playwright_runs_are_not_failures_whatever_libuv_prints():
     g = TurnGuard()
     for n in (7, 5):

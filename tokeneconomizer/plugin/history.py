@@ -240,7 +240,7 @@ def replay_envelope(ctx, transcript_path):
 
     Each prompt-turn is folded call by call into a fresh `TurnGuard` with no envelope and no
     judge, so nothing can redirect or stop it, and the result text and exit code it gets are the
-    ones a live hook would have (a failed call's "Exit code N", a successful shell call's 0 where
+    ones a live hook would have (a failed call's "Exit code N", a successful call's 0 where
     `claude_success_code` gives it, else none). A turn feeds the envelope, as a live one does,
     when it stopped normally: not interrupted by the person, and, for the session's last turn,
     answered (a log cut off mid-turn did not stop normally).
