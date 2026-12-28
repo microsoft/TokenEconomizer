@@ -884,7 +884,8 @@ def test_a_protected_codex_package_in_a_committed_or_unreadable_config_stays(
 def test_copilot_server_lists_are_not_filtered_as_tool_names(env, repo):
     """`sql` is a protected Copilot tool and also a valid MCP server name in its lists."""
     ctx = LiveContext.build(hosts.Copilot(), repo, env)
-    assert fold.unprotected(ctx, ["sql", "github-mcp-server"]) == ["sql", "github-mcp-server"]
+    servers = ["sql", "github-mcp-server"]
+    assert fold.unprotected(ctx, servers, {"catalog_tools": ["sql"], "servers": servers}) == servers
 
 
 def test_a_tool_protected_after_the_list_formed_is_not_written(env, repo, tmp_path):
@@ -927,6 +928,15 @@ def test_a_pending_deny_list_leaves_out_what_was_given_back_meanwhile(env, repo,
     denylist.set_kept(ctx.store, repo, "claude", add=["Workflow"])        # `restore`d earlier
     assert fold.apply_pending(ctx, now=time.time() + 3700) is None
     assert _deny(repo) == ["CronCreate", "ShareOnboardingGuide"]
+
+
+def test_disabling_the_plugin_cancels_a_pending_deny_list(env, repo, tmp_path):
+    env, ctx = _pending_repo(env, repo, tmp_path)
+    assert fold.apply_pending(ctx) > 0
+    ctx = LiveContext.build(hosts.ClaudeCode(), repo, dict(env, TE_DISABLE="1"))
+    assert fold.apply_pending(ctx, now=time.time() + 3700) is None
+    unt = ctx.store.read("untool.json")
+    assert _deny(repo) == [] and "auto_pending" not in unt and len(unt["proposal"]) == 3
 
 
 def test_a_pending_deny_list_is_dropped_once_toolprune_is_no_longer_auto(env, repo, tmp_path):
@@ -1404,6 +1414,40 @@ def test_copilot_proposes_only_whole_unused_mcp_servers(env, repo, tmp_path, mon
     assert not os.path.exists(denylist.settings_path(repo, "copilot"))
     (notice,) = copilot_session(env, repo, tmp_path, "n", [], monkeypatch)["progress"]
     assert "1 MCP server(s) went unused" in notice and "/tokeneconomizer:toolprune" in notice
+
+
+def test_copilot_rechecks_the_tools_of_a_pending_server(env, repo, tmp_path, monkeypatch):
+    from tokeneconomizer.plugin import cli
+    home = tmp_path / "copilot-home"
+    home.mkdir()
+    (home / "mcp-config.json").write_text(json.dumps({"mcpServers": {"sql": {}, "sql-prod": {}}}))
+    env = dict(env, TE_TOOLPRUNE_QUIET_MINUTES="60", COPILOT_HOME=str(home))
+    _copilot_catalog(env, ["bash", "sql", "sql-query", "sql-prod-fetch"] + GITHUB_TOOLS)
+    for sid in ("u1", "u2"):
+        copilot_session(env, repo, tmp_path, sid, [], monkeypatch, prompts=5)
+    ctx = LiveContext.build(hosts.Copilot(), repo, env)
+    unt = ctx.store.read("untool.json")
+    assert unt["auto_pending"]["items"] == ["github-mcp-server", "sql", "sql-prod"]
+    # The built-in sql tool and sql-prod's tools do not protect the sql server.
+    ctx.config.set("toolprune_protect", "github-mcp-server-list_issues,sql-prod-*")
+    assert cli._proposal(ctx, unt) == ["sql"]
+    assert fold.apply_pending(ctx, now=time.time() + 3700) is None
+    assert json.load(open(denylist.settings_path(repo, "copilot")))["disabledMcpServers"] == ["sql"]
+    assert ctx.store.read("untool.json")["proposal"] == []
+
+
+def test_copilot_restores_a_server_when_one_tool_becomes_protected(
+        env, repo, tmp_path, monkeypatch):
+    path = denylist.settings_path(repo, "copilot")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    json.dump({"disabledMcpServers": ["manual"]}, open(path, "w"))
+    _copilot_catalog(env, ["bash"] + GITHUB_TOOLS)
+    for sid in ("u1", "u2"):
+        copilot_session(env, repo, tmp_path, sid, [], monkeypatch, prompts=5)
+    assert "github-mcp-server" in json.load(open(path))["disabledMcpServers"]
+    env = dict(env, TE_TOOLPRUNE_PROTECT="github-mcp-server-search*")
+    copilot_session(env, repo, tmp_path, "u3", [], monkeypatch)
+    assert json.load(open(path))["disabledMcpServers"] == ["manual"]
 
 
 def test_two_copilot_sessions_of_five_prompts_are_enough_to_propose_a_server(
