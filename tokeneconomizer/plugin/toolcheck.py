@@ -146,7 +146,10 @@ def copilot_capture(extra_args=(), cwd=None, cli="copilot", timeout=90):
     Copilot's BYOK mode is pointed at a scripted endpoint in this process, so the request --
     system prompt, tool schemas -- is recorded exactly as Copilot builds it, and no model,
     credential or quota is touched. Returns the request body, or None."""
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Capture)
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Capture)
+    except OSError:     # Some sandboxes forbid even a loopback listener.
+        return None
     srv.captured = []
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
