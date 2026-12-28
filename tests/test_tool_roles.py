@@ -7,6 +7,7 @@ from fixtures import write_claude_transcript
 from tokeneconomizer.loopguard.state import SpiralState, canon_tool
 from tokeneconomizer.microskills import observe
 from tokeneconomizer.plugin.config import LiveConfig
+from tokeneconomizer.plugin.hosts import claude_success_code
 from tokeneconomizer.trace import parse_tool_role, set_tool_roles, tool_kind
 
 SERENA = ["mcp__serena__replace_content=edit", "mcp__serena__replace_symbol_body=edit",
@@ -52,6 +53,11 @@ def test_a_role_maps_to_the_built_in_tool(roles):
     assert (tool_kind("mcp__serena__find_referencing_symbols")
             == "mcp__serena__find_referencing_symbols")
     assert tool_kind("mcp__serena__list_dir") == "mcp__serena__list_dir"
+
+
+def test_an_mcp_shell_can_hide_a_failure_in_a_pipeline(roles):
+    name = "mcp__serena__execute_shell_command"
+    assert claude_success_code(name, {"command": "python repro.py | tail"}) is None
 
 
 def test_the_loop_guard_counts_an_mcp_edit(roles):
