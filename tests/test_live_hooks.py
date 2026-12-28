@@ -1656,6 +1656,34 @@ def test_an_interrupted_codex_apply_can_be_applied_again_and_restored(repo, tmp_
     assert not os.path.exists(path) and denylist.applied(st) == []
 
 
+def test_codex_restore_takes_back_marked_lines_that_were_never_recorded(repo, tmp_path,
+                                                                        codex_accepts):
+    path = denylist.settings_path(repo, "codex")
+    os.makedirs(os.path.dirname(path))
+    user = 'model = "gpt-5.6-sol"\n\n[features]\nhooks = true\n'
+    open(path, "w").write(user)
+    denylist.apply(repo, ["collaboration", "goals"], Store(str(tmp_path / "lost")), host="codex")
+    st = Store(str(tmp_path / "st"))               # a state that knows nothing of the lines
+    assert denylist.restore(repo, st, ["image_media"], host="codex") == []
+    assert denylist.restore(repo, st, ["goals"], host="codex") == ["goals"]
+    assert denylist.applied_for(st, repo, "codex") == ["collaboration"]    # now recorded
+    assert denylist.restore(repo, st, host="codex") == ["collaboration"]
+    assert open(path).read() == user and denylist.applied(st) == []
+
+
+def test_codex_restore_claims_no_marked_lines_in_a_committed_config(tmp_path, codex_accepts):
+    import subprocess
+    r = tmp_path / "shared"
+    (r / ".codex").mkdir(parents=True)
+    text = "[features]\ngoals = false  # tokeneconomizer:goals\n"
+    (r / ".codex" / "config.toml").write_text(text)
+    subprocess.run(["git", "init", "-q"], cwd=r, check=True)
+    subprocess.run(["git", "add", "-f", ".codex/config.toml"], cwd=r, check=True)
+    st = Store(str(tmp_path / "st"))
+    assert denylist.restore(str(r), st, host="codex") == []
+    assert (r / ".codex" / "config.toml").read_text() == text
+
+
 def test_a_committed_codex_config_is_never_edited(tmp_path, codex_accepts):
     import subprocess
     r = tmp_path / "shared"

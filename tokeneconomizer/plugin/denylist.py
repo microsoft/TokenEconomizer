@@ -481,8 +481,22 @@ def _apply_codex(repo_root, capabilities, store):
     return added
 
 
+def _codex_marked(repo_root):
+    """The capabilities whose marked lines are in this checkout's config, recorded or not: an
+    apply interrupted before it was recorded (up to 0.1.0) left only the lines. Nothing is
+    claimed from a committed file, which `_apply_codex` never edits, nor from an unreadable one."""
+    path = settings_path(repo_root, "codex")
+    try:
+        _guard_target(repo_root, path)
+        lines = [ln.rstrip() for ln in _read_text(path).splitlines()]
+    except (OSError, RuntimeError, UnicodeDecodeError):
+        return set()
+    found = {c for c in CODEX_TOGGLES if any(ln.endswith(f"{MARK}:{c}") for ln in lines)}
+    return found if found and not _git_tracked(repo_root, CODEX_CONFIG_REL) else set()
+
+
 def _restore_codex(repo_root, store, capabilities):
-    mine = set(applied(store, settings_path(repo_root, "codex")))
+    mine = set(applied(store, settings_path(repo_root, "codex"))) | _codex_marked(repo_root)
     target = mine if not capabilities else mine & set(capabilities)
     if not target:
         return []
