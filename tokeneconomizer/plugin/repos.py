@@ -352,6 +352,40 @@ def _locks(stores, timeout):
         yield ok
 
 
+def _merged_ledger(records, refold):
+    """Keep one execution per session, but one proposer charge per paid fold.
+
+    The later fold read the longer log. A session queued for refolding will get a new
+    execution record altogether. Neither can recover what an earlier proposer spent.
+    """
+    def proposer_tokens(record):
+        tokens = (record.get("overhead") or {}).get("optimizer_tokens")
+        return tokens if not record.get("imported") and isinstance(tokens, (int, float)) else 0
+
+    sessions, other = {}, {}
+    for r in records:
+        sid = r.get("session_id")
+        if r.get("kind") != "session":
+            other.setdefault((r.get("kind"), sid, r.get("at"), r.get("call")), r)
+            continue
+        at = r.get("folded_at")
+        cur = sessions.get(sid)
+        if sid not in refold and (cur is None or float(at or 0) > float(cur.get("folded_at") or 0)):
+            sessions[sid] = r
+        tokens = proposer_tokens(r)
+        if tokens:
+            other["overhead", sid, at, "proposer"] = {
+                "kind": "overhead", "session_id": sid, "host": r.get("host"), "at": at,
+                "call": "proposer", "overhead": {"optimizer_tokens": tokens}}
+
+    # A copy of the retained fold may also have arrived as a separate charge.
+    for sid, r in sessions.items():
+        if proposer_tokens(r):
+            other.pop(("overhead", sid, r.get("folded_at"), "proposer"), None)
+    return sorted([*sessions.values(), *other.values()],
+                  key=lambda r: float(r.get("folded_at") or r.get("at") or 0))
+
+
 def _merge_host(src, dst, sids, whole, label="", timeout=LOCK_WAIT_S):
     """Move sessions `sids` of one agent's state `src` into `dst` (both Stores).
 
@@ -388,22 +422,8 @@ def _merge_host(src, dst, sids, whole, label="", timeout=LOCK_WAIT_S):
 
         incoming = set(sids)
         s_ledger, d_ledger = src.read_lines("ledger.jsonl"), dst.read_lines("ledger.jsonl")
-        # One session record per session: 0.1.0 could fold a session it had split over two keys
-        # under both, and its cost counts once -- the later fold's, which read the longer log.
-        # A refolded session's record is written again by its fold.
-        sessions, other = {}, {}
-        for r in d_ledger + [r for r in s_ledger if r.get("session_id") in incoming]:
-            sid = r.get("session_id")
-            if r.get("kind") == "session":
-                cur = sessions.get(sid)
-                if sid not in refold and (cur is None or float(r.get("folded_at") or 0)
-                                          > float(cur.get("folded_at") or 0)):
-                    sessions[sid] = r
-            else:
-                other.setdefault((r.get("kind"), sid, r.get("at")), r)
-        ledger = sorted(list(sessions.values()) + list(other.values()),
-                        key=lambda r: float(r.get("folded_at") or r.get("at") or 0))
-        _write_lines(dst, "ledger.jsonl", ledger)
+        records = d_ledger + [r for r in s_ledger if r.get("session_id") in incoming]
+        _write_lines(dst, "ledger.jsonl", _merged_ledger(records, refold))
         folded = {s: v for s, v in d_folded.items() if s not in refold}
         folded.update({s: s_folded[s] for s in incoming if s in s_folded and s not in refold})
         dst.write("folded.json", folded)

@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from tokeneconomizer.plugin import cli, denylist, fold, hook, paths, repos
+from tokeneconomizer.plugin import accounting, cli, denylist, fold, hook, paths, repos
 from tokeneconomizer.plugin.store import Store
 
 
@@ -203,7 +203,8 @@ def transcript(path, cwd):
     return str(path)
 
 
-def legacy_session(st, sid, tp, cwd=None, folded=True, tokens=100.0, folded_at=1.0):
+def legacy_session(st, sid, tp, cwd=None, folded=True, tokens=100.0, folded_at=1.0,
+                   overhead=None):
     rec = {"session_id": sid, "host": "claude", "started": folded_at, "transcript": tp,
            "turns": [], "updated": folded_at}
     if cwd:
@@ -213,8 +214,11 @@ def legacy_session(st, sid, tp, cwd=None, folded=True, tokens=100.0, folded_at=1
         f = st.read("folded.json") or {}
         f[sid] = {"at": folded_at, "transcript": tp}
         st.write("folded.json", f)
-        st.append("ledger.jsonl", {"kind": "session", "session_id": sid, "folded_at": folded_at,
-                                   "effective_tokens": tokens})
+        row = {"kind": "session", "session_id": sid, "folded_at": folded_at,
+               "effective_tokens": tokens}
+        if overhead is not None:
+            row["overhead"] = overhead
+        st.append("ledger.jsonl", row)
 
 
 def learned(st, label, facts=1):
@@ -307,6 +311,52 @@ def test_a_session_split_over_two_keys_counts_once(tmp_path, env):
     assert [(r["session_id"], r["effective_tokens"]) for r in led] == [("s", 50.0)]
     assert set(a.read("folded.json")) == {"s"}
     assert a.read(os.path.join("sessions", "s.json")).get("folded") is not False
+
+
+@pytest.mark.parametrize("target, expected", [("B", 120), ("C", 240)])
+def test_merging_a_copy_and_a_later_fold_in_either_order(tmp_path, env, target, expected):
+    root = env["TOKENECONOMIZER_HOME"]
+    tp = transcript(tmp_path / "session.jsonl", str(tmp_path))
+    # A and B are copies. C read more of the same log and paid for another proposal.
+    for key, at, tokens in (("A", 20, 200), ("B", 20, 200), ("C", 21, 250)):
+        st = state(env, key)
+        learned(st, key)
+        legacy_session(st, "same", tp, tokens=tokens, folded_at=at,
+                       overhead={"optimizer_tokens": 120})
+    d = state(env, "D")
+    learned(d, "D")
+    legacy_session(d, "other", str(tmp_path / "missing.jsonl"), tokens=100)
+
+    assert repos.merge_whole(root, "A", "D")["claude"]["refold"] == 1
+    repos.merge_whole(root, "D", target)
+    interim = accounting.summarize(state(env, target).read_lines("ledger.jsonl"))
+    assert interim["overhead_tokens"] == expected
+    repos.merge_whole(root, "B", "C")
+    summary = accounting.summarize(state(env, "C").read_lines("ledger.jsonl"))
+    assert (summary["sessions"], summary["effective_tokens"], summary["overhead_tokens"]) == (
+        2, 350, 240)
+
+
+@pytest.mark.parametrize("refold_tokens", [0, 120])
+def test_a_replacement_ledger_row_keeps_the_earlier_proposer_and_judge_charges(
+        tmp_path, env, refold_tokens):
+    src, dst = state(env, "source"), state(env, "destination")
+    old_log = transcript(tmp_path / "old.jsonl", str(tmp_path))
+    other_log = transcript(tmp_path / "other.jsonl", str(tmp_path))
+    learned(src, "source")
+    learned(dst, "destination")
+    legacy_session(src, "old", old_log, tokens=250, folded_at=20,
+                   overhead={"optimizer_tokens": 120})
+    legacy_session(dst, "other", other_log, tokens=250, folded_at=19)
+    dst.append("ledger.jsonl", {"kind": "overhead", "session_id": "old", "at": 20,
+                                "overhead": {"spiral_judge_tokens": 30}})
+
+    assert repos._merge_host(src, dst, ["old"], whole=True)["refold"] == 1
+    legacy_session(dst, "old", old_log, tokens=250, folded_at=30,
+                   overhead={"optimizer_tokens": refold_tokens})
+    summary = accounting.summarize(dst.read_lines("ledger.jsonl"))
+    assert (summary["sessions"], summary["effective_tokens"], summary["overhead_tokens"]) == (
+        2, 500, 150 + refold_tokens)
 
 
 def test_where_a_compaction_found_the_agent_does_not_move_its_session(tmp_path, env):
