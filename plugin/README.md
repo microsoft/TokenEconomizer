@@ -1115,8 +1115,9 @@ calls use the model `paid_model` names; when it is empty, `haiku` on Claude Code
 agents the default listed under [Settings](#settings). `status` prints the repository's total as
 `plugin overhead`, with its share of all tokens. Per session, the repository's `ledger.jsonl`
 (under `~/.tokeneconomizer/repos/`) has the proposer's tokens in the session's record, under
-`overhead`, and a record of its own for each judge call (`"kind": "overhead"`, with the session's
-id).
+`overhead`. When a merge keeps a later fold or queues the session for refolding, the earlier
+proposer charge stays in a separate `"kind": "overhead"` record. Each judge call also has its
+own `"kind": "overhead"` record with the session's id.
 
 These calls run through **your own agent's CLI**: `claude -p`, in safe mode where your Claude
 Code has `--safe-mode` (none of your CLAUDE.md, plugins or hooks); `codex exec`; `copilot -p`,
