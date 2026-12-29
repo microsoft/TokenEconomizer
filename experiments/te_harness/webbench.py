@@ -1303,7 +1303,7 @@ class WebBenchRunner:
                 # Spiral rung 1: re-invoke in the SAME workspace on top of the agent's own
                 # edits, with the leakage-safe redirect appended.
                 while guard is not None:
-                    nxt = guard.continuation(prompt)
+                    nxt = self._guard_continuation(guard, prompt)
                     if not nxt:
                         break
                     _log(f"{task_id}: spiral nudge -> segment {guard.segment}")
@@ -1397,16 +1397,8 @@ class WebBenchRunner:
             row.update(scaffold_notes)
             row["scaffold"] = self.scaffold.name
         if guards:
-            # Summed over the task's attempts, so the ledger sees the total the mechanism
-            # actually spent rather than only the last rollout's share.
-            row["aborted"] = any(g.aborted for g in guards)
-            row["spiral_abort"] = row["aborted"]
-            row["spiral_nudges"] = sum(g.nudges_done for g in guards)
-            row["spiral_abort_suppressed"] = any(
-                getattr(g, "abort_suppressed", False) for g in guards)
-            row["spiral_events"] = [e for g in guards for e in (g.events or [])]
-            row["spiral_judge_tokens"] = sum(g.judge_tokens for g in guards)
-            row["spiral_nudge_writer_tokens"] = sum(g.nudge_writer_tokens for g in guards)
+            # Each attempt gets a fresh guard, but the ledger records the whole task.
+            row.update(self._guard_row(guards))
         _log(f"{task_id} arm={arm} resolved={resolved} attempts={attempts} "
              f"turns={row.get('num_turns')} eff_tok={pricing.effective_tokens(row):.0f} "
              f"{row['wall_s']}s")
@@ -1427,6 +1419,23 @@ class WebBenchRunner:
         """The {input_tokens, cache_read_input_tokens, output_tokens, ...} dict reported
         back to the Web-Bench evaluator for this segment."""
         return (result or {}).get("usage") or {}
+
+    def _guard_continuation(self, guard, prompt):
+        return guard.continuation(prompt)
+
+    def _guard_row(self, guards):
+        aborted = any(guard.aborted for guard in guards)
+        return {
+            "aborted": aborted,
+            "spiral_abort": aborted,
+            "spiral_nudges": sum(guard.nudges_done for guard in guards),
+            "spiral_abort_suppressed": any(
+                getattr(guard, "abort_suppressed", False) for guard in guards),
+            "spiral_events": [event for guard in guards for event in (guard.events or [])],
+            "spiral_judge_tokens": sum(guard.judge_tokens for guard in guards),
+            "spiral_nudge_writer_tokens": sum(
+                guard.nudge_writer_tokens for guard in guards),
+        }
 
     def _make_guard(self, run_kwargs):
         """The spiral guard for one rollout, or None when the arm has it switched off."""
@@ -2294,6 +2303,25 @@ class CodexWebBenchRunner(WebBenchRunner):
             return None
         return codex_spiral.CodexResumeGuard(
             policy=policy, verbose=os.environ.get("TE_VERBOSE", "1") == "1")
+
+    def _guard_continuation(self, guard, prompt):
+        return guard.continuation()
+
+    def _guard_row(self, guards):
+        # SpiralStage learns in tool events, not agent steps (which include messages).
+        telemetry = [guard.telemetry() for guard in guards]
+        return {
+            "aborted": False,
+            "codex_spiral_tool_turns": sum(t["snapshot"]["tool_turns"] for t in telemetry),
+            "codex_spiral_nudges": sum(t["nudges"] for t in telemetry),
+            "codex_spiral_events": [
+                event for t in telemetry for event in t["events"]],
+            "codex_spiral_thread_captured": any(
+                t["thread_id_captured"] for t in telemetry),
+            "codex_spiral_paid_judge_tokens": sum(
+                t["paid_judge_effective_tokens"] for t in telemetry),
+            "codex_spiral_policy": telemetry[-1]["policy"],
+        }
 
     # ---- entry point ---------------------------------------------------------------------
     def run_task(self, task, *, arm, injected, exclude_tools, run_dir_path, **run_kwargs):
