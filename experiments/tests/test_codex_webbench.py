@@ -229,6 +229,64 @@ def test_the_codex_controller_is_selected_not_the_generic_guard(tmp_path):
     assert isinstance(g, codex_spiral.CodexResumeGuard)
 
 
+def test_each_webbench_attempt_resumes_its_own_thread_and_counts_toward_the_task(tmp_path):
+    import json
+    import queue
+    from types import SimpleNamespace
+    from te_bench import codex_spiral
+
+    r = _stub(tmp_path)
+    r.repo, r.agent, r.cli_version = str(tmp_path), "codex", "stub"
+    r.retry, r.start_timeout, r.verdict_timeout = 2, 1, 1
+    r.keep_workspaces = r._stream_broken = False
+    r.scaffold = r.scaffold_name = None
+    r._write_run_config = lambda *args: None
+    r._install_net_guard = lambda *args: False
+    replies = queue.Queue()
+    verdicts = iter([False, True])
+
+    def next_event(kind, timeout):
+        return {"task": "t", "ok": next(verdicts)} if kind == "verdict" else {"task": "t"}
+
+    r.session_for = lambda project: SimpleNamespace(
+        finished=False, next_event=next_event,
+        next_request=lambda timeout: ({"task": "edit", "files": {}}, replies))
+    threads = iter(["first", "second"])
+    resumed = []
+
+    def segment(workspace, prompt, transcript, excluded, max_turns, guard):
+        fresh = not isinstance(prompt, dict)
+        if not fresh:
+            resumed.append(prompt["session_id"])
+        events = [{"type": "thread.started", "thread_id": next(threads)}] if fresh else []
+        # Twice the 16-tool envelope triggers a resume before turn.completed.
+        events.extend({"type": "item.completed", "item": {
+            "type": "command_execution", "command": f"echo {n}", "exit_code": 0}}
+            for n in range(32 if fresh else 1))
+        events.append({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}})
+        events.append({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}})
+        lines = []
+        for event in events:
+            lines.append(json.dumps(event))
+            if guard.monitor(lines[-1]):
+                break
+        return codex.row_usage("\n".join(lines))
+
+    r._segment = segment
+    row, _ = r.run_task(
+        {"instance_id": "t", "repo": "react", "problem_statement": "edit"},
+        arm="codex-trimech", injected=None, exclude_tools=None,
+        run_dir_path=str(tmp_path / "run"), codex_spiral_policy=codex_spiral.defensive_policy(16))
+
+    assert replies.qsize() == 2 and row["webbench_attempt_results"] == [False, True]
+    assert row["resolved_p1"] is False and row["resolved_p2"] is True
+    assert resumed == ["first", "second"]
+    assert [e["thread_id"] for e in row["codex_spiral_events"]] == resumed
+    assert row["aborted"] is False and row["codex_spiral_nudges"] == 2
+    assert row["codex_spiral_tool_turns"] == 66 and row["num_turns"] == 68
+    assert row["usage_incomplete"] is True and row["input_tokens"] is None
+
+
 def test_only_rtk_is_hostable_and_it_is_the_instruction_mode(tmp_path, monkeypatch):
     """Web-Bench hosts one scaffold for any agent, rtk. On Codex that is rtk's INSTRUCTION
     mode (files under CODEX_HOME), the one `rtk init -g --codex` installs: rtk ships no hook
