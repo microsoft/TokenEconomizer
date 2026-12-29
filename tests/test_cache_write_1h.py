@@ -2,8 +2,9 @@
 and 2x for the 1-hour one, and a message's usage says how its cache writes split between them
 (`cache_creation: {ephemeral_5m_input_tokens, ephemeral_1h_input_tokens}`). Claude Code on a
 subscription writes to the 1-hour cache, so pricing every cache write at 1.25x understates such a
-session. A cache hit is billed at 0.1x input except on a few models (0.05x on Opus 5.5 and
-Sonnet 5.5, 0.025x on Fable and Mythos 5.1 and 5.2), and hits are most of a session's tokens."""
+session. A cache hit is billed at 0.1x input except on a few models (0.05x on Opus and
+Sonnet 5.5 and 5.6, 0.025x on Fable and Mythos 5.1 and 5.2), and hits are most of a session's
+tokens."""
 import json
 
 import pytest
@@ -161,10 +162,12 @@ def test_a_pi_side_call_is_priced_with_its_one_hour_cache_writes():
 # ---- cache hits ------------------------------------------------------------------------------
 @pytest.mark.parametrize("model, ratio", [
     ("claude-opus-5-5", 0.05), ("claude-sonnet-5-5", 0.05),
+    ("claude-opus-5-6", 0.05), ("claude-sonnet-5-6", 0.05),
     ("claude-fable-5-1", 0.025), ("claude-fable-5-2", 0.025),
     ("claude-mythos-5-1", 0.025), ("claude-mythos-5-2", 0.025),
     ("claude-sonnet-5.5", 0.05),                                # a router's dotted spelling
     ("anthropic/claude-opus-5.5", 0.05),                        # and its provider prefix
+    ("anthropic/claude-opus-5.6", 0.05),
     ("claude-opus-5-5-20261001", 0.05),                         # a dated snapshot
 ])
 def test_a_cache_hit_is_billed_at_the_models_own_fraction(model, ratio):

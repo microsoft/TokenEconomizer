@@ -32,7 +32,7 @@ one. A row that says how many of its cache-write tokens went to the 1-hour cache
 cache-write token at `cache_write` as before.
 
 Claude's cache-hit price is not uniform either: Anthropic bills a cache hit at 0.1x input, but at
-0.05x on Opus 5.5 and Sonnet 5.5 and at 0.025x on Fable and Mythos 5.1 and 5.2
+0.05x on Opus and Sonnet 5.5 and 5.6 and at 0.025x on Fable and Mythos 5.1 and 5.2
 (`_CLAUDE_CACHE_READ`). Cache hits are 90% or more of an agent session's tokens, so a wrong ratio
 moves the whole figure.
 
@@ -112,6 +112,8 @@ MODEL_WEIGHTS = {
     # gpt-6.2-sol $2.00 / $0.10 / $10, so both bill a cache hit at 0.05x input like gpt-6.1-sol.
     "gpt-6.2-astra":           dict(input=1.0, cache_read=0.05,   cache_write=1.25,  output=5.0),
     "gpt-6.2-sol":             dict(input=1.0, cache_read=0.05,   cache_write=1.25,  output=5.0),
+    # Added 2026-12-29 from the same page: $8.00 in / $0.40 cached / $40 out, as gpt-6.2-astra.
+    "gpt-6.3-astra":           dict(input=1.0, cache_read=0.05,   cache_write=1.25,  output=5.0),
     # Google, https://aistudio.google.com/docs/pricing. No cache-write charge. Gemini 4 bills a
     # cache hit at 0.05x input ($2.00 in / $0.10 cached / $10 out for argon and carbon). The
     # gemini-4-* prices rise on 2026-12-01 and gemini-3.8-flash's on 2027-01-01; the ratios stay.
@@ -170,7 +172,7 @@ WEIGHTS = WEIGHTS_CLAUDE
 # curve is the same on every model. Matched on the id with dots as dashes, so a router's
 # `claude-sonnet-5.5` and a dated snapshot match too.
 _CLAUDE_CACHE_READ = (
-    (re.compile(r"claude-(opus|sonnet)-5-5\b"), 0.05),
+    (re.compile(r"claude-(opus|sonnet)-5-[56]\b"), 0.05),
     (re.compile(r"claude-(fable|mythos)-5-[12]\b"), 0.025),
 )
 
