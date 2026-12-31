@@ -66,6 +66,26 @@ def test_status_says_when_part_of_the_total_is_priced_on_the_fallback_curve(stat
     assert json.loads(run("--json"))["ledger"]["fallback_sessions"] == 1
 
 
+def test_status_reports_unavailable_cost_when_no_session_has_usage(status):
+    ctx, run = status
+    ctx.store.append("ledger.jsonl", {"kind": "session", "effective_tokens": None,
+                                      "priced_by": "no_usage"})
+    out = run()
+    assert "1 folded, session cost unavailable, plugin overhead 0" in out
+    assert "0 effective tokens" not in out
+
+
+def test_status_marks_a_partially_priced_total(status):
+    ctx, run = status
+    ctx.store.append("ledger.jsonl", {"kind": "session", "effective_tokens": 1700.0,
+                                      "priced_by": "model"})
+    ctx.store.append("ledger.jsonl", {"kind": "session", "effective_tokens": None,
+                                      "priced_by": "no_usage"})
+    out = run()
+    assert "1.7k effective tokens (1 of 2 sessions priced), plugin overhead 0" in out
+    assert "(0.0%)" not in out
+
+
 def test_cold_start_does_not_blame_a_firing_gate_without_any_facts(status):
     ctx, run = status
     out = run("--explain")
