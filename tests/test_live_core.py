@@ -1026,6 +1026,68 @@ def test_the_judge_is_told_how_the_last_verification_went_not_that_tests_are_red
     assert g.live_digest(vendored).count("There have been edits since.") == 1
 
 
+def _actions(commands):
+    """The action lines the judge reads for shell `commands`, without their numbers."""
+    st = guard.SpiralState()
+    for cmd in commands:
+        st.update("Bash", {"command": cmd}, "", False)
+    return [line.split(": ", 1)[1] for line in st.recent]
+
+
+def test_the_digest_shows_what_a_command_does_not_the_paths_it_sets_up():
+    """An agent opens each command by naming its long scratch directory. The digest cuts a command
+    at 90 characters, so that lead-in filled the line, and different work read as one command run
+    over and over."""
+    scratch = "/private/tmp/claude-501/-Users-me-Documents-team-repos-widget/" + "0" * 36
+    lead_in = f"S={scratch}/scratchpad; W=~/Documents/team/repos/worktrees/fix; cd $W;"
+    assert _actions([f"{lead_in} npx tsc --noEmit",
+                     f"{lead_in}\n(timeout 60 npm run lint)",
+                     f'export S="{scratch}" && cd "$W" && git diff --stat']) == [
+        "$ npx tsc --noEmit", "$ (timeout 60 npm run lint)", "$ git diff --stat"]
+
+
+def test_the_digest_names_a_file_deep_in_an_absolute_path_by_its_basename():
+    """The rest of a deep path fills the line ahead of the name that tells two commands apart. A
+    short path, a relative one and a URL stay as they are."""
+    scratch = "/private/tmp/claude-501/-Users-me-Documents-team-repos-widget/" + "0" * 36
+    assert _actions([f"python3 {scratch}/scratchpad/check.py > {scratch}/scratchpad/out.txt",
+                     f'cat "{scratch}/scratchpad/look.mjs"',
+                     "diff ~/work/team/repos/widget/a.py pkg/core/deep/er/b.py",
+                     "cat /etc/hosts; curl https://example.com/api/v1/items/all.json"]) == [
+        "$ python3 .../check.py > .../out.txt", '$ cat ".../look.mjs"',
+        "$ diff .../a.py pkg/core/deep/er/b.py",
+        "$ cat /etc/hosts; curl https://example.com/api/v1/items/all.json"]
+
+
+@pytest.mark.parametrize("cmd", [
+    "CI=1 npx vitest run",                       # an environment for the command, not a lead-in
+    "OUT=$(python repro.py; echo $?); echo $OUT",      # the assignment itself runs something
+    'OUT="$(python repro.py)"; echo $OUT',
+    "OUT=`python repro.py`; echo $OUT",
+    "S=/tmp/x",                                  # nothing follows
+    "cd web",
+    "cdk deploy; echo done",
+    "pytest -q; cd web; ls",                     # only what opens the command
+    "S=/tmp/x | tee log",
+])
+def test_the_digest_keeps_a_command_that_only_looks_like_a_lead_in(cmd):
+    assert _actions([cmd]) == [f"$ {cmd}"]
+
+
+def test_the_judge_is_not_told_that_a_long_turn_is_a_dead_end():
+    """A person's turns outrun a repository's usual length all the time, so the guard never acts
+    on length alone. The digest's line for the benchmarks says a long run is likely a dead end,
+    and the judge then called productive turns stuck for their length."""
+    g = guard.TurnGuard(turn_key="t")
+    for _ in range(40):
+        g.fold("Bash", {"command": "python repro.py"}, "ok", 0)
+    digest = g.live_digest(g.st.recent_digest(envelope=10))
+    assert "typical" not in digest and "dead-end" not in digest and "usually" not in digest
+    assert digest.splitlines()[0].startswith("turns=40 ")
+    assert digest.splitlines()[1] == g.verification_state()
+    assert digest.splitlines()[2] == "Recent actions (oldest->newest):"
+
+
 class _BackgroundJudge:
     """`plugin.judge.AsyncJudge`'s interface, with the verdict handed in by the test."""
 

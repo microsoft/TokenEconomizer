@@ -44,6 +44,16 @@ TURN_HISTORY = 200
 _DROID_DROPS_FAILURES = ((1, 12, 0), (1, 13, 0))
 
 
+def _nudge_notice(reason, calls, repeats):
+    """What the person is told of a redirect: only what the guard counted. Dense errors alone
+    wake the judge too, so a stuck turn need not have a failure that repeats."""
+    times = "1 time" if repeats == 1 else f"{repeats} times"
+    seen = (f"the same failure came back {times}" if repeats
+            else "no failure repeated, but it looked stuck")
+    return (f"TokenEconomizer nudged this turn ({reason}, {calls} tool calls) "
+            f"to try another approach: {seen}.")
+
+
 class LiveController:
     def __init__(self, ctx, payload):
         self.ctx = ctx
@@ -537,14 +547,14 @@ class LiveController:
             short = reason.split(":")[0]
             if action == "nudge":
                 body = g.nudge_body(envelope)
-                g.after_nudge()
+                notice = _nudge_notice(short, g.cum_turns, g.st.repeated_fail_sigs)
+                g.after_nudge()                     # starts the counts again
                 s["nudges"] = int(s.get("nudges", 0)) + 1
                 self._log("nudge", reason=reason, tool_calls=g.cum_turns, envelope=envelope)
                 if not self.cfg.shadow:
                     out = merge_outputs(
                         self.host.context(event, body),
-                        self.host.notice(f"TokenEconomizer nudged this turn ({short}): the "
-                                         f"same failure kept recurring."))
+                        self.host.notice(notice))
             elif action == "abort" and not g.abort_delivered:
                 # Still stuck after the redirect. The plugin never stops a turn itself -- the
                 # agents' hooks cannot all do it, and the person decides -- so the last rung is

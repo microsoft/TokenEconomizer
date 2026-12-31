@@ -489,10 +489,12 @@ class TurnGuard:
         return not (self.last_verify_failed and self.last_verify > self.last_edit)
 
     # ---- what the judge is told -------------------------------------------------------
-    # The digest says "Tests are still NOT green." whenever it has an envelope: on a benchmark
-    # the guard only ever watches an unfinished task. Here the guard knows how the
-    # turn's last verification went, so the judge -- and the redirect it writes -- is told that.
-    _NOT_GREEN = "Tests are still NOT green."
+    # With an envelope the digest carries a line for the benchmarks, where the guard only ever
+    # watches one unfinished task under a turn cap: how far past the usual length the run is, that
+    # tests are still not green, and that such a run is likely a dead end. A person's turns outrun
+    # the usual length all the time, so here length decides nothing (`controller.post_tool`): the
+    # judge, and the redirect it writes, are told how the turn's last verification went instead.
+    _REPO_CONTEXT_RE = re.compile(r"^repo_context: .*$", re.MULTILINE)
 
     def verification_state(self):
         if not self.verifications:
@@ -502,7 +504,7 @@ class TurnGuard:
         return f"The last verification run {state}.{since}"
 
     def live_digest(self, digest):
-        return (digest or "").replace(self._NOT_GREEN, self.verification_state())
+        return self._REPO_CONTEXT_RE.sub(self.verification_state(), digest or "", count=1)
 
     # ---- the judge, rate-limited with backoff exactly as NudgeGuard._sampled_judge ----
     def _backoff(self, v):

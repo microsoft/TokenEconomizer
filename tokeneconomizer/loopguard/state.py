@@ -46,6 +46,26 @@ _TOOL_CANON = {
 }
 
 
+# What only sets a command up, ahead of what it runs: `S=/tmp/x; W=~/r;`, `export A=1 &&`,
+# `cd "$W"` and a new line. An assignment that runs something (`OUT=$(python repro.py);`) is work.
+_WORD = r"""(?:"(?:[^"`$\\]|\\.|\$(?!\())*"|'[^']*'|[^\s;&|<>()"'`$\\]|\\.|\$(?!\())"""
+_LEAD_IN_RE = re.compile(
+    rf"\A\s*(?:(?:(?:export[ \t]+)?\w+={_WORD}*(?:[ \t]+\w+={_WORD}*)*|cd[ \t]+{_WORD}+)"
+    rf"[ \t]*(?:;|&&|\n)\s*)+(?=\S)")
+# The directories of a path from the root or the home directory, when there are four or more.
+_DEEP_DIRS_RE = re.compile(r"""(?<![\w.:/~$-])~?/(?:[^\s/'"`;&|<>()]+/){4,}""")
+_SHOWN_CHARS = 90
+
+
+def shown_command(cmd):
+    """A shell command as the action log shows it: on one line, cut at `_SHOWN_CHARS`, from the
+    first thing it runs, with a file deep in the file system named by its basename. Agents name
+    the same long scratch directory in command after command, and a line that spends its length
+    on that hides what the command does."""
+    work = _DEEP_DIRS_RE.sub(".../", _LEAD_IN_RE.sub("", cmd))
+    return re.sub(r"\s+", " ", work.strip())[:_SHOWN_CHARS]
+
+
 def canon_tool(name):
     return _TOOL_CANON.get(tool_kind(name), name or "?")
 
@@ -196,8 +216,7 @@ class SpiralState:
                 action = f"edit {', '.join(names)}"
         cmd = args.get("command", "") if tool_name == "bash" else ""
         if cmd:
-            short = re.sub(r"\s+", " ", cmd.strip())[:90]
-            action = f"$ {short}"
+            action = f"$ {shown_command(cmd)}"
             if TEST_RUN_RE.search(cmd):
                 self.test_runs += 1
         elif tool_name in ("grep", "glob"):
