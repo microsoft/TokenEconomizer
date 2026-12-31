@@ -274,10 +274,19 @@ def cmd_status(args):
         print(f"  note         {out['session_note']}")
     def earlier(n):
         return f" (+{n} from earlier history)" if n else ""
+    priced = ledger["priced_sessions"]
+    if ledger["sessions"] and not priced:
+        cost = "session cost unavailable"
+    elif priced < ledger["sessions"]:
+        cost = (f"{accounting.fmt_tokens(ledger['effective_tokens'])} effective tokens "
+                f"({priced} of {ledger['sessions']} sessions priced)")
+    else:
+        cost = f"{accounting.fmt_tokens(ledger['effective_tokens'])} effective tokens"
+    overhead = f"plugin overhead {accounting.fmt_tokens(ledger['overhead_tokens'])}"
+    if priced == ledger["sessions"]:
+        overhead += f" ({ledger['overhead_frac']:.1%})"
     print(f"  sessions     {ledger['sessions']} folded{earlier(ledger['imported_sessions'])}, "
-          f"{accounting.fmt_tokens(ledger['effective_tokens'])} effective tokens, plugin "
-          f"overhead {accounting.fmt_tokens(ledger['overhead_tokens'])} "
-          f"({ledger['overhead_frac']:.1%})")
+          f"{cost}, {overhead}")
     if ledger["fallback_sessions"]:
         print(f"  pricing      {ledger['fallback_sessions']} of {ledger['priced_sessions']} "
               "priced sessions use the fallback curve (model not in the price table), so the "
