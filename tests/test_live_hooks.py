@@ -469,6 +469,26 @@ def test_the_judge_answers_from_a_job_and_its_spend_is_charged_as_it_happens(
         1300.0 * len(charged))
 
 
+@pytest.mark.parametrize("failures, said", [
+    (["AssertionError: a"] * 3, "the same failure came back 2 times."),
+    (["AssertionError: a"] * 2, "the same failure came back 1 time."),
+    ([f"{w}Error: no" for w in ("Key", "Type", "Value", "Index", "Name", "OS", "Import", "Lookup")],
+     "no failure repeated, but it looked stuck."),
+])
+def test_the_person_is_told_only_what_the_guard_counted(env, repo, monkeypatch, failures, said):
+    """Dense errors wake the judge without any failure repeating, so the notice cannot say that
+    the same one kept recurring."""
+    _warm(env, repo)
+    _fake_judges(monkeypatch, [])
+    calls = [("Bash", {"command": "python repro.py"}, claude_failed(f)) for f in failures]
+    calls += [("Read", {"file_path": "/r/a.py"}, "ok")] * 25
+    outs = _turn(env, repo, "s", "stuck", calls)
+    (at,) = _redirects(outs)
+    assert outs[at]["systemMessage"] == (
+        f"TokenEconomizer nudged this turn (judge-stuck@0.95, {at + 1} tool calls) "
+        f"to try another approach: {said}")
+
+
 def test_a_hook_only_starts_the_judge_and_never_waits_for_it(env, repo, monkeypatch):
     from tokeneconomizer.plugin import judge as live_judge
     seen, spawned = [], []

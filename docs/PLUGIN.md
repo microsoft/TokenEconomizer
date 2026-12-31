@@ -43,6 +43,9 @@ re-tuned. Three things it adds:
 * The **stuck judge and nudge writer run in a detached `te judge` job**, not in
   the hook. The hook starts the job and returns; a later PostToolUse picks up the verdict, with
   the redirect already written. Each job's spend is charged to the ledger when it is spent.
+* The judge is **not told how long the turn is against the repository's usual length**. The
+  benchmark digest says so, and that a run far past it is likely a dead end; here the judge then
+  called productive turns stuck for their length. It is told how the last verification went.
 
 **Missing Copilot logs.** A recently ended Copilot session whose `events.jsonl` is missing
 stays pending. The next session start in the same repository or
