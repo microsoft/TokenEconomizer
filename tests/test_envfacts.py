@@ -8,7 +8,7 @@ cost nothing (`opt_tokens == 0`).
 import json
 import os
 
-from tokeneconomizer.microskills import EnvFactsDistiller, PrefixStage
+from tokeneconomizer.microskills import GENERIC, EnvFactsDistiller, PrefixStage
 from tokeneconomizer.microskills import envfacts as ef, observe
 from tokeneconomizer.config import InjectionConfig
 from fixtures import write_codex_transcript, write_claude_transcript
@@ -84,6 +84,24 @@ def test_error_classes_are_environmental_only():
     assert observe.error_class("AssertionError: 1 != 2\nFAILED tests/test_a.py::t") is None
 
 
+MYPY_TYPE_ERROR = ('app/jobs.py:5: error: Argument 1 to "f" has incompatible type "str"; expected "int"'
+                   '  [arg-type]\nFound 1 error in 1 file (checked 1 source file)')
+
+
+def test_a_diagnostic_about_an_argument_in_the_code_is_not_a_usage_error():
+    # A checker or compiler that reports on the code under test was called correctly.
+    assert observe.error_class(MYPY_TYPE_ERROR) is None
+    assert observe.error_class("a.c:1:42: error: argument value 10 is outside the valid range "
+                               "[0, 1]\n1 error generated.") is None
+    # argparse's own line is one, also where `| tail -1` cut the usage text above it
+    for line in ("tool: error: argument -n/--number: invalid int value: 'abc'",
+                 "tool sub: error: argument --mode: invalid choice: 'z' (choose from a, b)",
+                 "mypy: error: argument --python-version: Invalid python version 'x' "
+                 "(expected format: 'x.y')"):
+        assert observe.error_class(line) == "usage_error"
+        assert observe.error_class("checking\n" + line) == "usage_error"
+
+
 # ---- FormRepair -------------------------------------------------------------------------
 def test_interpreter_fact_forms_fires_and_renders(tmp_path):
     d = _stream(tmp_path, 3, _broken_env_task)
@@ -105,6 +123,16 @@ def test_clean_environment_forms_nothing(tmp_path):
             _cmd("python -m pytest tests/test_a.py -q", "1 passed", 0)])
     d = _stream(tmp_path, 8, clean)
     assert d.facts == {} and d.render() == ""
+
+
+def test_a_type_error_does_not_teach_that_the_checker_cannot_be_called_that_way(tmp_path):
+    def task(tmp_path, i):
+        return _task(tmp_path, i, [
+            _cmd("cd backend && uv run mypy app", MYPY_TYPE_ERROR, 1),
+            _edit("backend/app/jobs.py"),
+            _cmd("uv run mypy app", "Success: no issues found in 1 source file", 0)])
+    d = _stream(tmp_path, 5, task, EnvFactsDistiller("acme/widget", vocab=GENERIC))
+    assert d.render() == "" and not d.facts
 
 
 def test_prevented_waste_still_counts_as_firing(tmp_path):
