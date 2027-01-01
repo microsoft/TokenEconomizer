@@ -1,7 +1,8 @@
 #!/bin/sh
 # TokenEconomizer hook launcher: run the hook dispatcher under TE_PYTHON, else the first Python
 # 3.10+ on PATH.
-# Fails open -- with no usable Python the hook prints an empty object, which changes nothing.
+# Fails open -- with no usable Python the hook prints an empty object, which changes nothing. The
+# exception: a cached Python that has stopped starting fails the one event that finds that out.
 # On Windows (Git Bash), $0 can arrive with backslashes. The Microsoft Store alias under WindowsApps
 # runs nothing, and every probe of it starts AppXSvc (python/pymanager#396), so a Python outside
 # WindowsApps is tried first and the alias is probed only as a last resort; `py` is the final candidate.
@@ -48,16 +49,58 @@ else
   # (the probe exits 1), so the bootstrap still fails open / says what it needs; a name that
   # runs no Python (a pyenv shim with no version set exits 127) is passed over. The probe
   # skips `site` (-E -S).
+  # The resolved interpreter is cached under the state root so the probe does not run on every
+  # hook event. What is cached gets executed, so the cache is used only under an absolute state
+  # root, when this user owns the file and its folder, and when it names an absolute path. It is
+  # keyed on PATH, and a version manager's shim is never cached: both can change which Python
+  # the probe would pick. Every launch keeps `exec`, so a host that kills the hook kills Python.
+  # A marker made before a cached launch is removed by the bootstrap: one still there means that
+  # Python may not have started, so this event probes again.
+  # The same root as `paths.state_root`: TOKENECONOMIZER_HOME itself, else ~/.tokeneconomizer.
+  state_root=${TOKENECONOMIZER_HOME:-${HOME:+$HOME/.tokeneconomizer}}
+  cache_file= starting=
+  case $state_root in /*)
+    cache_file=$state_root/.python_cache starting=$state_root/.python_starting
+    # Forget the cached Python before any bootstrap, this launch's included, clears the marker.
+    [ ! -e "$starting" ] || rm -f "$cache_file" 2>/dev/null ;;
+  esac
   if [ -n "${TE_PYTHON:-}" ] && command -v "$TE_PYTHON" >/dev/null 2>&1; then
     exec "$TE_PYTHON" "$dir/te_bootstrap.py" hook "$@"
   fi
+  # A relative or empty PATH entry finds a different Python in each directory: no caching.
+  case :$PATH: in *:[!/]*) cache_file= ;; esac
+  # A disabled hook or a side call leaves nothing behind. Same values as `hook.main` accepts.
+  quiet=
+  for _v in "${TE_DISABLE:-}" "${TE_SIDECALL:-}"; do
+    case $_v in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) quiet=1 ;; esac
+  done
+  if [ -n "$cache_file" ] && [ ! -e "$starting" ] && [ -f "$cache_file" ] &&
+     [ ! -h "$cache_file" ] && [ -O "$cache_file" ] && [ -O "$state_root" ]; then
+    cached_path= cached_py=
+    { IFS= read -r cached_path && IFS= read -r cached_py; } <"$cache_file" 2>/dev/null
+    case $cached_py in /*) ;; *) cached_py= ;; esac
+    if [ "$cached_path" = "$PATH" ] && [ -f "$cached_py" ] && [ -x "$cached_py" ]; then
+      [ -n "$quiet" ] || true 2>/dev/null >"$starting"
+      exec "$cached_py" "$dir/te_bootstrap.py" hook "$@"
+    fi
+  fi
+  [ -z "$quiet" ] || cache_file=
   probe='import sys; sys.exit(sys.version_info < (3, 10))'
   old=
   for py in python3 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 python; do
-    command -v "$py" >/dev/null 2>&1 || continue
+    found=$(command -v "$py" 2>/dev/null) || continue
     "$py" -E -S -c "$probe" </dev/null >/dev/null 2>&1
     case $? in
-      0) exec "$py" "$dir/te_bootstrap.py" hook "$@" ;;
+      0)
+        if [ -n "$cache_file" ]; then
+          case $found in
+            */shims/*) ;;
+            /*) (umask 077
+                 mkdir -p "$state_root" && [ -O "$state_root" ] && rm -f "$cache_file" "$starting" &&
+                   printf '%s\n%s\n' "$PATH" "$found" >"$cache_file") 2>/dev/null ;;
+          esac
+        fi
+        exec "$py" "$dir/te_bootstrap.py" hook "$@" ;;
       1) [ -n "$old" ] || old=$py ;;
     esac
   done
