@@ -239,6 +239,16 @@ def test_the_generic_digest_is_language_neutral_and_relative(tmp_path):
     assert r not in shown and "_cmd_blob" not in shown
 
 
+@pytest.mark.parametrize("out,bad", [
+    ('app/jobs.py:5: error: Argument 1 to "f" has incompatible type "str"; expected "int"', False),
+    ("a.c:1:42: error: argument value 10 is outside the valid range [0, 1]", False),
+    ("mypy: error: argument --python-version: Invalid python version 'x'", True),
+])
+def test_the_generic_digest_tells_a_usage_error_from_a_code_error(tmp_path, out, bad):
+    p = _session(tmp_path, 0, [("Bash", {"command": "make check"}, f"Exit code 1\n{out}")])
+    assert dist.build_generic_digest("acme/web", p, "s0")["bad_usage"] is bad
+
+
 def test_the_plugin_reads_every_repository_generically(tmp_path):
     (tmp_path / "package.json").write_text("{}")
     v = detect_vocabulary(str(tmp_path))

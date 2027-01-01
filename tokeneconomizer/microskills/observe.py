@@ -187,8 +187,10 @@ ERROR_CLASSES = (
     # `python runtests.py` outside the directory that has it.
     ("script_missing", re.compile(r"can't open file .*No such file or directory", re.I)),
     ("permission_denied", re.compile(r"Permission denied|EACCES", re.I)),
+    # argparse's `prog: error: argument -n: ...`. A checker or compiler says `error: argument` of
+    # the code it read, after a position: `app.py:5: error: Argument 1 to "f" has ...`.
     ("usage_error", re.compile(r"(?m)^usage:|unrecognized arguments|no such option|"
-                               r"error: argument|unknown option", re.I)),
+                               r"^[^:\n]+: error: argument|unknown option", re.I)),
     ("connection_refused", re.compile(r"Connection refused|Failed to connect to|"
                                       r"couldn't connect to|Could not connect|ECONNREFUSED", re.I)),
     ("name_resolution", re.compile(r"Could not resolve host|Temporary failure in name "

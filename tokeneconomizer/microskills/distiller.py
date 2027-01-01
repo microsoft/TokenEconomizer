@@ -171,7 +171,7 @@ MISSING_DEP_RE = re.compile(
     r"cannot load such file|undefined reference to|fatal error: [^\n]*: No such file", re.I)
 BAD_USAGE_RE = re.compile(r"(?m)^usage:|unrecognized arguments?|no such option|"
                           r"unknown (?:option|flag|command)|invalid option|unexpected argument|"
-                          r"error: argument", re.I)
+                          r"^[^:\n]+: error: argument", re.I)
 _EXIT_RE = re.compile(r"(?i)\bexit(?:ed with)?(?: code| status)?[:=\s]+(\d+)")
 _FAILED_OUT_RE = re.compile(r"Traceback \(most recent call last\)|^\w*Error\b", re.M)
 _ERROR_LINE_RE = re.compile(r"(?i)\b(?:error|failed|failure|fatal|exception|traceback|cannot|"
