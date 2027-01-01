@@ -387,8 +387,19 @@ def _say_missing(plugin_root):
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "hook"
     rest = sys.argv[2:]
+    if mode == "hook":
+        # This Python started: clear the marker te-hook makes before running a cached one.
+        try:
+            os.remove(os.path.join(_state_home(), ".python_starting"))
+        except OSError:
+            pass
     if sys.version_info < MIN_VERSION:
         if mode == "hook":
+            # te-hook may have cached this interpreter before it was replaced: probe again.
+            try:
+                os.remove(os.path.join(_state_home(), ".python_cache"))
+            except OSError:
+                pass
             getattr(sys.stdin, "buffer", sys.stdin).read()     # bytes: no locale to decode with
             sys.stdout.write("{}\n")
             return 0
